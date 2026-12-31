@@ -136,6 +136,14 @@ __device__ __forceinline__ unsigned ld_acquire_gpu(const unsigned* p) {
     asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
 }
+__device__ __forceinline__ unsigned long long ld_acquire_gpu(const unsigned long long* p) {
+    unsigned long long v;
+    asm volatile("ld.acquire.gpu.global.u64 %0, [%1];" : "=l"(v) : "l"(p) : "memory");
+    return v;
+}
+__device__ __forceinline__ void st_release_gpu(unsigned long long* p, unsigned long long v) {
+    asm volatile("st.release.gpu.global.u64 [%0], %1;" ::"l"(p), "l"(v) : "memory");
+}
 __device__ __forceinline__ void st_release_gpu(unsigned* p, unsigned v) {
     asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
@@ -143,8 +151,9 @@ __device__ __forceinline__ void st_release_gpu(unsigned* p, unsigned v) {
 // programmatic dependent of dec_moe_wait - CUDA0's rows, the weights and the shared row (all final once the wait
 // kernel runs) are loaded before pdl_wait, only the mapped tiers' rows after it.  TAG: the peers' rows carry their
 // own arrival (a dword still holding the tag word is not yet written).  WAITC (with TAG, not DEP): no wait kernel runs
-// before this one; when the layer has CPU entries one thread of the launch waits for the CPU pool's word (cpu_done)
-// and passes the ring on through cpu_seen (device), and the others read the tiers' rows once it has.
+// before this one; when the layer has CPU entries one thread a token waits for the words of that token's entries
+// (cpu_words: the pool writes one as it finishes the entry's row; cpu_done, the word after the whole layer, stands for
+// all of them) and passes them on through cpu_seen (device), and the token's threads read each row once its word is in.
 template<int KM, bool DEP, bool TAG = false, bool WAITC = false>
 __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float* peer_rows, const float* cpu_rows,
                                    const DmPlan* __restrict__ plan, const float* __restrict__ weights,
@@ -152,6 +161,7 @@ __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float*
                                    float* __restrict__ output, int64_t n_embd, int k,
                                    const volatile uint32_t* tag_done = nullptr, uint32_t ring = 0,
                                    const volatile uint32_t* cpu_done = nullptr, unsigned* cpu_seen = nullptr,
+                                   const uint32_t* cpu_words = nullptr,
                                    const float* __restrict__ sh_gate = nullptr, unsigned long long* pst = nullptr,
                                    unsigned long long* abort = nullptr) {
     static_assert(!WAITC || (TAG && !DEP), "the CPU pool's word is waited for inside a plain launch");
@@ -197,28 +207,59 @@ __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float*
     if constexpr (DEP) pdl_wait();
     bool pmark = false;
     if constexpr (WAITC) {
-        // as the wait kernel: every row after the pool's word when the layer has CPU entries (the peers' rows are not
-        // polled while the pool reads its experts).  cpu_seen only ever steps through a window's rings in order, so
-        // holding this ring means this ring's word was seen.
+        // Neither the CPU's nor the peers' rows are polled while the pool reads its experts, only the words.  Every word of
+        // cpu_seen steps through a window's rings in order, so holding this ring means it was written for this ring.
         const bool cpu = plan->counts[3] > 0;
         pmark = !cpu && plan->counts[2] > 0;   // only the peers' rows to wait for
-        if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
-            if (cpu) {
-                st_release_gpu(cpu_seen, ring | 0x80000000u);   // waiting for the pool
-                host_wait([&] { return *cpu_done >= ring; }, abort, 4u);
-                __threadfence_system();
+        unsigned need = 0;   // the token's CPU entries
+#pragma unroll
+        for (int j = 0; j < KM; ++j)
+            if (j < k && s_kind[j] < 0 && s_kind[j] != -2) need |= 1u << j;
+        unsigned long long* const in = reinterpret_cast<unsigned long long*>(cpu_seen + 2) + tk;   // ring, entries whose rows are in
+        const unsigned long long tagged = (unsigned long long) ring << 32;
+        if (blockIdx.x == 0 && threadIdx.x == 0) {
+            if (tk == 0) st_release_gpu(cpu_seen, cpu ? ring | 0x80000000u : pmark ? ring | 0x40000000u : ring);   // waiting for the pool / the peers' rows
+            unsigned got = 0;
+            st_release_gpu(in, tagged);
+            if (need != 0) {
+                host_wait([&] {
+                    unsigned now = *cpu_done >= ring ? need : 0u;
+                    if (cpu_words != nullptr) {
+                        const uint4* const w = reinterpret_cast<const uint4*>(cpu_words + tk * kDmWordStride);
+#pragma unroll
+                        for (int q = 0; q < (KM + 3) / 4; ++q) {
+                            const uint4 x = __ldcv(w + q);
+                            now |= ((x.x == ring ? 1u : 0u) | (x.y == ring ? 2u : 0u) | (x.z == ring ? 4u : 0u) | (x.w == ring ? 8u : 0u)) << (4 * q);
+                        }
+                    }
+                    now &= need;
+                    if (now != got) {
+                        got = now;
+                        __threadfence_system();
+                        st_release_gpu(in, tagged | got);
+                    }
+                    return got == need;
+                }, abort, 4u);
+                if (got != need) st_release_gpu(in, tagged | need);   // (the wait gave up)
             }
-            st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)
+            if (cpu && atomicInc(cpu_seen + 1, gridDim.y - 1) == gridDim.y - 1) st_release_gpu(cpu_seen, ring);   // the last token's
         }
-        if (cpu)
-            while (ld_acquire_gpu(cpu_seen) != ring) __nanosleep(32);
+        for (unsigned have = 0; have != need;) {
+            const unsigned long long s = ld_acquire_gpu(in);
+            const unsigned fresh = (s >> 32) == ring ? (unsigned) s & ~have : 0u;
+            if (fresh == 0) { __nanosleep(32); continue; }
+            have |= fresh;
+#pragma unroll
+            for (int j = 0; j < KM; ++j)
+                if ((fresh >> j) & 1u) v[j] = __ldcv(mapped_row(j, -1));
+        }
     }
     // every other mapped row's load is issued before the first one is used
 #pragma unroll
     for (int j = 0; j < KM; ++j) {
         if (j >= k) break;
         const int kd = s_kind[j];
-        if ((unsigned) kd > 1u && kd != -2 && !(TAG && kd >= 2)) v[j] = __ldcv(mapped_row(j, kd));
+        if (!WAITC && (unsigned) kd > 1u && kd != -2 && !(TAG && kd >= 2)) v[j] = __ldcv(mapped_row(j, kd));
     }
     if constexpr (TAG) {
         // a peer row still holding the tag word is read again until none is; a released window (tag_done past ring)
@@ -342,7 +383,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
-                     unsigned* cpu_seen, const float* shared_gate, unsigned long long* peer_stamp) {
+                     unsigned* cpu_seen, const float* shared_gate, unsigned long long* peer_stamp, const uint32_t* cpu_words) {
     if (!stream || n_embd <= 0 || k < 1 || k > 23 || n_tok < 1 ||
         (cpu_done != nullptr && (dep || tag_done == nullptr || cpu_seen == nullptr)))
         throw std::invalid_argument("dec_moe_combine requires a stream, width, 1..23 experts, tokens");
@@ -359,6 +400,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         const int ki = int(k);
         const volatile uint32_t* none = nullptr;
         unsigned* nseen = nullptr;
+        const uint32_t* nwords = nullptr;
         unsigned long long* nst = nullptr;
         unsigned long long* const abort = wait_abort_device_word();
         // KM: the kernel's register rows (10 the model's picks, 16 and 24 a max-thinking window's wide layers)
@@ -366,17 +408,17 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
             constexpr int KM = decltype(km)::value;
             if (cpu_done != nullptr)
                 (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<KM, false, true, true>, parts, peer_rows_m, cpu_rows_m, plan,
-                                          weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate,
+                                          weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, cpu_words, shared_gate,
                                           peer_stamp, abort);
             else if (dep && tag_done != nullptr)
                 (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<KM, true, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                          shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, peer_stamp, abort);
+                                          shared, output, n_embd, ki, tag_done, ring, none, nseen, nwords, shared_gate, peer_stamp, abort);
             else if (dep)
                 (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<KM, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                          shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, nst, abort);
+                                          shared, output, n_embd, ki, none, 0u, none, nseen, nwords, shared_gate, nst, abort);
             else
                 (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<KM, false>, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                          shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, nst, abort);
+                                          shared, output, n_embd, ki, none, 0u, none, nseen, nwords, shared_gate, nst, abort);
         };
         if (k <= 10) launch(std::integral_constant<int, 10>{});
         else if (k <= 16) launch(std::integral_constant<int, 16>{});

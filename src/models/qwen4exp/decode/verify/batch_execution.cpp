@@ -240,6 +240,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     } else if (do_ple && !gather_window_ple(ple_rows, (size_t) R, err)) return false;
     *(volatile uint32_t*) h_seq_ = 0;
     *(volatile uint32_t*) h_flag_ = 0;
+    if (dm_ != nullptr && dm_->h_cw != nullptr) std::memset(dm_->h_cw, 0, (size_t) kVerifyDmMaxRows * basalt::kernels::kDmWordStride * 4);   // (a padded window's rows too)
     *(volatile uint32_t*) h_flagA_ = 0;
     *(volatile uint32_t*) h_flagB_ = 0;
     std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -475,9 +476,12 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             sink_.ext_kind = Rg.kind;
             sink_.ext_w = dm_->h_pw != nullptr ? dm_->h_pw + (size_t) k * kDmCap : nullptr;
             sink_.q2_rows = q2_rows_.data();
+            sink_.ext_words = dm_->h_cw;
+            sink_.ext_ring = want;
             if (pool != nullptr) pool(user, dm_->h_x + (size_t) k * dm_->x_stride, Rg.ids, R, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
             sink_.ext_w = nullptr;
+            sink_.ext_words = nullptr;
         } else if (pool != nullptr) pool(user, h_x_, h_ids_, R, layer_k(l), h_ymiss_, l);
         note_pool_k(l);
         stamp_host(l, b, ring_dm != nullptr ? ring_dm->n_cpu : 1);

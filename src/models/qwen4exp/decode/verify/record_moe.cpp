@@ -291,7 +291,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         try {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, k_at(l), n, nullptr, nullptr,
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
-                            sh_read ? v_.sh_g_ : nullptr, dm_tag ? peer_st : nullptr);
+                            sh_read ? v_.sh_g_ : nullptr, dm_tag ? peer_st : nullptr, v_.dm_->m_cw);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
         if (xl_win) dec_moe_xl_join(xl_dm, cs);   // the hook's forked down-delta kernel (an ablated add too: a capture ends joined)
         if (xl_win && !(xl_dm.flags & kXlSkipAdd)) {   // every tier's rows (and dy rows) are in: the flagged entries' down deltas on top, before the output is read

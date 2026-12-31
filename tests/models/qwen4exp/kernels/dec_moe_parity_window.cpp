@@ -342,9 +342,16 @@ void window_checks(LayerCase& c, int T) {
             // the combine waiting for the CPU pool's word itself (verify's call without --wait-stats, no wait launch):
             // the same sums with the words there from the start, and with the peer's rows and then the pool's word
             // landing while it waits; the peer rows it read hold the tag word again, cpu_seen holds the ring
-            for (int late = 0; late < 2; ++late) {
+            // (2, 3: the CPU's rows land one after another, each followed by its own word, the pool's word only after the launch)
+            uint32_t* const h_cw = hmap<uint32_t>((size_t) MT * K::kDmWordStride);
+            for (int late = 0; late < 4; ++late) {
                 float* d_bo4 = dmal<float>((size_t) MT * H);
-                unsigned* d_seen = dmal<unsigned>(1);
+                unsigned* d_seen = dmal<unsigned>(K::kDmSeenWords);
+                ck(cudaMemset(d_seen, 0, K::kDmSeenWords * 4), "seen");
+                std::memset(h_cw, 0, (size_t) MT * K::kDmWordStride * 4);
+                if (late >= 2)
+                    for (int i = 0; i < n; ++i)
+                        if (kind[i] == -1) std::memset(h_cpu + (size_t) i * H, 0xff, H * 4);
                 unsigned long long* d_pst = dmal<unsigned long long>(1);   // the profile stamp 30 (peer rows seen)
                 ck(cudaMemset(d_pst, 0, 8), "stamp");
                 const unsigned prev = 5;
@@ -358,7 +365,7 @@ void window_checks(LayerCase& c, int T) {
                 *(volatile uint32_t*) (h_words + 48) = late ? 5u : 6u;
                 std::atomic_thread_fence(std::memory_order_seq_cst);
                 K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo4, H, KK, T, nullptr, nullptr, 6, s0, false,
-                                   h_words + 32, h_words + 48, d_seen, nullptr, d_pst);
+                                   h_words + 32, h_words + 48, d_seen, nullptr, d_pst, late >= 2 ? h_cw : nullptr);
                 if (late) {   // the peer's rows land, then the pool's word
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                     // Write each word once in order: glibc memcpy can issue overlapping 64-byte vector stores
@@ -371,6 +378,17 @@ void window_checks(LayerCase& c, int T) {
                     }
                     std::atomic_thread_fence(std::memory_order_seq_cst);
                     *(volatile uint32_t*) (h_words + 32) = 6u;
+                    if (late >= 2) {
+                        for (int q = 0; q < n; ++q) {
+                            const int i = late == 2 ? q : n - 1 - q;
+                            if (kind[i] != -1) continue;
+                            std::memcpy(h_cpu + (size_t) i * H, cpu.data() + (size_t) i * H, H * 4);
+                            std::atomic_thread_fence(std::memory_order_seq_cst);
+                            *(volatile uint32_t*) (h_cw + i / KK * K::kDmWordStride + i % KK) = 6u;
+                            std::this_thread::sleep_for(std::chrono::microseconds(q % 3 * 20));
+                        }
+                        ck(cudaStreamSynchronize(s0), "combine, own words");   // without the pool's word
+                    }
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                     *(volatile uint32_t*) (h_words + 48) = 6u;
                 }
@@ -399,7 +417,7 @@ void window_checks(LayerCase& c, int T) {
                 if (nd4)
                     std::printf("    detail: out=%zu seen=%u (want 6) tags_not_restored=%zu\n",
                                 out_diff, seen, tag_diff);
-                std::snprintf(what, sizeof what, "combine, own wait%s T=%d", late ? " (landing late)" : "", T);
+                std::snprintf(what, sizeof what, "combine, own wait%s T=%d", late == 0 ? "" : late == 1 ? " (landing late)" : " (row by row)", T);
                 report(what, l, nd4, a.size());
                 if (bench && !late) {   // one launch at a time: each puts back the tag words the next would wait on
                     cudaEvent_t b0, b1;

@@ -200,6 +200,7 @@ int main(int argc, char** argv) {
     const int ns[] = {1, 2, 3, 7, 15, 16, 33, 64, 96, 97, 130};
     int checked = 0, bad = 0;
     std::mt19937 rng(5);
+    int round = 0;
     for (const Format& fm : formats) {
         for (int n : ns) {
             std::vector<int> nts((size_t) n), idx((size_t) n);
@@ -221,7 +222,7 @@ int main(int argc, char** argv) {
                     j.out[t] = got[(size_t) e * MAXT + (size_t) t].data();
                 }
             }
-            pool.set_rest(checked % 2 ? 100 : 0);   // a rest changes the time only
+            pool.set_rest(round++ % 2 ? 100 : 0);   // a rest changes the time only
             for (int k : {W, 1, 2, std::max(1, W / 2), W, W, 0, -1}) {   // the last two: the pool split over nodes
                 if (k <= 0 && !fm.f.rows_by_node()) continue;   // the other blobs are not laid out over nodes
                 cpu::ExpertPool& p = k > 0 ? pool : nodes;
@@ -241,6 +242,59 @@ int main(int argc, char** argv) {
                 if (!ok) ++bad;
             }
             pool.set_active_workers(W);
+        }
+        // announce_rows: a row is whole when its word is set, every row's word is set by the end, and none without it
+        for (int n : {1, 7, 40}) {
+            if (!fm.f.rows_by_node()) break;
+            constexpr int S = cpu::ExpertPool::kAnnounceStride;
+            std::vector<float> flat((size_t) n * MAXT * H, kSentinel);
+            std::vector<std::vector<float>> want((size_t) n * MAXT, std::vector<float>(H));
+            std::vector<uint32_t> words((size_t) n * S, 0);
+            std::vector<cpu::ExpertJobMulti> jobs((size_t) n);
+            for (int e = 0; e < n; ++e) {
+                cpu::ExpertJobMulti& j = jobs[(size_t) e];
+                j.blob = fm.blobs[(size_t) e % kBlobs].data();
+                j.nt = 1 + e % MAXT;
+                float* o[MAXT];
+                for (int t = 0; t < j.nt; ++t) {
+                    j.nact[t] = fm.nact[(size_t) t].data();
+                    j.act[t] = &fm.actq[(size_t) t];
+                    j.out[t] = flat.data() + ((size_t) e * MAXT + t) * H;
+                    o[t] = want[(size_t) e * MAXT + t].data();
+                }
+                serial_expert(fm, j.blob, j.nt, o);
+            }
+            const auto word = [&](int e, int t) { return std::atomic_ref<uint32_t>(words[(size_t) e * S + t]).load(std::memory_order_acquire); };
+            for (uint32_t ring : {1u, 2u, 0u}) {   // 0: off
+                std::fill(flat.begin(), flat.end(), kSentinel);
+                std::atomic<bool> stop{false};
+                int torn = 0;
+                std::thread reader([&] {
+                    std::vector<char> seen((size_t) n * MAXT, 0);
+                    while (ring != 0 && !stop.load())
+                        for (int e = 0; e < n; ++e)
+                            for (int t = 0; t < jobs[(size_t) e].nt; ++t) {
+                                if (seen[(size_t) e * MAXT + t] || word(e, t) != ring) continue;
+                                seen[(size_t) e * MAXT + t] = 1;
+                                torn += std::memcmp(jobs[(size_t) e].out[t], want[(size_t) e * MAXT + t].data(), H * sizeof(float)) != 0;
+                            }
+                });
+                nodes.set_active_workers(W);
+                nodes.announce_rows(flat.data(), MAXT, ring != 0 ? words.data() : nullptr, ring);
+                if (nodes.start_split_multi_native(fm.f, jobs.data(), n)) nodes.finish_split_multi_native();
+                nodes.announce_rows(nullptr, 0, nullptr, 0);
+                stop.store(true);
+                reader.join();
+                ++checked;
+                int off = torn;
+                for (int e = 0; e < n; ++e)
+                    for (int t = 0; t < MAXT; ++t) {
+                        const bool has = t < jobs[(size_t) e].nt;
+                        off += word(e, t) != (has ? (ring != 0 ? ring : 2u) : 0u);
+                        off += has && std::memcmp(jobs[(size_t) e].out[t], want[(size_t) e * MAXT + t].data(), H * sizeof(float)) != 0;
+                    }
+                if (off) { ++bad; std::printf("MISMATCH announce gu %d down %d: %d experts, ring %u: %d (%d read too early)\n", fm.gu, fm.d, n, ring, off, torn); }
+            }
         }
         // workers that went to sleep between batches wake into the next one
         {

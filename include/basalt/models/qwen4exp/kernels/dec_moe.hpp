@@ -14,6 +14,7 @@
 #include "basalt/model/lora_weights.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -341,14 +342,18 @@ void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream);
 /// programmatic dependent of a dec_moe_wait launched with `trigger`.  `tag_done` (null words, dep): the peer's rows carry their own arrival, a row dword still holding dec_moe_tag_word() is not yet
 /// written; the combine polls them (tag_done >= ring ends the poll for a released window) and restores the word after
 /// reading, so dec_moe_wait runs with `skip_peer`.  `cpu_done` (with tag_done, not dep): no dec_moe_wait runs before
-/// the combine; when the layer has CPU entries one of its threads waits for cpu_done >= ring and passes the ring on
-/// through `cpu_seen` (one device word, zeroed once: it steps through each window's rings in order, holding the ring
-/// with its top bit set while that thread waits) to the others; a layer with peer entries and no CPU entries holds the
-/// ring with bit 30 set until that thread's own peer rows are in.
+/// the combine; when the layer has CPU entries it reads each of their rows once the entry's word in `cpu_words` holds the
+/// ring (mapped, kDmWordStride words a token, zeroed before the window; null: none) or cpu_done >= ring, whichever comes
+/// first.  `cpu_seen` (device, kDmSeenWords words, zeroed once): word 0 steps through each window's rings in order,
+/// holding the ring with its top bit set until every CPU row is announced; a layer with peer entries and no CPU entries
+/// holds the ring with bit 30 set until the first thread's own peer rows are in.  The others pass the words on inside
+/// the launch.
 /// `shared_gate` ([n_tok], or null): `shared` is the shared expert before its per-token gate, and the combine applies
 /// it as shared_expert_multi does (one IEEE product per value) before the add.
 /// `peer_stamp` (profile stamps, else null; with tag_done): raised (atomicMax) to the GPU time (globaltimer ns) the
 /// launch's last warp finished polling the peers' rows, before the sums; the sums are unchanged.
+constexpr int kDmWordStride = 32;                              ///< cpu_words' words a token (its entries first)
+constexpr int kDmSeenWords = 2 + 2 * kVerifyDmMaxRows;         ///< cpu_seen: the ring, a count, two a token
 constexpr uint32_t dec_moe_tag_word() { return 0x7fa5a5a5u; }
 /// Joins the hook's forked down-delta kernel (DmXl::fork_*) into `stream`: a no-op when this layer's hook did not fork.  Called once a layer
 /// in every expert-adapter window before dec_moe_xl_add (or, with the add skipped, before the window's capture ends).
@@ -365,6 +370,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep = false, const volatile uint32_t* tag_done = nullptr,
                      const volatile uint32_t* cpu_done = nullptr, unsigned int* cpu_seen = nullptr,
-                     const float* shared_gate = nullptr, unsigned long long* peer_stamp = nullptr);
+                     const float* shared_gate = nullptr, unsigned long long* peer_stamp = nullptr,
+                     const uint32_t* cpu_words = nullptr);
 
 }  // namespace basalt::kernels

@@ -201,6 +201,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     *(volatile uint32_t*) h_flag_ = 0;
     *(volatile uint32_t*) (h_flag_ + 8) = 0;
     *(volatile uint32_t*) h_flagA_ = 0;
+    if (dm_ != nullptr && dm_->h_cw != nullptr) std::memset(dm_->h_cw, 0, (size_t) kVerifyDmMaxRows * basalt::kernels::kDmWordStride * 4);   // (a padded window's rows too)
     *(volatile uint32_t*) h_flagB_ = 0;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     last_t_ = T;
@@ -578,10 +579,13 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             sink_.ext_kind = R.kind;
             sink_.ext_w = dm_->h_pw != nullptr ? dm_->h_pw + (size_t) k * kDmCap : nullptr;
             sink_.q2_rows = q2_rows_.data();
+            sink_.ext_words = dm_->h_cw;
+            sink_.ext_ring = want;
             if (pool != nullptr)
                 pool(user, dm_->h_x + (size_t) k * dm_->x_stride, R.ids, n, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
             sink_.ext_w = nullptr;
+            sink_.ext_words = nullptr;
         } else if (pool != nullptr)
             pool(user, h_x_, h_ids_, n, layer_k(l),
                  h_ymiss_, l);

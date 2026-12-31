@@ -13,6 +13,7 @@
 #include "pool_bufs.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <new>
@@ -430,7 +431,9 @@ void ExpertPool::run_group_task(int g, int i, uint32_t epoch) {
         }
         return;
     }
-    const int k = i - n * pg, e = k % n, part = k / n;
+    const int k = i - n * pg;
+    const bool ann = ann_words_ != nullptr;
+    const int e = ann ? k / pd : k % n, part = ann ? k % pd : k / n;
     int lo = 0, hi = 0;
     group_range(g, (int) nfmt_->n_embd, lo, hi);
     const int gran = nfmt_->down_sectors ? fused_d_gran_ : 1;
@@ -440,6 +443,14 @@ void ExpertPool::run_group_task(int g, int i, uint32_t epoch) {
     if (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0)
         help_until_ready(e, epoch, mjobs_[e].blob + jf.down_off + (size_t) r0 * jf.d_row, (size_t) (r1 - r0) * jf.d_row);
     native_down_range(e, r0, r1);
+    if (ann && fused_[(size_t) e].d_left.fetch_sub(1, std::memory_order_acq_rel) == 1) announce(mjobs_[e], (int) nfmt_->n_embd);
+}
+
+void ExpertPool::announce(const ExpertJobMulti& j, int n_embd) {
+    for (int t = 0; t < j.nt; ++t) {
+        const int i = (int) ((j.out[t] - ann_rows_) / n_embd);
+        std::atomic_ref<uint32_t>(ann_words_[i / ann_k_ * kAnnounceStride + i % ann_k_]).store(ann_ring_, std::memory_order_release);
+    }
 }
 
 void ExpertPool::help_until_ready(int e, uint32_t epoch, const uint8_t* down, size_t down_bytes) {
@@ -812,7 +823,10 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
             group_tail_ = 0;
             group_d_parts_ = (std::min)(group_d_parts_, (int) f.n_embd / (G * fused_d_gran_));
         }
-        for (int e = 0; e < n; ++e) fused_[(size_t) e].gu_left.store(G * group_gu_parts_, std::memory_order_relaxed);
+        for (int e = 0; e < n; ++e) {
+            fused_[(size_t) e].gu_left.store(G * group_gu_parts_, std::memory_order_relaxed);
+            fused_[(size_t) e].d_left.store(G * group_d_parts_, std::memory_order_relaxed);
+        }
         const int per = n * (group_gu_parts_ + group_d_parts_);
         tasks = G * per;
         mode_.store(9, std::memory_order_release);

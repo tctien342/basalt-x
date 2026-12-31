@@ -360,6 +360,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         }
     }
     const auto c2 = std::chrono::steady_clock::now();
+    uint32_t* const words = ext ? d.plan->ext_words : nullptr;
     int njobs = 0;
     const auto& xl = basalt::kernels::cpu::expert_xl();   // (set by Verifier::dm_begin for an expert-adapter window, else null)
     const bool per_exp = native && lay.has_per_expert(d.layers);
@@ -372,6 +373,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             float* row = out + (size_t) i * H;
             if (e < 0 && ext) {             // dropped by the route tail skip: no work, no contribution
                 std::memset(row, 0, (size_t) H * sizeof(float));
+                if (words != nullptr) std::atomic_ref<uint32_t>(words[t * GpuPlanSink::kExtWordStride + j]).store(d.plan->ext_ring, std::memory_order_release);
                 continue;
             }
             if (e < 0 || e >= d.n_expert) {
@@ -467,6 +469,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (const adapter::Factors* f = d.adapters->host(expert_place, d.row_adapter[i / k]))
                 adapter::add_expert(*f, d.adapters->places().list[(size_t) expert_place], (int) ids[i], h, job.out[t]);
         };
+    d.pool->announce_rows(out, (int) k, words, words != nullptr ? d.plan->ext_ring : 0);
     for (int j0 = 0; j0 < njobs; j0 += ExpertPool::kMaxSplitMulti) {
         const int nj = std::min(ExpertPool::kMaxSplitMulti, njobs - j0);
         if (!by_node || adapt)   // (the pair takes no `after`: rows with an adapter run here)
@@ -474,6 +477,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         else if (d.pool->start_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data() + j0, nj))
             d.pool->finish_split_multi_native();
     }
+    d.pool->announce_rows(nullptr, 0, nullptr, 0);
     if (peer_ok && !ext) {         // multi-GPU: the second GPU's rows, into the same mapped rows
         std::string perr;
         if (!d.peer->finish(out, perr)) {

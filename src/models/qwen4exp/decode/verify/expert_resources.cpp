@@ -178,7 +178,8 @@ bool Verifier::dm_init(std::string& err) {
               cudaMalloc(&d->xq_pub, d->xq_stride) == cudaSuccess &&
               cudaMalloc((void**) &d->pub, (size_t) d->rings * 16) == cudaSuccess &&
               cudaMemset(d->pub, 0, (size_t) d->rings * 16) == cudaSuccess &&
-              cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
+              cudaMalloc((void**) &d->cseen, kDmSeenWords * 4) == cudaSuccess && cudaMemset(d->cseen, 0, kDmSeenWords * 4) == cudaSuccess &&
+              mapped((size_t) kVerifyDmMaxRows * kDmWordStride * 4, (void**) &d->h_cw, (void**) &d->m_cw) &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
@@ -383,7 +384,7 @@ void Verifier::dm_free() {
     mapped_node_free(d->h_rows, d->numa_rows);
     for (void* h : {d->numa_ring ? nullptr : (void*) d->h_ring, (void*) d->h_x, d->numa_xq ? nullptr : (void*) d->h_xq,
                     (void*) d->h_xh, d->numa_w ? nullptr : (void*) d->h_w, d->numa_rows ? nullptr : (void*) d->h_rows,
-                    (void*) d->h_st})
+                    (void*) d->h_st, (void*) d->h_cw})
         if (h) cudaFreeHost(h);
     delete d;
     dm_ = nullptr;

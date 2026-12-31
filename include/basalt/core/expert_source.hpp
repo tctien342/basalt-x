@@ -244,6 +244,11 @@ struct GpuPlanSink {
     /// prompt's rows in performance mode). ext_w null: none may.
     const float* ext_w = nullptr;
     const uint8_t* q2_rows = nullptr;
+    /// ... and where a finished CPU row is announced (ExpertPool::announce_rows): ext_ring in word j of token t's kExtWordStride. Null: only
+    /// the layer's flag after the call.
+    static constexpr int kExtWordStride = 32;
+    uint32_t* ext_words = nullptr;
+    uint32_t ext_ring = 0;
 };
 
 

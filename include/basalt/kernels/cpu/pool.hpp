@@ -195,6 +195,13 @@ public:
     static int node_rows(int rows, double share) { return (int) (rows * share); }
     static constexpr int kMaxGroups = 4;
     int groups() const { return n_groups_; }
+    /// The next start/finish pairs of a pool split by groups announce each expert's rows as they are done: the row at rows + (t * k + j) *
+    /// n_embd (a job's `out`) by `ring` in words[t * kAnnounceStride + j], and take the down parts expert by expert, so that they
+    /// are done one after another. Null words: off. Any other batch announces nothing.
+    static constexpr int kAnnounceStride = 32;
+    void announce_rows(const float* rows, int k, uint32_t* words, uint32_t ring) {
+        ann_rows_ = rows; ann_k_ = k; ann_words_ = words; ann_ring_ = ring;
+    }
     /// The group of the processor the calling thread runs on (0 without split_by_groups).
     int group_here() const;
     /// Warming (with split_by_groups): byte ranges read into the caches of the group that computes them, by the parked
@@ -416,6 +423,7 @@ private:
     // intermediate is quantized
     struct alignas(64) FusedExpert {
         std::atomic<int> gu_left{0};
+        std::atomic<int> d_left{0};   ///< with announce_rows: the down parts left
         std::atomic<int> ready{0};
     };
     std::unique_ptr<FusedExpert[]> fused_;
@@ -445,6 +453,11 @@ private:
     };
     GroupHead ghead_[kMaxGroups];
     int group_gu_parts_ = 1, group_d_parts_ = 1, group_tail_ = 1;
+    const float* ann_rows_ = nullptr;
+    uint32_t* ann_words_ = nullptr;
+    uint32_t ann_ring_ = 0;
+    int ann_k_ = 0;
+    void announce(const ExpertJobMulti& j, int n_embd);
     /// part_row over `rows` rows with `tail` quarter-size parts at the end.
     static int part_row_tail(int part, int parts, int rows, int tail);
     // warming: per group its byte spans in the order they are read and the next one to claim
