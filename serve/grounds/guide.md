@@ -38,20 +38,27 @@ Paint the subject over the whole picture as if there were no cards. It then show
 
 **Order and chance.** A clear structure with small differences from `at.random()` in size, turn and tone. Chance alone is noise, structure alone is wallpaper.
 
-**Calm under the words, and only there.** The page takes white or black ink by the pixels under the words, so there the ground is darker than about `#404040` or lighter than about `#c0c0c0`, the same way under title and foot. Do not fade out each form for this. Paint everything boldly, then lay a soft veil in the ground's tone over these places:
+**Calm under the words, and only there.** The page takes white or black ink by the pixels under the words, so there the ground is darker than about `#404040` or lighter than about `#c0c0c0`, the same way under title and foot. The best calm belongs to the picture: open sky, water, mist, an empty wall, a field of one tone. Lay the scene out so that such a place is under the title: `at.title` says where. Where the picture has none, paint boldly everywhere and lay mist in the ground's tone over it at the end:
 
-    const veil = (tone) => {
-      x.fillStyle = tone
-      for (const b of [at.title, ...at.foot]) for (let i = 18; i > 0; i--) {
-        x.globalAlpha = 0.02 + (18 - i) * 0.013
-        x.beginPath()
-        x.roundRect(b.x - i * 6, b.y - i * 5, b.w + i * 12, b.h + i * 10, i * 5 + 4)
-        x.fill()
+    const mist = (tone, b, far, most) => {         // tone as #rrggbb, far: how wide it fades, most: 0 to 1
+      for (let i = 0; i < 3; i++) {
+        x.save()
+        x.translate(b.x + b.w / 2 + (at.random() - 0.5) * far * 0.6, b.y + b.h / 2 + (at.random() - 0.5) * far * 0.2)
+        x.scale(b.w / 2 + far * (0.8 + at.random() * 0.6), b.h / 2 + far * (0.4 + at.random() * 0.4))
+        const soft = x.createRadialGradient(0, 0, 0, 0, 0, 1)
+        soft.addColorStop(0, tone)
+        soft.addColorStop(0.62, tone)
+        soft.addColorStop(1, tone + "00")
+        x.globalAlpha = most
+        x.fillStyle = soft
+        x.fillRect(-1, -1, 2, 2)
+        x.restore()
       }
-      x.globalAlpha = 1
     }
+    mist("#14212c", at.title, 220, 0.5)            // three layers of 0.5 leave an eighth of what is below
+    for (const b of at.foot) mist("#14212c", b, 90, 0.4)
 
-Close to the words it leaves a tenth of what is below, and it ends softly 100 units from them. Put the brightest things farther away than that. Its tone is the one that the ground has there, or it looks like a smudge.
+It must not be seen as a box or a smudge: its tone is the one that the ground has there, it fades over 150 to 300 units, wider to the sides, and it is only as strong as the words need. Over a ground that is nearly calm 0.2 is enough, over an open sky none.
 
 **Right at every size.** Large forms follow the smaller of `w` and `h`; detail is in units and stays the same, so a taller picture gets more of it. In a very tall picture the subject goes on in rows or repeats down to the bottom.
 
@@ -78,14 +85,14 @@ Keep the code short, 50 to 120 lines. Write one small function for each thing (`
 
 They show how it is done, not what yours should look like.
 
-Asked: "a forest in the evening". A scene: its things are drawn over the whole picture, then the veil.
+Asked: "a forest in the evening". A scene: its things are drawn over the whole picture, and the open sky is the calm place under the title.
 
 ```js
 // Fir ridges
 // Seen: fir woods on ridge behind ridge, a low red sun, a hut with lit windows
 // Colours: night #14212c, far ridge #4c6873, near ridge #0a1218, sun #f08a4b
-// Layers: sky and sun, ridges from far to near down to the bottom, the hut, the veil
-// Large: the sun at the top right, cut by the first ridge; the hut stands in the bottom band
+// Layers: sky and sun, ridges from far to near down to the bottom, mist at the foot, the hut
+// Large: the sun at the top right, over the first ridge; the hut stands in the bottom band
 function ground(x, at) {
   const { w, h, scale } = at, size = Math.min(w, h)
   const parts = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))
@@ -118,9 +125,10 @@ function ground(x, at) {
   }
 
   // Ridges, one behind the other: each begins dark and ends in mist, so that the next one stands out from it
-  const rows = Math.ceil(h / 95) + 1
+  const sky = at.title.y + at.title.h + 45           // the open sky ends below the title
+  const rows = Math.ceil((h - sky) / 95) + 1
   for (let r = 0; r < rows; r++) {
-    const near = r / (rows - 1), top = size * 0.2 + r * 95, high = 34 + near * 70
+    const near = r / (rows - 1), top = sky + r * 95, high = 34 + near * 70
     const wave = [at.random() * 7, at.random() * 7, 0.003 + at.random() * 0.002]
     const line = (px) => top + 34 * Math.sin(px * wave[2] + wave[0]) + 14 * Math.sin(px * 0.011 + wave[1])
     const ridge = new Path2D()
@@ -136,7 +144,7 @@ function ground(x, at) {
     x.fill(ridge)
   }
 
-  veil("#14212c")
+  for (const b of at.foot) mist("#0d171e", b, 90, 0.4)
 
   // The hut: in the bottom band, between the small words
   const hut = { x: w * 0.27, y: h - 26, s: 46 }
@@ -152,15 +160,20 @@ function ground(x, at) {
   shape("#ffc46b", [[-0.65, -0.2], [-0.65, -0.55], [-0.2, -0.55], [-0.2, -0.2]])
   shape("#ffc46b", [[0.2, -0.2], [0.2, -0.55], [0.65, -0.55], [0.65, -0.2]])
 
-  function veil(tone) {
-    x.fillStyle = tone
-    for (const b of [at.title, ...at.foot]) for (let i = 18; i > 0; i--) {
-      x.globalAlpha = 0.02 + (18 - i) * 0.013
-      x.beginPath()
-      x.roundRect(b.x - i * 6, b.y - i * 5, b.w + i * 12, b.h + i * 10, i * 5 + 4)
-      x.fill()
+  function mist(tone, b, far, most) {
+    for (let i = 0; i < 3; i++) {
+      x.save()
+      x.translate(b.x + b.w / 2 + (at.random() - 0.5) * far * 0.6, b.y + b.h / 2 + (at.random() - 0.5) * far * 0.2)
+      x.scale(b.w / 2 + far * (0.8 + at.random() * 0.6), b.h / 2 + far * (0.4 + at.random() * 0.4))
+      const soft = x.createRadialGradient(0, 0, 0, 0, 0, 1)
+      soft.addColorStop(0, tone)
+      soft.addColorStop(0.62, tone)
+      soft.addColorStop(1, tone + "00")
+      x.globalAlpha = most
+      x.fillStyle = soft
+      x.fillRect(-1, -1, 2, 2)
+      x.restore()
     }
-    x.globalAlpha = 1
   }
   return { accent: "#f08a4b" }
 }
@@ -172,7 +185,7 @@ Asked: "something light with blocks". A pattern: the unit is a paper block, it i
 // Paper blocks
 // Seen: a floor of paper blocks, some in clay, that stand up in heaps
 // Colours: paper #f4efe5, sides #d8ccb8 and #b9a98f, clay #dd7a5c
-// Layers: the floor over everything, row by row from the back; the veil
+// Layers: the floor over everything, row by row from the back; mist in paper under the words
 // Large: heaps at the top right, at the left and along the bottom
 function ground(x, at) {
   const { w, h, scale } = at, size = Math.min(w, h)
@@ -215,15 +228,23 @@ function ground(x, at) {
     block(px, py, 5 + luck * 12 + heap * (50 + luck * 70), at.random() < 0.02 + heap * 0.12 ? clay : paper)
   }
 
-  // The veil of the first example, in paper
-  x.fillStyle = "#f4efe5"
-  for (const b of [at.title, ...at.foot]) for (let i = 18; i > 0; i--) {
-    x.globalAlpha = 0.02 + (18 - i) * 0.013
-    x.beginPath()
-    x.roundRect(b.x - i * 6, b.y - i * 5, b.w + i * 12, b.h + i * 10, i * 5 + 4)
-    x.fill()
+  mist("#f4efe5", at.title, 220, 0.5)
+  for (const b of at.foot) mist("#f4efe5", b, 90, 0.4)
+  function mist(tone, b, far, most) {
+    for (let i = 0; i < 3; i++) {
+      x.save()
+      x.translate(b.x + b.w / 2 + (at.random() - 0.5) * far * 0.6, b.y + b.h / 2 + (at.random() - 0.5) * far * 0.2)
+      x.scale(b.w / 2 + far * (0.8 + at.random() * 0.6), b.h / 2 + far * (0.4 + at.random() * 0.4))
+      const soft = x.createRadialGradient(0, 0, 0, 0, 0, 1)
+      soft.addColorStop(0, tone)
+      soft.addColorStop(0.62, tone)
+      soft.addColorStop(1, tone + "00")
+      x.globalAlpha = most
+      x.fillStyle = soft
+      x.fillRect(-1, -1, 2, 2)
+      x.restore()
+    }
   }
-  x.globalAlpha = 1
   return { accent: "#c9634a" }
 }
 ```
