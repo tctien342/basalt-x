@@ -2,7 +2,7 @@
 import type { Spec } from "@/features/picture/ground"
 import { tint } from "@/features/picture/grounds/tools"
 import { font, short, wrap, type Pen as Ctx } from "@/features/picture/letters"
-import { card, labelled, sign, type Paint, type Style } from "@/features/picture/style"
+import { card, sign, type Paint, type Style } from "@/features/picture/style"
 import type { Box } from "@/features/picture/stone"
 import type { Shape } from "@/features/picture/PictureDialog"
 import type { Card, Told } from "./said"
@@ -18,7 +18,7 @@ export interface Poster { seed: number; /** A name that somebody gave it. */ tit
 
 export interface Place { /** The slab. */ slab: Box; /** The answers in it. */ outs: Box[] }
 /** A line of the label. `x`, `y`: where its letters begin, on their line. */
-export interface Word { t: string; x: number; y: number; size: number; weight: number; tone: "accent" | "slabInk" | "slabQuiet"; /** Its letters are chosen by this text. */ of: string }
+export interface Word { t: string; x: number; y: number; size: number; weight: number; tone: "ink" | "quiet"; /** Its letters are chosen by this text. */ of: string }
 /** `u`: how large letters and their places are drawn: on a picture for the phone larger. */
 export interface Plan { w: number; h: number; u: number; places: Place[]; label: Box; words: Word[]; foot: number; margin: number; /** Where words stand on the ground itself: it is calm there. */ calm: Box[]; /** The parts of a slab under its answers. */ under: Under }
 
@@ -78,26 +78,26 @@ const linesOf = (x: Ctx, prompt: string): Lines => {
 }
 /** The label: what was asked, small, with what is the same for all. `most`: how high it may be. Its words are placed from 0,0. */
 function labelOf(x: Ctx, p: Text, lines: Lines, w: number, u: number, most: number, area: number): { h: number; words: Word[] } {
-  const pad = 14 * u, beside = w > 1000 * u, sideW = beside ? BESIDE * u : w - 2 * pad, left = beside ? pad + sideW + 26 * u : pad, wide = w - pad - left, all: Word[] = []
-  let y = pad
-  const say = (t: string, size: number, weight: number, tone: Word["tone"], rows = 9) => { font(x, t, size * u, weight); for (const line of wrap(x, t, sideW).slice(0, rows)) { all.push({ t: line, x: pad, y: y + size * u * 0.92, size: size * u, weight, tone, of: t }); y += size * u * 1.32 } }
-  if (p.title) say(p.title, 21, 600, "slabInk", 2)
-  say(p.about, 15, 500, "accent", 1)
-  const same = p.same.length ? `The same for all: ${p.same.join(", ")}` : "", small = () => { if (same) say(same, 13.5, 400, "slabQuiet"); if (p.measured) say(p.measured, 13.5, 400, "slabQuiet") }
+  const beside = w > 1000 * u, sideW = beside ? BESIDE * u : w, left = beside ? sideW + 26 * u : 0, wide = w - left, all: Word[] = []
+  let y = 0
+  const say = (t: string, size: number, weight: number, tone: Word["tone"], rows = 9) => { font(x, t, size * u, weight); for (const line of wrap(x, t, sideW).slice(0, rows)) { all.push({ t: line, x: 0, y: y + size * u * 0.92, size: size * u, weight, tone, of: t }); y += size * u * 1.32 } }
+  if (p.title) say(p.title, 21, 600, "ink", 2)
+  say(p.about, 15, 600, "ink", 1)
+  const same = p.same.length ? `The same for all: ${p.same.join(", ")}` : "", small = () => { if (same) say(same, 13.5, 400, "quiet"); if (p.measured) say(p.measured, 13.5, 400, "quiet") }
   if (beside) { y += 3 * u; small() }
-  const from = beside ? pad : y + 5 * u, rest = beside || !(same || p.measured) ? 0 : 5 * u + (font(x, same, 13.5 * u, 400), wrap(x, same, sideW).length + wrap(x, p.measured, sideW).length) * 13.5 * u * 1.32
+  const from = beside ? 0 : y + 4 * u, rest = beside || !(same || p.measured) ? 0 : 5 * u + (font(x, same, 13.5 * u, 400), wrap(x, same, sideW).length + wrap(x, p.measured, sideW).length) * 13.5 * u * 1.32
   for (const [k, of] of PROMPT.entries()) {
-    const size = of * u, line = size * LINE, rows = Math.max(2, Math.floor(Math.min(most - from - rest - pad, area / wide) / line))
+    const size = of * u, line = size * LINE, rows = Math.max(2, Math.floor(Math.min(most - from - rest, area / wide) / line))
     // two columns when a line would get too long for the eye; a short one stays in one
     const one = lines(size, Math.min(wide, size * 60)), cols = wide > size * 52 && one.length > 3 ? 2 : 1, gap = 30 * u, colW = cols > 1 ? (wide - gap) / 2 : Math.min(wide, size * 60), rowsOf = cols > 1 ? lines(size, colW) : one
     if (Math.ceil(rowsOf.length / cols) > rows && k < PROMPT.length - 1) continue
     const shown = told(x, p.prompt, rowsOf, colW, rows * cols), high = Math.ceil(shown.length / cols)
-    shown.forEach((t, i) => all.push({ t, x: left + Math.floor(i / high) * (colW + gap), y: from + (i % high) * line + size, size, weight: 400, tone: "slabInk", of: p.prompt }))
+    shown.forEach((t, i) => all.push({ t, x: left + Math.floor(i / high) * (colW + gap), y: from + (i % high) * line + size, size, weight: 400, tone: "ink", of: p.prompt }))
     y = Math.max(beside ? y : 0, from + high * line)
     break
   }
   if (!beside) { y += rest ? 5 * u : 0; small() }
-  return { h: y + pad - 2 * u, words: all }
+  return { h: y + 2 * u, words: all }
 }
 
 /** Of each shape: its width, the least and the most of its height while the answers are not too small, how large its letters are. */
@@ -312,9 +312,7 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, ground: Canv
   x.drawImage(ground, 0, 0, p.w, p.h)
   p.places.forEach((_, i) => slab(x, d, p, c, i, way))
 
-  // what was asked, on a plain label: small letters are read on no pattern
-  const b = p.label
-  labelled(x, c, b)
+  // what was asked: straight on the ground, which is calm there (picture/paint.ts)
   for (const v of p.words) { font(x, v.of, v.size, v.weight); x.fillStyle = c[v.tone]; x.fillText(v.t, v.x, v.y) }
 
   // signed like a print

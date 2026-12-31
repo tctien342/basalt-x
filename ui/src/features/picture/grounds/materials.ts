@@ -92,7 +92,7 @@ export const forms: Ground = (x, at) => {
   const { w, h, random } = at, s = w / Math.round(w / 134), hues = ["#d8432e", "#1f4e8c", "#f0b429", "#1d1d1b", "#e9dcc3"]
   x.fillStyle = "#f3ead8"; x.fillRect(0, 0, w, h)
   for (let r = 0; r * s < h; r++) for (let c = 0; c * s < w - 1; c++) {
-    const X = c * s, Y = r * s, clear = at.foot.every((b) => X > b.x + b.w + 12 || Y > b.y + b.h + 12 || X + s < b.x - 12 || Y + s < b.y - 12), a = Math.floor(random() * 5), b = (a + 1 + Math.floor(random() * 4)) % 5, kind = Math.floor(random() * 8), turn = Math.floor(random() * 4), skip = random() < 0.16
+    const X = c * s, Y = r * s, clear = [at.title, ...at.foot].every((b) => X > b.x + b.w + 12 || Y > b.y + b.h + 12 || X + s < b.x - 12 || Y + s < b.y - 12), a = Math.floor(random() * 5), b = (a + 1 + Math.floor(random() * 4)) % 5, kind = Math.floor(random() * 8), turn = Math.floor(random() * 4), skip = random() < 0.16
     if (!clear || skip) continue
     x.save(); x.translate(X + s / 2, Y + s / 2); x.rotate((turn * Math.PI) / 2); x.translate(-s / 2, -s / 2); x.beginPath(); x.rect(-0.3, -0.3, s + 0.6, s + 0.6); x.clip()
     x.fillStyle = a === 3 ? "#e9dcc3" : tint(hues[a], a === 4 ? 1 : 0.94); if (kind !== 7) x.fillRect(-1, -1, s + 2, s + 2)

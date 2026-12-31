@@ -1,4 +1,4 @@
-// How what stands on a ground looks: its colours, the body of a card, a sheet for words, the signature. No React.
+// How what stands on a ground looks: its colours, the body of a card, the signature. No React.
 import { MARK_AT, MARK_BLOCK, MARK_BOX, MARK_TONES } from "@/lib/mark"
 import { brightOf, contrast, INKS } from "./ground"
 import { tint } from "./grounds/tools"
@@ -36,13 +36,6 @@ export function card(x: Pen, c: Style, s: Box, hue: string) {
     for (const [cx, dx] of [[s.x, -1], [s.x + s.w, 1]] as const) for (const [cy, dy] of [[s.y, -1], [s.y + s.h, 1]] as const) { x.moveTo(cx + dx * 4, cy); x.lineTo(cx + dx * 13, cy); x.moveTo(cx, cy + dy * 4); x.lineTo(cx, cy + dy * 13) }
     x.stroke()
   }
-}
-/** A sheet for words that are read on no pattern: like the cards, without a colour of anybody. */
-export function labelled(x: Pen | OffscreenCanvasRenderingContext2D, c: Style, b: Box) {
-  x.save()
-  if (c.cards === "lit" || c.cards === "sheet") { x.shadowColor = `rgb(${c.cards === "lit" ? "0 0 0 / 0.5" : "50 34 20 / 0.28"})`; x.shadowBlur = 14; x.shadowOffsetY = 4 }
-  x.fillStyle = c.slab; x.fillRect(b.x, b.y, b.w, b.h); x.restore()
-  x.strokeStyle = tint(c.edge, c.cards === "print" ? 1 : 0.7); x.lineWidth = c.cards === "print" ? 1.6 : 1; x.strokeRect(b.x, b.y, b.w, b.h)
 }
 /** The bottom line: the mark and its name at the left, `said` at the right. Says how wide that is. `u`: the size of letters. */
 export function sign(x: Pen, c: Style, { w, margin, y, u }: { w: number; margin: number; y: number; u: number }, said: string): number {

@@ -37,7 +37,7 @@ test("two to six aliases, one to three answers, every kind and shape: all inside
     if (outs.some((o) => o.w < 150 || o.h < 60)) faults.push("too small")
     const l = p.label, asked = p.words.filter((v) => v.of === prompt)
     if (l.y + l.h > p.foot - 22 * p.u) faults.push("the label is over the signature")
-    if (p.words.some((v) => v.x < l.x || v.x + v.t.length * v.size * 0.55 > l.x + l.w || v.y > l.y + l.h || v.y - v.size < l.y - 1)) faults.push("words outside the label")
+    if (p.words.some((v) => v.x < l.x || v.x + v.t.length * v.size * 0.55 > l.x + l.w || v.y > l.y + l.h || v.y - v.size * 0.92 < l.y - 1)) faults.push("words outside the label")
     if (asked.some((v) => v.size < 15 * p.u || v.size > 17 * p.u)) faults.push("the prompt is not of its size")
     const lines = new Set(asked.map((v) => v.y)).size, wide = Math.max(...asked.map((v) => v.x + v.t.length * v.size * 0.55)) - asked[0].x
     if (shape !== "full" && lines > 2 && lines * asked[0].size * 1.4 * wide > p.w * p.h * 0.145) faults.push("the prompt takes too much")

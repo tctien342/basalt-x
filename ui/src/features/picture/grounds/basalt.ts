@@ -39,7 +39,7 @@ export const ember: Ground = (x, at) => {
     if (near < 150) { trace(x, top, 5); x.strokeStyle = tint(cards[nearest[n]].hue || "#ff7a35", 0.34 * (1 - near / 150)); x.lineWidth = 5; x.stroke() }
     x.restore()
   })
-  veil(x, at, "#15100e", 0.72, at.foot)
+  veil(x, at, "#15100e", 0.8)
 }
 /** A print: pale stone, joints in ink, and beside each output some columns in its colour, set a hair beside their lines as a second plate would be. */
 export const stone: Ground = (x, at) => {
