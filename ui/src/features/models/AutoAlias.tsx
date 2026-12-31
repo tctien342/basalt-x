@@ -22,7 +22,7 @@ export function AutoDialog({ first = "", onClose, onStarted }: { first?: string;
     try { await api.lora.startAuto({ description: text.trim() }); onStarted() } catch (e) { setError(errorText(e)); setBusy(false) }
   }
   return (
-    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="Auto generate an alias"
+    <Modal size="medium" open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="Auto generate an alias"
       description="Say what the alias is for. The model picks adapters, writes the instructions and tries it. The result is a testing alias, which clients do not see until you make it live."
       footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" disabled={busy || !text.trim()} onClick={() => void start()}>Confirm</Button></>}>
       <Textarea aria-label="What the alias is for" autoFocus rows={5} maxLength={MAX_DESCRIPTION} className="field-sizing-content max-h-72 min-h-32"

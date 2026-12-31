@@ -75,11 +75,13 @@ the kit. Look at both before writing a page.
 
 ## Behaviour
 - Every view has its loading (`Skeleton`), empty, error and stale state. A refresh never blanks what is already shown.
+- A dialog is as wide as what is in it, by `size` of `Modal` and `Sheet` (`ui/overlay.tsx`), never by a class of the page: `small` 28rem, a question or one or two fields; `medium` 40rem, a form or a text to read; `large` 60rem, a picture or two things side by side; `full` 75rem, an editor with its preview. A line of text in it has about 70 characters at most.
 - Saved, deleted, copied: `toast`, with Undo when the server can undo. Not undoable: `Confirm`. Forms: `Sheet`, or in place.
 - Unsaved text is never lost without asking.
 - Real elements: `button`, `a`/`Link`, `label` + `Field`, `table`. Everything works by keyboard, focus is visible, icon buttons have
   a `label`. Touch targets are at least 28 px high, 36 px for main controls.
 - State that someone would want to link or come back to is in the route.
+- What appears, goes or grows does so softly, within a fifth of a second, and nothing waits for it: the next click works at once.
 - Motion tells what happened or what goes on, and comes from the kit (`src/components/motion`, see its README): a panel comes in, rows change
   place, a number rolls, a frame lights up when its data change. Nothing moves only to look busy; reduced motion and hidden tabs stand still. The one exception is the avatar on the chat's model button: it looks at the pointer, and three dots hop while a reply runs. Every other avatar is a still.
 

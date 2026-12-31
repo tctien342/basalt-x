@@ -5,6 +5,7 @@ import { IconArrowDown, IconArrowLeft, IconArrowUp, IconChevronRight, IconCopyPl
 import { cn } from "cn"
 
 import { ApiError } from "@/api/client"
+import { OrTheList } from "@/app/last"
 import { Page } from "@/app/page"
 import { Outcome, Progress, Rows } from "@/components/motion"
 import { Button, IconButton } from "@/components/ui/button"
@@ -29,7 +30,7 @@ const NEW = EMPTY()
 
 export function Editor({ name, data, put }: { name: string; data: ThinkData; put: Put }) {
   const row = data.templates.find((t) => t.name === name), drafts = useDrafts()
-  if (name !== "new" && !row && !drafts[name]) return <Page title={name} note={toList}><Panel><Empty title="There is no template with this name" action={<Link to="/thinking" className="underline underline-offset-3">Back to all templates</Link>}>It may have been deleted.</Empty></Panel></Page>
+  if (name !== "new" && !row && !drafts[name]) return <Page title={name} note={toList}><Panel><Empty title="There is no template with this name" action={<Link to="/thinking" className="underline underline-offset-3">Back to all templates</Link>}><OrTheList />It may have been deleted.</Empty></Panel></Page>
   return <Form name={name} row={row} data={data} put={put} />
 }
 
@@ -108,9 +109,9 @@ function Form({ name, row, data, put }: { name: string; row?: Row; data: ThinkDa
       <div className={cn("mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16 md:mr-20" : "border-line")}>
         {busy ? <div className="w-full"><Progress value={null} label="Saving the template" /></div> : null}
         <div className="min-w-0 flex-1 text-sm">
-          {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+          {failed ? <p key="failed" role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
             : count && (pressed || !isNew) ? <p className="text-err">{count === 1 ? "1 problem" : `${count} problems`} to put right, marked above.</p>
-            : done && !dirty ? <p className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
+            : done && !dirty ? <p key="saved" className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
             : <p className="text-pretty text-fg-3">{dirty ? <>Not saved yet.<span className="max-sm:hidden"> It is kept here while you look around, and a try uses it as it is.</span></> : isNew ? "Change what you like, try it, then save it." : "No unsaved changes."}</p>}
         </div>
         {dirty ? <Button variant="ghost" onClick={drop}>{isNew ? "Start over" : "Discard changes"}</Button> : null}

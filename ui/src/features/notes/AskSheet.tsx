@@ -24,7 +24,7 @@ export function AskSheet({ open, onOpenChange, href }: { open: boolean; onOpenCh
     try { const out = await notes.search({ question: text.trim() }); if (mine === last.current) setGot(out) } catch (e) { if (mine === last.current) setError(message(e)) } finally { if (mine === last.current) setBusy(false) }
   }
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Ask the notes" description="Ask in your own words. The words of a note need not be in it." className="max-w-140">
+    <Sheet open={open} onOpenChange={onOpenChange} title="Ask the notes" description="Ask in your own words. The words of a note need not be in it." size="medium">
       <form className="flex flex-col items-start gap-2" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy) void ask() }}>
         <Textarea autoFocus aria-label="Question" maxLength={1000} rows={2} value={text} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit() } }} />

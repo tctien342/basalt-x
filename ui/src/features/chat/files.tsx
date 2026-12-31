@@ -26,7 +26,7 @@ export function Opened({ file, among = [], stored = false, path, onGo, onClose }
   })
   if (file && file !== kept) setKept(file)          // it stays while the window closes
   return (
-    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={[many ? `${at + 1} of ${among.length}` : "", kept?.size ? sizeWords(kept.size) : ""].filter(Boolean).join(", ")} className="max-w-[min(64rem,calc(100vw-2rem))]"
+    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={[many ? `${at + 1} of ${among.length}` : "", kept?.size ? sizeWords(kept.size) : ""].filter(Boolean).join(", ")} size="large"
       footer={kept ? <>{many ? <Button variant="ghost" onClick={() => among.forEach((a, i) => setTimeout(() => download(a.name, a.url), i * 300))}>Download all {among.length}</Button> : null}<Button onClick={() => download(kept.name, kept.url)}><IconDownload />Download</Button></> : null}>
       {!kept ? null : stored ? (
         <Suspense fallback={<p role="status" className="grid min-h-40 place-items-center text-base text-fg-3">Reading the file…</p>}><FileView url={kept.url} name={kept.name} path={path} onAsked={onClose} /></Suspense>

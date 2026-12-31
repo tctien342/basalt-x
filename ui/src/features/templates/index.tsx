@@ -3,6 +3,7 @@ import { useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { IconArrowLeft, IconPlus, IconTemplate } from "@tabler/icons-react"
 
+import { OrTheList } from "@/app/last"
 import { OwnHead, Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
@@ -32,7 +33,7 @@ export default function TemplatesPage() {
   const library = <Library data={data} open={wide ? shown : id} put={put} begin={setStart} leave={() => void navigate("/templates", { replace: true })} />
   if (!wide && !id) return <Page title="Chat templates" {...head}>{library}{dialog}</Page>
   const studio = known ? <Studio key={shown} id={shown} data={data} put={put} begin={setStart} back={back} list={wide && id ? { open, toggle: () => setChosen(!open) } : null} />
-    : <Page title={shown} note={back}><Panel><Empty title="There is no template with this name" action={back}>It may have been deleted.</Empty></Panel></Page>
+    : <Page title={shown} note={back}><Panel><Empty title="There is no template with this name" action={back}><OrTheList />It may have been deleted.</Empty></Panel></Page>
   const stale = feed.stale ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote> : null
   if (!wide) return <>{stale ? <div className="px-4 pt-4">{stale}</div> : null}{studio}{dialog}</>
   return (

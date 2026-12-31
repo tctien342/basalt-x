@@ -155,7 +155,7 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
     { id: "out", name: place.at ? "What the sieve gets" : "What is learnt from", note: !blocks.length ? "nothing changed" : inUse && draft.run!.over && !draft.run!.error ? `${int(draft.run!.blocks.at(-1)?.out ?? 0)} came out` : fresh && draft.last?.check ? (draft.last.check.why ? "nothing can be used yet" : `${int(draft.last.check.kept)} taken of ${int(draft.last.out ?? 0)} tried`) : "not tried yet", tone: fresh && draft.last?.check ? (draft.last.check.why ? "warn" : "ok") : "neutral" },
   ] : []
   return (
-    <Sheet beside open onOpenChange={(o) => { if (!o && busy !== "use") onClose() }} className="max-w-300" title={place.at ? "Change the facts" : "Prepare the rows"}
+    <Sheet beside open onOpenChange={(o) => { if (!o && busy !== "use") onClose() }} size="full" title={place.at ? "Change the facts" : "Prepare the rows"}
       description={`Blocks of Python, one after the other, ${place.at ? "between the facts that a model picked and the sieve" : "between the source and what is learnt"}. They run on this server with no network and no files.`}
       footer={draft ? <>
         {pending !== null ? <p className="min-w-0 text-sm text-pretty text-fg-3 max-sm:basis-full sm:text-right">Accept or undo the change, then try it.</p> : null}

@@ -63,7 +63,7 @@ function TrainDialog({ source: s, onClose, send }: { source: SourceDetail; onClo
   const night = s.pack?.night, [busy, setBusy] = useState(false)
   const start = async (tonight: boolean) => { setBusy(true); if (await send(tonight)) onClose(); else setBusy(false) }
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title={`Train a pack from ${s.name}?`}
+    <Modal size="medium" open onOpenChange={(o) => { if (!o) onClose() }} title={`Train a pack from ${s.name}?`}
       footer={<><Button onClick={onClose}>Cancel</Button>{night ? <Button disabled={busy} onClick={() => void start(true)}>Tonight</Button> : null}<Button variant="primary" disabled={busy} onClick={() => void start(false)}>Start training</Button></>}>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-sm">
         {trainSays(s).map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="num min-w-0 text-pretty">{v}</dd></div>)}
@@ -78,7 +78,7 @@ export function WriteDialog({ source: s, overview, onClose, send }: { source: So
   const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max, forms = overview.wordings, m = Number(wordings), few = !!forms && (!Number.isInteger(m) || m < forms.min || m > forms.max), path = /[/\\]/.test(subject), ready = !wrong && !few && !path && !!subject.trim() && picked.length > 0 && !busy
   const submit = async () => { setBusy(true); if (await send({ languages: Object.keys(names).filter((k) => picked.includes(k)), facts: n, night, subject: subject.trim(), ...(forms ? { wordings: m } : {}) })) onClose(); else setBusy(false) }
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`Written by ${doneBy(overview.who)}, from the ${things(s)}s. Your requests always go first. What is written already is kept.`}
+    <Modal size="medium" open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`Written by ${doneBy(overview.who)}, from the ${things(s)}s. Your requests always go first. What is written already is kept.`}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="write-text" variant="primary" disabled={!ready}>Start writing</Button></>}>
       <form id="write-text" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (ready) void submit() }}>
         {isRows(s) ? null : <Field label="Name of the subject" error={path ? "A name, not a path" : undefined} hint={s.learn && subject.trim() !== s.learn.subject ? "With another name everything is written anew." : "What people call it, such as Next.js. The sentences and questions say this name."}>

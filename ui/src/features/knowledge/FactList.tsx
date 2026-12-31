@@ -82,7 +82,7 @@ function EditFact({ fact: f, onClose, save }: { fact: FactRow; onClose(): void; 
     try { await save({ fact: text.trim(), answer: answer.trim() }); onClose() } catch (e) { setError(Object.values(fieldErrors(e))[0] ?? errorText(e)); setBusy(false) }
   }
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Edit fact" description="Its sentences and questions are written anew from this."
+    <Modal size="medium" open onOpenChange={(o) => { if (!o) onClose() }} title="Edit fact" description="Its sentences and questions are written anew from this."
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="edit-fact" variant="primary" disabled={busy || !text.trim() || !answer.trim()}>Save fact</Button></>}>
       <form id="edit-fact" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <blockquote className="border-l-2 border-line-strong pl-3 text-sm whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{f.quote}</blockquote>

@@ -50,7 +50,7 @@ export function Versions({ name, tool, put, unsaved = false, onRestored }: { nam
               {current || !now ? null : (
                 <details className="group pb-2">
                   <summary className="flex min-h-7 list-none items-center gap-1.5 rounded-sm text-sm text-fg-3 hover:text-fg [&::-webkit-details-marker]:hidden"><IconChevronRight aria-hidden="true" className="size-4 transition-transform group-open:rotate-90" />What a restore changes</summary>
-                  <div className="group-open:unfold"><div className="min-h-0 min-w-0 pt-2"><Differences from={now} to={draftOf(v)} /></div></div>
+                  <div><div className="min-h-0 min-w-0 pt-2"><Differences from={now} to={draftOf(v)} /></div></div>
                 </details>
               )}
             </li>
@@ -64,7 +64,7 @@ export function Versions({ name, tool, put, unsaved = false, onRestored }: { nam
 
 export function HistorySheet({ onClose, ...of }: Parameters<typeof Versions>[0] & { onClose(): void }) {
   return (
-    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} className="max-w-160" title={`Versions of ${of.tool?.label || of.name}`} description="Every save keeps the one before it. A restore is a new version, so nothing is lost by it.">
+    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} size="medium" title={`Versions of ${of.tool?.label || of.name}`} description="Every save keeps the one before it. A restore is a new version, so nothing is lost by it.">
       <Versions {...of} onRestored={(t) => { of.onRestored?.(t); onClose() }} />
     </Sheet>
   )

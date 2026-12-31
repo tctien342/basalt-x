@@ -152,7 +152,7 @@ function ServerDialog({ who, now, onClose, refresh }: { who: Who; now: Endpoint 
     </Field>
   )
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title={say.title} description={`Any server that speaks the OpenAI API. A model by Anthropic is refused: ${say.refused}.`}
+    <Modal size="medium" open onOpenChange={(o) => { if (!o) onClose() }} title={say.title} description={`Any server that speaks the OpenAI API. A model by Anthropic is refused: ${say.refused}.`}
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!ready} onClick={() => void save()}>Save {who}</Button></>}>
       <div className="flex flex-col gap-4">
         <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (f.url.trim()) void find() }}>

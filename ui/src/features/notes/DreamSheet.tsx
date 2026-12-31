@@ -46,7 +46,7 @@ export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChang
   const next = nextRun(dream), hours = dream.window?.split("-").map((h) => toOwn(h, dream.tz ?? ""))
 
   return (
-    <Sheet open={open} onOpenChange={(o) => { if (!o) setSaid(null); onOpenChange(o) }} title="Dream" description="At night a model tidies the notes: it merges duplicates, rewrites, moves them to the right project." className="max-w-140">
+    <Sheet open={open} onOpenChange={(o) => { if (!o) setSaid(null); onOpenChange(o) }} title="Dream" description="At night a model tidies the notes: it merges duplicates, rewrites, moves them to the right project." size="medium">
       <p className="flex flex-wrap items-center gap-x-3">
         <Status tone={dream.active ? "ember" : "neutral"} live={dream.active} className="font-medium">{dream.active ? "Running" : "Idle"}</Status>
         <span className="text-fg-2">{dream.active ? [dream.step, isNum(dream.started) ? `since ${dateTime(dream.started)}` : ""].filter(Boolean).join(", ") : next ? `Next run ${next}` : ""}</span>

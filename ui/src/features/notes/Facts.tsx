@@ -110,7 +110,7 @@ export function FactsSheet({ open, onOpenChange, version, href, onChanged }: { o
   const { data, error } = useLoad(open ? `facts|${q}|${offset}` : null, version, () => notes.facts({ q, offset, limit: SIZE }))
   const read = async () => { try { await notes.factsRead(); onChanged() } catch (e) { toast(message(e), { tone: "err" }) } }
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Facts" description="Short answers made from the notes. A question that names a thing gets at most three of them, without the model having to search." className="max-w-180">
+    <Sheet open={open} onOpenChange={onOpenChange} title="Facts" description="Short answers made from the notes. A question that names a thing gets at most three of them, without the model having to search." size="medium">
       {tool ? <Who tool={tool} onSaved={(t) => tools.put(FACTS, t)} /> : null}
       {data?.waiting ? (
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-fg-2">

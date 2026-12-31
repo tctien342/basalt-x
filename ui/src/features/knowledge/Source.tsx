@@ -5,6 +5,7 @@ import { IconArrowLeft, IconExternalLink, IconRefresh, IconTrash } from "@tabler
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import { OrTheList } from "@/app/last"
 import { Page } from "@/app/page"
 import { Button, IconButton } from "@/components/ui/button"
 import { Failure } from "@/components/ui/failure"
@@ -48,7 +49,7 @@ export function SourcePage({ id }: { id: string }) {
   if (!s) {
     return (
       <Page title="Knowledge source"><Back />
-        {isMissing(feed.error) ? <Panel><Empty title="There is no such source">It may have been deleted.</Empty></Panel>
+        {isMissing(feed.error) ? <Panel><Empty title="There is no such source"><OrTheList />It may have been deleted.</Empty></Panel>
           : feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the source: {errorText(feed.error)}</ErrorNote> : <Skeleton className="h-96" />}
       </Page>
     )
@@ -189,11 +190,11 @@ function Pages({ source: s, run }: { source: SourceDetail; run: Run }) {
 /** What was read of a page: what the model would learn from, not the page as its site draws it. */
 function Reader({ id, page, onClose }: { id: string; page: PageRow; onClose(): void }) {
   const got = usePoll(`knowledge-page-${id}`, async () => (await api.knowledge.page(id, page.sha!)) as PageText, { key: page.sha!, intervalMs: 3_600_000 })
-  const [view, setView] = useState<"page" | "facts">("page"), facts = got.data?.facts ?? [], now = useNow(10)
+  const [search, setSearch] = useSearchParams(), view = search.get("show") === "facts" ? "facts" : "page", facts = got.data?.facts ?? [], now = useNow(10)
   return (
-    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={page.title || page.key} description={`As it was read${page.fetched ? ` ${ago(page.fetched, now)}` : ""}`} className="max-w-180">
+    <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={page.title || page.key} description={`As it was read${page.fetched ? ` ${ago(page.fetched, now)}` : ""}`} size="medium">
       {page.url ? <p className="mb-3 text-sm"><a href={page.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-fg-2 underline underline-offset-3 [overflow-wrap:anywhere]">{page.url}<IconExternalLink aria-hidden="true" className="size-4 shrink-0" /></a></p> : null}
-      {facts.length ? <Segmented<"page" | "facts"> label="What to show" className="mb-3" value={view} onChange={setView} options={[{ value: "page", label: "Page" }, { value: "facts", label: "Facts", count: facts.length }]} /> : null}
+      {facts.length ? <Segmented<"page" | "facts"> label="What to show" className="mb-3" value={view} onChange={(v) => setSearch((p) => { if (v === "facts") p.set("show", v); else p.delete("show"); return p }, { replace: true })} options={[{ value: "page", label: "Page" }, { value: "facts", label: "Facts", count: facts.length }]} /> : null}
       {got.data ? view === "facts" && facts.length ? <Facts page={got.data} /> : <Markdown text={got.data.text} /> : got.error ? <ErrorNote>{errorText(got.error)}</ErrorNote> : <Skeleton className="h-96" />}
     </Sheet>
   )

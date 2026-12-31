@@ -6,18 +6,21 @@ import { Dialog } from "radix-ui"
 
 import { api } from "@/api/client"
 import type { LoraAdapterRow, LoraAliasRow } from "@/api/types"
+import { Comes } from "@/components/motion/comes"
+import { Scrim } from "@/components/ui/overlay"
 import { plain } from "@/lib/find"
 import { useTheme } from "@/lib/theme"
 import { useEngine } from "./engine"
-import { AREAS, type Area } from "./routes"
+import { LED } from "./last"
+import { AREAS, type Area, type NavEntry } from "./routes"
 
 const row = "group/row flex h-10 cursor-pointer items-center gap-3 rounded-md px-3 text-base data-[selected=true]:bg-raised [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3 data-[selected=true]:[&_svg]:text-ember"
 const group = "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-fg-3"
 
 /** The pages of an area, each with its views under it: found by its own name, that of its page and the ones it had before. A view named like its page is the page. */
 export const placesIn = (area: Area) => area.entries.flatMap((n) => [
-  { to: n.to, label: n.label, value: n.label, page: "", icon: n.icon, keywords: [n.also ?? "", n.views?.find((v) => v.label === n.label)?.also ?? ""] },
-  ...(n.views ?? []).filter((v) => v.label !== n.label).map((v) => ({ to: v.to, label: v.label, value: v.label, page: n.label, icon: n.icon, keywords: [n.label, v.also ?? ""] })),
+  { entry: n, to: n.to, label: n.label, value: n.label, page: "", icon: n.icon, keywords: [n.also ?? "", n.views?.find((v) => v.label === n.label)?.also ?? ""] },
+  ...(n.views ?? []).filter((v) => v.label !== n.label).map((v) => ({ entry: undefined, to: v.to, label: v.label, value: v.label, page: n.label, icon: n.icon, keywords: [n.label, v.also ?? ""] })),
 ])
 
 /** Every word typed must be in the entry; an entry whose name starts with them comes first. Letters scattered through a long name are no match. */
@@ -46,7 +49,7 @@ function useFound(open: boolean): Found {
   return found
 }
 
-export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) {
+export function Palette({ open, onOpenChange, whereTo }: { open: boolean; onOpenChange(open: boolean): void; whereTo(n: NavEntry): string }) {
   const navigate = useNavigate(), { cycle } = useTheme(), [query, setQuery] = useState(""), found = useFound(open), running = useEngine().frame?.live.slots?.active ?? 0
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); onOpenChange(!open) } }
@@ -60,8 +63,9 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(op
   return (
     <Dialog.Root open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) setQuery("") }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] animate-in fade-in-0 duration-100" />
-        <Dialog.Content aria-describedby="" className="fixed top-[10dvh] left-1/2 z-50 w-[calc(100vw-2rem)] max-w-160 -translate-x-1/2 overflow-hidden hud hud-solid shadow-float animate-in fade-in-0 zoom-in-98 duration-100">
+        <Scrim />
+        <Dialog.Content aria-describedby="" className="fixed top-[10dvh] left-1/2 z-50 w-[calc(100vw-2rem)] max-w-160 -translate-x-1/2 overflow-hidden hud hud-solid shadow-float">
+          <Comes kind="dialog" />
           <Dialog.Title className="sr-only">Go to or do</Dialog.Title>
           <Command label="Go to or do" filter={rank}>
             <div className="flex items-center gap-3 border-b border-line px-4"><IconSearch aria-hidden="true" className="size-4.5 text-fg-3" />
@@ -70,7 +74,7 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange(op
             <Command.List className="max-h-[min(32rem,64dvh)] overflow-y-auto p-1.5">
               {AREAS.map((area) => (
                 <Command.Group key={area.label ?? ""} heading={area.label} className={group}>
-                  {placesIn(area).map((p) => <Item key={p.value} value={p.value} keywords={p.keywords} icon={p.icon} kind={p.to === "/requests" && running ? <span className="num text-ember">{running} running</span> : p.page} onSelect={go(p.to)}>{p.label}</Item>)}
+                  {placesIn(area).map((p) => <Item key={p.value} value={p.value} keywords={p.keywords} icon={p.icon} kind={p.to === "/requests" && running ? <span className="num text-ember">{running} running</span> : p.page} onSelect={p.entry ? run(() => navigate(whereTo(p.entry), { state: LED })) : go(p.to)}>{p.label}</Item>)}
                 </Command.Group>
               ))}
               {found.aliases.length ? (
