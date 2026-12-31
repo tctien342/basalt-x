@@ -1,6 +1,7 @@
-import type { ComponentProps, ReactNode } from "react"
+import { useCallback, useRef, type ComponentProps, type ReactNode } from "react"
 import { cn } from "cn"
 
+import { Words, wordsOf } from "@/components/motion/words"
 import { Tip } from "./tooltip"
 
 const VARIANTS = {
@@ -17,16 +18,22 @@ export interface ButtonProps extends ComponentProps<"button"> {
   size?: keyof typeof SIZES
 }
 
-export function Button({ variant = "secondary", size = "md", className, type = "button", ...props }: ButtonProps) {
+export function Button({ variant = "secondary", size = "md", className, type = "button", ref, children, ...props }: ButtonProps) {
+  const own = useRef<HTMLButtonElement>(null)
+  const both = useCallback((el: HTMLButtonElement | null) => { own.current = el; if (typeof ref === "function") return ref(el); if (ref) ref.current = el }, [ref])
   return (
     <button
+      ref={both}
       type={type}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors select-none disabled:opacity-45 [&_svg]:size-4 [&_svg]:shrink-0",
+        "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity] select-none disabled:opacity-45 [&_svg]:size-4 [&_svg]:shrink-0",
         VARIANTS[variant], SIZES[size], className,
       )}
       {...props}
-    />
+    >
+      {children}
+      <Words of={wordsOf(children)} box={own} />
+    </button>
   )
 }
 

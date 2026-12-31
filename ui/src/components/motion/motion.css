@@ -2,7 +2,10 @@
 :root {
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-back: cubic-bezier(0.34, 1.45, 0.64, 1);
-  --t-tap: 140ms;      /* a control answers */
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --t-tap: 140ms;      /* a control answers, something fades */
+  --t-come: 200ms;     /* a dialog, a menu, a line opens */
+  --t-go: 130ms;       /* and closes: faster than it came */
   --t-move: 260ms;     /* something changes place, a tab changes */
   --t-arrive: 480ms;   /* a panel or page comes in */
   --t-draw: 900ms;     /* a chart or mark is drawn */
@@ -28,6 +31,30 @@
 .closing b::before { bottom: 50%; --out: translateY(calc(12px - 100%)); }
 .closing b::after { top: 50%; --out: translateY(calc(100% - 12px)); }
 @keyframes closing { from { opacity: 1; transform: none; } to { opacity: 1; transform: var(--out); } }
+
+/* What floats, by its kind (`Comes` in comes.tsx): the way it comes is the way it goes. `--from-*` is where it stood when it was called back or sent away half-way. */
+[data-comes] { --way: none; animation: comes var(--t-come) var(--ease-out) backwards; }
+[data-comes="dialog"] { --way: translateY(8px) scale(0.98); }
+[data-comes="sheet"] { --way: translateX(32px); }
+[data-comes="foot"] { --way: translateY(40px); }
+[data-comes="corner"] { --way: translateY(16px) scale(0.94); }
+[data-comes="menu"] { --way: scale(0.96); }
+[data-comes="menu"], [data-comes="tip"] { animation-duration: var(--t-tap); }
+@media (width < 40rem) { [data-comes="sheet"] { --way: translateY(40px); } }
+@keyframes comes { from { opacity: var(--from-o, 0); transform: var(--from-t, var(--way)); } }
+[data-ghost] * { animation: none !important; transition: none !important; }
+[data-ghost].goes, [data-ghost] .goes { animation: goes var(--t-go) var(--ease-in) both !important; }
+@keyframes goes { from { opacity: var(--from-o, 1); transform: var(--from-t, none); } to { opacity: 0; transform: var(--way); } }
+
+/* every `details` the same way; where the browser cannot, it opens at once */
+@supports (interpolate-size: allow-keywords) and selector(::details-content) {
+  :root { interpolate-size: allow-keywords; }
+  details::details-content { height: 0; opacity: 0; overflow: clip; overflow-clip-margin: 6px; transition: height calc(var(--t-go) + 40ms) var(--ease-out), opacity var(--t-go) var(--ease-out), content-visibility calc(var(--t-go) + 40ms) allow-discrete; }
+  details[open]::details-content { height: auto; opacity: 1; transition-duration: var(--t-come); }
+}
+/* takes the place of a `Skeleton`, or of another text */
+@utility fresh { animation: fresh var(--t-tap) ease-out backwards; }
+@keyframes fresh { from { opacity: 0; } }
 
 /* children come in one after the other */
 @utility stagger {
@@ -154,7 +181,9 @@
 /* nothing moves in a tab nobody sees */
 html[data-hidden] *, html[data-hidden] ::before, html[data-hidden] ::after { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  /* what comes and goes only fades, and fast */
+  [data-comes] { --way: none !important; --from-t: none !important; }
+  *:not([data-comes]), ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 
 /* a slot with LoRA adapters: a bar of many colours that runs. The colours lie on a strip three bars wide, one round of them two bars long, that moves on by one round. It stands still when the bar is told to */

@@ -204,11 +204,11 @@ function Form({ name, tool, data, put }: { name: string; tool?: Tool; data: Tool
       <div className={cn("mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5 lg:mr-[23rem] xl:mr-[29rem]", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
         {busy ? <div className="w-full"><Progress value={null} label="Saving the tool" /></div> : null}
         <div className={cn("min-w-0 flex-1 text-sm max-sm:basis-full", isNew && !failed && (!before || first) && !(count && pressed) && "max-sm:hidden")}>
-          {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+          {failed ? <p key="failed" role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
             : before && !first ? <p className="text-fg-3">Accept or undo the change of the assistant first.</p>
             : conflict ? <p className="text-warn">Not saved: choose above which text goes on.</p>
             : count && (pressed || !isNew) ? <p className="text-err">{count === 1 ? "1 problem" : `${count} problems`} to fix, marked above.</p>
-            : done && !dirty ? <p className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
+            : done && !dirty ? <p key="saved" className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
             : <p className="text-pretty text-fg-3">{isNew ? "Next you choose which aliases have it." : dirty ? "Not saved yet." : "No unsaved changes."}</p>}
         </div>
         {isNew ? <Button variant="ghost" disabled={!!arriving} onClick={drop}>Start over</Button> : dirty && !before ? <Button variant="ghost" onClick={() => { setEdited(null); setFailed("") }}>Discard changes</Button> : null}

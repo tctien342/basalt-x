@@ -1,8 +1,11 @@
 /** What every part of the kit asks first, and the one clock behind the numbers that roll. No React here. */
 
+/** Nobody sees it, or the browser cannot: nothing is animated at all. */
+export const off = (): boolean => typeof Element.prototype.animate !== "function" || document.hidden
+/** The reader asked for less motion: what comes and goes may fade for a moment, nothing changes its place. */
+export const reduced = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
 /** Nothing may move: the reader asked for that, or nobody sees it. */
-export const still = (): boolean =>
-  typeof Element.prototype.animate !== "function" || document.hidden || (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches)
+export const still = (): boolean => off() || reduced()
 
 export const EASE_OUT = "cubic-bezier(0.16, 1, 0.3, 1)"
 

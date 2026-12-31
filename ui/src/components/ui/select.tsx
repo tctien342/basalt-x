@@ -4,6 +4,7 @@ import { cn } from "cn"
 import { Command } from "cmdk"
 import { Popover } from "radix-ui"
 
+import { Comes } from "@/components/motion/comes"
 import { plain } from "@/lib/find"
 import { box } from "./fields"
 
@@ -74,7 +75,8 @@ function List({ options, title, at: now, value, chosen, choose: pick, many = fal
             ;(field ?? root.current)?.focus()
             root.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "center" })
           }}
-          className="z-50 flex max-h-[min(26rem,var(--radix-popover-content-available-height))] w-max max-w-[min(27rem,calc(100vw-1rem))] min-w-(--radix-popover-trigger-width) flex-col hud hud-solid shadow-float outline-none duration-100 animate-in fade-in-0 zoom-in-97">
+          className="z-50 flex origin-(--radix-popover-content-transform-origin) max-h-[min(26rem,var(--radix-popover-content-available-height))] w-max max-w-[min(27rem,calc(100vw-1rem))] min-w-(--radix-popover-trigger-width) flex-col hud hud-solid shadow-float outline-none">
+          <Comes kind="menu" />
           <Command ref={root} shouldFilter={false} value={active} onValueChange={setActive} onKeyDown={letter} label={aria["aria-label"] ?? "Options"} className="flex min-h-0 flex-col outline-none">
             {search ? (
               <div className="flex items-center gap-2 border-b border-line px-3">

@@ -187,11 +187,11 @@ function Studio({ id, data, aliases, onChange, read }: Props & { read?: OwnSkill
       <div className={cn("mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || !base ? "sticky bottom-0 z-10 border-line-strong pr-20 shadow-float max-md:pr-16" : "border-line")}>
         {busy ? <div className="w-full"><Progress value={null} label="Saving the skill" /></div> : null}
         <div className="min-w-0 flex-1 text-sm max-sm:basis-full">
-          {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+          {failed ? <p key="failed" role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
             : before && !first ? <p className="text-fg-3">Accept or undo the change of the assistant first.</p>
             : newer ? <p className="text-warn">Not saved: choose above which text goes on.</p>
             : count && (pressed || Object.keys(refused).length) ? <p role="alert" className="text-err">{count === 1 ? "1 problem" : `${count} problems`} to fix, marked above.</p>
-            : done && !dirty ? <p role="status" className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
+            : done && !dirty ? <p key="saved" role="status" className="arrive flex items-center gap-2 text-ok"><Outcome ok />Saved.</p>
             : <p className="text-fg-3">{!base ? "Not made yet. Give it to an alias once it is saved." : dirty ? "Not saved yet." : "No unsaved changes."}</p>}
         </div>
         {dirty && (!before || first) ? <Button variant="ghost" onClick={() => { setEdited(null); setBefore(null); forget(); setRefused({}); setFailed("") }}>Discard changes</Button> : null}

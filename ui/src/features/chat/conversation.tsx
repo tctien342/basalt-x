@@ -1,14 +1,13 @@
 // The conversation as both the page and the quick chat show it. Finished messages are memoised. The row being written has the key
 // its message will have, so nothing is drawn anew when it is finished: a streaming reply re-renders only that row.
 import "./chat.css"
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { flushSync } from "react-dom"
 import { IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconChartBar, IconCheck, IconChevronRight, IconCode, IconColumns3, IconCopy, IconCpu, IconFileText, IconGitFork, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconSitemap, IconStack2, IconTool, IconWorld } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
 import { Progress } from "@/components/motion"
-import { still } from "@/components/motion/clock"
 import { Button, IconButton } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
@@ -254,7 +253,7 @@ const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: 
   const closed = closedIn(parts, meta?.guard)
   if (!content && !reasoning && !steps) return message ? null : <Waiting />
   return (
-    <div className={cn("group flex min-w-0 flex-col gap-1.5", content ? "pb-1" : "chat-step")}>
+    <div className={cn("group flex min-w-0 flex-col gap-1.5", content ? "pb-1" : "chat-step", !message && "fresh")}>
       {meta?.fold ? <FoldLine fold={meta.fold} /> : null}
       {parts.map((p, i) => {
         const now = !message && i === parts.length - 1, one = parts.length === 1, running = now && !p.content && (one ? meta?.thought : p.to) === undefined
@@ -288,7 +287,7 @@ function Waiting() {
   const { frame } = useEngine(), model = useChat((s) => s.model), show = useShow()
   const [before] = useState(() => running(frame)), { text, part } = waiting(frame, before, model), known = part !== null
   return (
-    <div className="flex max-w-88 flex-col gap-2 py-1 text-base text-fg-2">
+    <div className="fresh flex max-w-88 flex-col gap-2 py-1 text-base text-fg-2">
       <p role="status" className="flex min-h-7 items-center gap-2.5"><Orb state="reading" size={22} />{text}…{known ? <span className="num ml-auto text-sm text-fg-3" aria-hidden="true">{Math.round(part * 100)}%</span> : null}</p>
       {known ? <Progress value={part} label={text} className="bg-read" /> : null}
       {show?.job.state === "paused" ? <p className="flex items-center gap-2 text-sm text-pretty text-fg-3"><IconPlayerPause aria-hidden="true" className="size-4 shrink-0" />The training of “{show.job.name}” stands still meanwhile.</p> : null}
@@ -297,20 +296,6 @@ function Waiting() {
 }
 
 const fold = "flex min-h-7 max-w-full items-center gap-2 rounded-sm text-left text-sm text-fg-3 transition-colors hover:text-fg [&>svg]:size-4 [&>svg]:shrink-0"
-
-/** What a fold shows. It opens and closes in a short move, and what is closed is not in the page. */
-function Fold({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
-  const [kept, setKept] = useState(open), [wide, setWide] = useState(open)
-  if (open && !kept) setKept(true)
-  useEffect(() => {
-    if (open) { const t = requestAnimationFrame(() => setWide(true)); return () => cancelAnimationFrame(t) }
-    setWide(false)
-    const t = setTimeout(() => setKept(false), still() ? 0 : 280)
-    return () => clearTimeout(t)
-  }, [open])
-  if (!open && !kept) return null
-  return <div inert={!open} className={cn("grid transition-[grid-template-rows,opacity] duration-(--t-move) ease-(--ease-out)", wide && open ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0", className)}><div className="min-h-0 overflow-hidden">{children}</div></div>
-}
 
 /** Seconds since this was first shown, for something that may take long. */
 function useSeconds(on: boolean): number {
@@ -336,9 +321,9 @@ function Thinking({ text, seconds, running = false }: { text: string; seconds?: 
         <span className="num min-w-0 truncate">{running ? `${now ?? "Thinking"}${so > 1 ? `, ${so} s` : "…"}` : took}</span>
         <IconChevronRight aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
       </button>
-      <Fold open={open} className="pl-6">
+      {open ? <div data-opens className="pl-6">
         <div ref={box} className={cn("mt-1 border-l border-line pl-4 text-base text-fg-2", running && "max-h-40 overflow-y-auto")}><Markdown text={rest} writing={running} drawn={false} /></div>
-      </Fold>
+      </div> : null}
       <LookedUpList calls={calls} className="mt-1 mb-2 pl-6" />
     </div>
   )
@@ -429,12 +414,12 @@ const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message
       <Pages name={name} result={result} />
       {COMPARED.has(name) && line.tone === "ok" ? <Comparisons ids={comparedIds(result)} /> : null}
       {undone ? <p role="status" className="flex items-center gap-2 pl-6 text-sm text-fg-3"><IconCheck aria-hidden="true" className="size-4" />{undone}</p> : null}
-      <Fold open={open} className="pl-6">
+      {open ? <div data-opens className="pl-6">
         <div className="mt-1.5 grid gap-2">
           {args && args !== "{}" ? <Code label={`${name} was asked with`} text={pretty(args)} /> : null}
           <Code label={args && args !== "{}" ? "Result" : `${name} answered`} text={pretty(message.content)} />
         </div>
-      </Fold>
+      </div> : null}
     </div>
   )
 })
