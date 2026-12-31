@@ -154,7 +154,7 @@ void SessionRuntime::print_info() {
     const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
     const std::string slots = o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
                                                 std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +
-                                                (continuous ? " continuous=1 hold=1 think_hold=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
+                                                (continuous ? " continuous=1 hold=1 think_hold=1 aside=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
                                           : std::string();
     const std::string resident = o.resident_budget_given
         ? " resident_budget_requested_bytes=" + std::to_string(o.resident_budget) : std::string();
@@ -162,6 +162,12 @@ void SessionRuntime::print_info() {
                 (long long) n_vocab, (long long) o.max_context, o.spec, o.mtp_max_t, lookup_on() ? o.suffix_draft : 0,
                 slots.c_str(), resident.c_str(), disk.enabled() ? " pins=1" : "", session().has_quality_modes() ? " modes=1" : "");
     std::printf("INFO prefix_min=%lld%s\n", (long long) prefix_min(), o.batch > 0 ? " left=1" : "");
+}
+
+void SessionRuntime::limit_turn() {
+    if (in_window_ || (!row_budget.on() && !row_budget.applies())) return;
+    row_budget.turn(bs, admitting == Admitting::plain, std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count(),
+                    [&](int b) { return (size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]; });
 }
 
 bool SessionRuntime::prompt_window_ready() {
@@ -180,6 +186,7 @@ bool SessionRuntime::read_window_ready() {
 
 // (a slot that waits for a read's loan asks again between two chunks: the loan cannot come back inside one)
 bool SessionRuntime::batch_can_run() {
+    limit_turn();
     for (int b = 0; b < (int) bs.size(); ++b)
         if (bs[(size_t) b].active && !bs[(size_t) b].swapped && slot_ready(b)) return true;
     return false;

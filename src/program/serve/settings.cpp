@@ -182,6 +182,18 @@ void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out)
                    .unit = "%", .min = 0, .max = 200,
                    .get = [this] { return (double) card_rest_; },
                    .set = [this](double v) { card_rest_ = (int) v; return std::string(); }});
+    out.push_back({.key = "aside-share", .group = "guard", .label = "Comparisons beside other requests: engine time",
+                   .help = "While another request runs, all comparisons together get at most this part of the engine's time; reading their "
+                           "prompts counts whole. The answers do not change. 0: no such limit. It takes the place of the limit in tokens.",
+                   .unit = "%", .min = 0, .max = 50,
+                   .get = [this] { return (double) row_budget.share(); },
+                   .set = [this](double v) { row_budget.set_share((int) v); return std::string(); }});
+    out.push_back({.key = "aside-tokens", .group = "guard", .label = "Comparisons beside other requests: tokens a second",
+                   .help = "While another request runs, all comparisons together write about this many tokens a second; reading their prompts "
+                           "is not counted. 0: no such limit. It takes the place of the limit in engine time.",
+                   .unit = "tokens/s", .min = 0, .max = 1000,
+                   .get = [this] { return (double) row_budget.tokens(); },
+                   .set = [this](double v) { row_budget.set_tokens((int) v); return std::string(); }});
     out.push_back({.key = "conversation-idle-seconds", .group = "cache", .label = "Idle conversation expiry",
                    .help = "A conversation idle this long leaves its slot's KV memory and is restored from a cache at its "
                            "next turn. 0: never.",
