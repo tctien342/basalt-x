@@ -457,6 +457,14 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
     basalt::model::ModelSession& s = slot_session(b);
     const int T = w.T, a = w.a;
     const char* fin = w.fin;
+    struct Aside {   // a marked slot pays its rows' part of the window, its drafts' time included, at whichever return
+        RowBudget* budget;
+        const SlotWin& w;
+        ~Aside() {
+            if (budget != nullptr)
+                budget->window(std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count() * w.T / std::max(w.T, w.group_rows), w.reading ? 0 : w.kept);
+        }
+    } aside{sl.aside ? &row_budget : nullptr, w};
     if (w.reading) {   // the prompt read: its turn checkpoint, as the solo request takes it
         if (sl.gate && (sl.p >= sl.gate->end() || sl.p >= slot_context(b))) {   // the gate's stream is fed whole, or the slot's context ends it as a solo gate's does: flush its rows and end the slot
             std::string gerr;
@@ -662,7 +670,7 @@ void Runtime::end_slot(int b, const char* fin) {
         }
     }
     sl.swapped = false;
-    sl.held = false;
+    sl.held = sl.aside = sl.rests = false;
     sl.swap.clear();
     sl.swap_state.clear();
     sl.active = false;

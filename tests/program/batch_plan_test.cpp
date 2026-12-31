@@ -231,7 +231,7 @@ void prompt_yield() {
     check(!admission_can_yield(0, 4, false, 0), "a run with prompt cache off does not yield a partial read it cannot resume");
 
     using basalt::program::serve::prompt_first_windows;
-    struct Slot { bool active; int produced; int max_new; bool stop = false, held = false; bool swapped = false; };
+    struct Slot { bool active; int produced; int max_new; bool stop = false, held = false; bool swapped = false; bool sits_out() const { return held; } };
     std::vector<Slot> slots = {{false, 0, 20}, {true, 0, 64}, {true, 3, 64}};
     int windows = 0;
     const auto ready = [] { return true; };

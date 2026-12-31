@@ -74,7 +74,7 @@ std::vector<ImgKey> Runtime::imgs_below(const std::vector<ImgKey>& all, int64_t 
     return v;
 }
 
-bool Runtime::batch_on() { for (const BSlot& b : bs) if (b.active && !b.held) return true; return false; }
+bool Runtime::batch_on() { limit_turn(); for (const BSlot& b : bs) if (b.active && !b.sits_out()) return true; return false; }
 bool Runtime::slots_taken() { for (const BSlot& b : bs) if (b.active) return true; return false; }
 
 // BHOLD / BGO: nothing is copied. The slot's cells, running state, sampler, grammar and drafts stay as its last window
@@ -577,6 +577,11 @@ Flow Runtime::dispatch() {
     const BusyClock busy(busy_s, busy_on, busy_from);
     if (!decision_read) {
         const Flow flow = run_request();
+        if (admitting == Admitting::aside) {   // its read counts whole
+            limit_turn();
+            row_budget.read(std::chrono::duration<double, std::milli>(Clock::now() - busy.t0).count());
+        }
+        admitting = Admitting::none;
         if (flow == Flow::next && !batch_on()) slot_session(0).between_requests();
         return flow;
     }
@@ -585,6 +590,7 @@ Flow Runtime::dispatch() {
     decision_held_since = Clock::time_point{};
     const Clock::time_point t0 = Clock::now();
     const Flow flow = run_request();
+    admitting = Admitting::none;
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     decision_gate.ran(chat, gate_now_ms(), ms);
     if (chat) basalt::log::info("basalt serve", "decision read: %.1f ms; chat active, the next decision waits %.0f ms", ms, decision_gate.wait_ms(true, gate_now_ms()));

@@ -11,6 +11,7 @@
 #include "idle_expiry.hpp"
 #include "loop_guard_policy.hpp"
 #include "quality_rows.hpp"
+#include "row_budget.hpp"
 #include "think_hold.hpp"
 #include "park_route.hpp"
 #include "stay_awake_sync.hpp"
@@ -169,6 +170,10 @@ public:
     static constexpr int kPenaltyWindowCap = 4096;
     // ---- what a model answers: one call per batch window at most, the rest per command or per request
     virtual bool next_batch_window() = 0;
+    /// Decides anew which slots marked aside=1 rest (row_budget.hpp); what it said holds for a whole round.
+    virtual void limit_turn() {}
+    RowBudget row_budget;
+    enum class Admitting { none, plain, aside } admitting = Admitting::none;   ///< the request that `run_request` serves now
     virtual bool vram_command(const std::string& cmd, std::string& e, bool for_sleep, std::string* reply = nullptr) = 0;
     /// SLEEP (`down`) or WAKE: the model gives its VRAM back, or takes it again. `reply` gets the VRAM line that
     /// answers the command; it is not written here, so the caller can send it as the last thing a SLEEP does.
@@ -774,6 +779,9 @@ public:
         /// BHOLD: the request sits out the rounds with all its state where it is, until BGO or BSTOP
         bool held = false;
         Clock::time_point held_at{};
+        /// aside=1: the limit of row_budget.hpp holds for it; `rests`: it keeps the slot out of the next round (Runtime::limit_turn)
+        bool aside = false, rests = false;
+        bool sits_out() const { return held || rests; }
         std::vector<basalt::core::ConversationKv> swap;
         std::vector<uint8_t> swap_state;
     };
@@ -955,7 +963,7 @@ public:
     std::vector<int64_t> cur{};
     int next_line_within(std::string& out, int ms);
     bool halted();
-    bool batch_on();      ///< some slot decodes (a held one does not)
+    bool batch_on();      ///< some slot decodes (one that sits out does not)
     bool slots_taken();   ///< some slot has a request, held or not
     void hold_slot(int b, bool on);
     bool ram_stopped() {

@@ -40,6 +40,7 @@ if(BUILD_TESTING)
     tests/program/park_mount_test.cpp
     tests/program/prompt_parts_test.cpp
     tests/program/batch_plan_test.cpp
+    tests/program/row_budget_test.cpp
     tests/program/decision_batch_test.cpp
     tests/program/park_route_test.cpp
     tests/program/media_cache_test.cpp)

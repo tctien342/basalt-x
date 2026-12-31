@@ -567,10 +567,10 @@ int SessionRuntime::pool_waiting() const {
     return n;
 }
 
-/// Whether any batch slot decodes (a held one leaves the whole machine to the others).
+/// Whether any batch slot decodes (one that sits out leaves the whole machine to the others).
 bool SessionRuntime::batch_running() const {
     for (const BSlot& sl : bs)
-        if (sl.active && !sl.held) return true;
+        if (sl.active && !sl.sits_out()) return true;
     return false;
 }
 

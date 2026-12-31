@@ -239,6 +239,7 @@ Flow Request::complete() {
             sl.q2miss = req_q2miss;
             sl.pend_copies = prompt_copies();
             sl.active = true;
+            sl.aside = req_aside == 1;
             sl.pen_n = req_sp.penalty_last_n;
             slot_init(sl);
             sl.x = x;

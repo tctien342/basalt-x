@@ -162,11 +162,15 @@ constexpr auto kSwappedRoomGrace = std::chrono::milliseconds(2000);
 
 bool SessionRuntime::next_batch_window() {
     drain_partial_releases();
+    limit_turn();
     struct InWindow {
-        bool& on;
+        SessionRuntime& rt;
         const bool was;
-        ~InWindow() { on = was; }
-    } in_window{in_window_, in_window_};
+        ~InWindow() {
+            rt.in_window_ = was;
+            rt.limit_turn();   // (a slot may have ended: whoever asks next what runs gets today's word)
+        }
+    } in_window{*this, in_window_};
     in_window_ = true;
     std::vector<int> order;
     for (int b = 0; b < (int) bs.size(); ++b)
@@ -193,6 +197,10 @@ bool SessionRuntime::next_batch_window() {
         }
         const BSlot& sl = bs[(size_t) b];
         if (!sl.active || sl.held) continue;
+        if (sl.rests && !sl.swapped) {   // it has its room and runs in a later round: nobody's request ends for want of one that can
+            ++ready;
+            continue;
+        }
         if (sl.swapped) {
             pool_ready_[(size_t) b] = 0;
             newest_swapped = b;

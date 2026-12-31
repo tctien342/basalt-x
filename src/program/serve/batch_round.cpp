@@ -346,14 +346,17 @@ bool Runtime::batch_round() {
         job->wins.reserve(group.size());
         job->ss.reserve(group.size());
         job->rq.reserve(group.size());
+        int job_rows = 0;
         for (const size_t i : group) {
             job->slots.push_back(slots_in[i]);
             job->wins.push_back(std::move(wins_in[i]));
             job->ss.push_back(&slot_session(slots_in[i]));
+            job_rows += job->wins.back().T;
         }
         for (size_t k = 0; k < job->wins.size(); ++k) {
             rebind_win_ptrs(job->wins[k]);
             job->rq.push_back(job->wins[k].d);
+            job->wins[k].group_rows = job_rows;
         }
         return job;
     };
@@ -775,6 +778,7 @@ bool Runtime::batch_round() {
         basalt::core::WindowParts gp{};   // the group's parts: one difference for all of its slots
         if (have_parts) gp = parts_diff(wp1, wp0);
         for (const size_t i : group) {
+            wins[i].group_rows = group_rows;
             wins[i].win_ms = win_ms;
             wins[i].have_parts = have_parts;
             if (have_parts) wins[i].parts = gp;
