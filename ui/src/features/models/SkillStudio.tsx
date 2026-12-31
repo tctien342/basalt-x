@@ -8,6 +8,7 @@ import { cn } from "cn"
 
 import { ApiError, api } from "@/api/client"
 import { EnvField } from "@/features/tools/Environment"
+import { OrTheList } from "@/app/last"
 import { Page } from "@/app/page"
 import { Outcome, Progress } from "@/components/motion"
 import { Button } from "@/components/ui/button"
@@ -55,7 +56,7 @@ export function SkillStudio(props: Props) {
     : read?.status === 404 ? { title: "There is no skill with this name", text: "It may have been removed." } : null
   return (
     <Page title={title} note={back}>
-      {none ? <Panel><Empty title={none.title}>{none.text}</Empty></Panel>
+      {none ? <Panel><Empty title={none.title}><OrTheList />{none.text}</Empty></Panel>
         : read?.error ? <ErrorNote action={<Button size="sm" onClick={() => { setRead(null); setAgain(again + 1) }}>Try again</Button>}>The skill did not load: {read.error}</ErrorNote>
         : <div aria-busy="true" className="flex flex-col gap-4"><Skeleton className="h-36" /><Skeleton className="h-144" /></div>}
     </Page>

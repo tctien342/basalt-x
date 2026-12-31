@@ -15,7 +15,7 @@ beforeAll(async () => {
   }) as typeof fetch
   ROUTES = (await import("../../App")).ROUTES
 })
-afterEach(cleanup)
+afterEach(() => { cleanup(); sessionStorage.clear() })
 afterAll(() => { globalThis.fetch = real })
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 15)) })
@@ -91,6 +91,40 @@ test("the menu has its areas, and what is behind More on a phone is the rest of 
   fireEvent.click(more.getByRole("link", { name: /^Models/ })); await settle()
   expect(screen.queryByRole("dialog")).toBeNull()
   expect(lit()).toEqual(["Models"])
+})
+
+const areaLink = (name: string) => menu().getByRole("link", { name })
+test("the menu leads back to where one was in an area, and from within it to its first view", async () => {
+  const { router, at } = await open("/tools/runs?name=web")
+  expect(areaLink("Tools").getAttribute("href")).toBe("/tools")
+  fireEvent.click(areaLink("Engine")); await settle()
+  expect(at()).toBe("/engine")
+  expect(areaLink("Tools").getAttribute("href")).toBe("/tools/runs?name=web")
+  fireEvent.click(areaLink("Tools")); await settle()
+  expect(at()).toBe("/tools/runs?name=web")
+  fireEvent.click(areaLink("Tools")); await settle()
+  expect(at()).toBe("/tools")
+  // Back goes where the browser was, and an address that names a view always wins
+  await act(async () => { await router.navigate(-1) }); expect(at()).toBe("/tools/runs?name=web")
+  await act(async () => { await router.navigate("/tools/shared") }); expect(at()).toBe("/tools/shared")
+})
+test("it is still known after a reload; what was only begun, or stands under no entry any more, is not", async () => {
+  sessionStorage.setItem("basalt.places", JSON.stringify({ "/engine": "/engine/log?show=err", "/models": "/nowhere/else", "/notes": 7 }))
+  const { router } = await open("/skills/new")
+  expect(areaLink("Engine").getAttribute("href")).toBe("/engine/log?show=err")
+  expect(areaLink("Models").getAttribute("href")).toBe("/models")
+  expect(areaLink("Knowledge").getAttribute("href")).toBe("/notes")
+  await act(async () => { await router.navigate("/") })
+  expect(areaLink("Tools").getAttribute("href")).toBe("/skills")
+})
+test("whom the menu leads to something that is gone gets the list; whom a link leads there reads that it is gone", async () => {
+  sessionStorage.setItem("basalt.places", JSON.stringify({ "/notes": "/knowledge/gone" }))
+  const { at, router } = await open("/engine")
+  fireEvent.click(areaLink("Knowledge"))
+  await waitFor(() => expect(at()).toBe("/knowledge"), { timeout: 3000 })
+  await act(async () => { await router.navigate("/knowledge/gone") })
+  expect(await screen.findByText("There is no such source")).toBeTruthy()
+  expect(at()).toBe("/knowledge/gone")
 })
 
 test("no link of the page leads through an address that has moved", async () => {

@@ -41,7 +41,7 @@ export default function ChatPage() {
   useNoGround()
   return (
     <Page title="Chat" fill actions={<>{widest ? null : <ThreadsButton />}<NewChat /></>}>
-      {/* nothing moves behind the text: the 3D picture is away on this page, the flat one stands in the panel at the right */}
+      {/* nothing moves behind the text: the 3D picture is away on this page while it is shown, the flat one stands in the panel at the right */}
       <div className="flex h-full min-h-0 gap-6">
         {widest ? <ThreadColumn /> : null}
         <div key={current} className="relative flex min-w-0 flex-1 flex-col">
