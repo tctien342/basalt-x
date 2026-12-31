@@ -18,6 +18,7 @@ import { KIND_ICON } from "./choices"
 import { isOpen, rateSaid, tally } from "./domain"
 import { AllComparisons } from "./Setting"
 import { compare, tried, useCompare, words } from "./store"
+import { Thumbs } from "./Thumbs"
 import { ended, type Row } from "./wire"
 
 const DAY = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" })
@@ -75,6 +76,7 @@ export function Line({ row, shown, onOpen, onRename, onDelete }: { row: Row; sho
           <Whom row={row} />
         </div>
         {row.checked && !open ? <p className="num mt-1 text-sm text-fg-2">{[tally({ once: row.checked.at_once, mended: row.checked.mended, partly: row.checked.partly, faulty: row.checked.faulty }), row.checked.retries ? `${row.checked.retries} ${row.checked.retries === 1 ? "retry" : "retries"} in all` : ""].filter(Boolean).join(", ")}</p> : null}
+        {open || row.kind === "text" || compare.hides(row.id) ? null : <Thumbs run={row.id} />}
         <Medians row={row} />
         {row.error ? <p className="mt-1 line-clamp-2 text-sm text-pretty text-err">{compare.hides(row.id) ? "Why is said with the names." : row.error}</p> : null}
       </div>

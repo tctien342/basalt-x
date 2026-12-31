@@ -9,6 +9,7 @@ import { Conversation } from "./conversation"
 import { DropHere } from "./files"
 import { NewChat, ThreadColumn, ThreadsButton } from "./thread-list"
 import { threads, useChat, useThreads } from "./threads"
+import { useNoGround } from "@/scene/away"
 
 /** The address names the open chat, `/chat/<id>`; an empty one has none yet. Either side may change: the address (a link, Back) or the open chat (the list, New chat). */
 function useAddress() {
@@ -37,10 +38,11 @@ export default function ChatPage() {
   const current = useThreads((t) => t.current), busy = useChat((s) => s.busy)
   const wide = useMediaQuery("(min-width: 80rem)"), widest = useMediaQuery("(min-width: 100rem)")
   useAddress()
+  useNoGround()
   return (
     <Page title="Chat" fill actions={<>{widest ? null : <ThreadsButton />}<NewChat /></>}>
       {/* nothing moves behind the text: the 3D picture is away on this page, the flat one stands in the panel at the right */}
-      <div data-stage="off" className="flex h-full min-h-0 gap-6">
+      <div className="flex h-full min-h-0 gap-6">
         {widest ? <ThreadColumn /> : null}
         <div key={current} className="relative flex min-w-0 flex-1 flex-col">
           <Conversation />

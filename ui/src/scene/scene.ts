@@ -68,9 +68,8 @@ export interface SceneData {
   /** The sandboxes of the last minutes. Left out: none. */
   benches?: readonly Bench[]
 }
-/** The free area of the canvas to centre the picture in, in pixels. `calm`: at half the frames. `dim`: only shines through behind a page that is read, at a third of the frames.
- * `off`: nobody sees it, and nothing is drawn. `snap`: follow at once. */
-export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; dim: boolean; off: boolean; snap: boolean; /** The one part that stands out, while the rest draws back. */ spot?: Part | null }
+/** The free area of the canvas to centre the picture in, in pixels. `calm`: at half the frames. `dim`: only shines through behind a page that is read, at a third of the frames. `snap`: follow at once. */
+export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; dim: boolean; snap: boolean; /** The one part that stands out, while the rest draws back. */ spot?: Part | null }
 /** What the picture is made of, as `features/overview/explain.tsx` names it. */
 export type Part = "blocks" | "wind" | "rings" | "table" | "copies" | "picks" | "vectors" | "training" | "heat" | "shield" | "benches"
 export interface Scene { update(d: SceneData): void; theme(): void; /** Another page opens: the picture stands for a moment, so that the page is drawn first. */ yield(): void; destroy(): void }
@@ -78,7 +77,7 @@ export interface Scene { update(d: SceneData): void; theme(): void; /** Another 
 const STRANDS = 110, BENDS = 24, THICK = 0.36
 const PIXELS = 2560 * 1440   // at most so many are drawn; a larger window gets them enlarged
 /** Milliseconds between two frames (a little less than they are, so that none is missed), how long the picture stands while a page opens, and how sharp it is behind a page. */
-const EVERY = { full: 15, calm: 100 / 3, dim: 50, quiet: 100, off: 500 } as const, YIELD = 160, SOFT = 0.6
+const EVERY = { full: 15, calm: 100 / 3, dim: 50, quiet: 100 } as const, YIELD = 160, SOFT = 0.6
 const ZAPS = 192, OWN_K = 10, WIDE_FROM = 2 / 3   // jumps of the lightning; how many experts the model itself uses; the share of the layers in front of those that may use more
 const BOLTS = 64, BOLT = 10, PLATES = plates().length
 const COIL = 240   // pieces of a coil
@@ -223,7 +222,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
   let full = -1, sweep: V3 = [0, 0, 26], ready = -1   // how much is in place, the light that goes along, since when it is up
-  let place: Layout | null = null, calmSince = 0, workedAt = 0, every: number = EVERY.full, off = false, held = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
+  let place: Layout | null = null, calmSince = 0, workedAt = 0, every: number = EVERY.full, held = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
   let live = still ? 1 : 0, turn = 0, raf = 0, timer: ReturnType<typeof setTimeout> | undefined, last = 0, time = 40
   // training: how visible it is, the coil, the names in the bowl; how far wound up; how far done; the time in its pass; its last flash
   let spot: Part | null = null, veiled = 0
@@ -406,8 +405,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   function draw(now: number) {
     if (!built()) { if (still && stage === "building") { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw) } return }
     const dt = Math.min(0.25, (now - last) / 1000 || 0), to = layout()   // a slow card draws fewer frames, not a slower picture
-    last = now; off = to.off
-    if (off) return
+    last = now
     if (!to.calm && !to.dim) calmSince = 0
     else calmSince ||= now
     // while nobody asks and nothing goes on it hardly moves: half the frames do
@@ -709,7 +707,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
   // turn it by dragging the free area; it swings back when let go. Not where a page took the picture away: a press there belongs to the page's text and fields
   let from: { x: number; y: number } | null = null
-  const down = (e: PointerEvent) => { if (e.pointerType === "touch" || !(e.target as Element).closest?.("[data-stage]:not([data-stage=off])")) return; e.preventDefault(); from = { x: e.clientX, y: e.clientY } }
+  const down = (e: PointerEvent) => { if (e.pointerType === "touch" || !(e.target as Element).closest?.("[data-stage]")) return; e.preventDefault(); from = { x: e.clientX, y: e.clientY } }
   const move = (e: PointerEvent) => { if (from) { toYaw = (from.x - e.clientX) / 220; toPitch = Math.max(-0.3, Math.min(0.9, (e.clientY - from.y) / 260)) } }
   const release = () => { from = null; toYaw = toPitch = 0 }
   const gone = new AbortController()
@@ -721,10 +719,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const loop = (now: number) => {
     // a slow card must not get a queue of frames which the page would have to wait for. A card tells late that it is done, so some may be under way
     while (sending.length && (gl.getSyncParameter(sending[0].fence, gl.SYNC_STATUS) !== gl.UNSIGNALED || now - sending[0].at > 1000)) gl.deleteSync(sending.shift()!.fence)
-    const due = () => (off ? EVERY.off : every), now60 = due() === EVERY.full
+    const due = () => every, now60 = due() === EVERY.full
     if (sending.length < (every >= EVERY.dim ? 1 : 3) && now >= held && now - last > due() * (now60 ? 1 : 0.7)) {
       timing?.begin(); draw(now); timing?.end()
-      const fence = off ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
       if (fence) sending.push({ fence, at: now })
     }
     // between two frames of a slower picture the browser has nothing to do at all; those keep the beat of the page's other drawings
@@ -767,9 +765,9 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     yield() {
       if (still) return
       held = performance.now() + YIELD
-      if (off) last = 0
       cancelAnimationFrame(raf); clearTimeout(timer); timer = setTimeout(() => { raf = requestAnimationFrame(loop) }, YIELD)
     },
-    destroy() { cancelAnimationFrame(raf); clearTimeout(timer); gone.abort(); gl.getExtension("WEBGL_lose_context")?.loseContext() },
+    /** Its memory is given back a little later: with frames still on their way that would hold the page up until they are drawn. */
+    destroy() { cancelAnimationFrame(raf); clearTimeout(timer); gone.abort(); setTimeout(() => gl.getExtension("WEBGL_lose_context")?.loseContext(), 400) },
   }
 }

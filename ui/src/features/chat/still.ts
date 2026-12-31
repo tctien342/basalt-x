@@ -110,38 +110,74 @@ export function still(root: Element, most = 9000): Still {
   return { xml: new win.XMLSerializer().serializeToString(sheetOf), w, h }
 }
 
-/** In the frame, once the page is loaded: waits until the frame has its size (a busy browser gives it late), walks once down the page so that what appears on the way has appeared, brings movements that end to their end, and describes it. */
-const tells = (picture: boolean) => `(()=>{const still=${still.toString()},rest=t=>new Promise(r=>setTimeout(r,t)),drawn=()=>Promise.race([new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))),rest(400)]);
-addEventListener("load",async()=>{let told;try{
-for(let i=0;i<60&&!innerWidth;i++)await rest(50);await rest(120);await drawn();
-const svg=${picture}&&document.querySelector("body>svg"),down=document.documentElement.scrollHeight;
-if(svg){const b=svg.viewBox.baseVal;if(b&&b.width>0&&b.height>0){const k=Math.min(innerWidth/b.width,3*innerWidth/b.height);svg.style.cssText+=";width:"+b.width*k+"px;height:"+b.height*k+"px";document.body.style.padding="0"}}
-if(!svg&&down>innerHeight*1.2){for(let y=0,i=0;y<down&&i<12;y+=innerHeight*.8,i++){scrollTo({top:y,behavior:"instant"});await rest(40)}scrollTo({top:0,behavior:"instant"});await rest(150)}
-for(const a of document.getAnimations())if(a.effect&&a.effect.getComputedTiming().endTime<1e5)try{a.finish()}catch{}await drawn();
-told=still(svg||document.documentElement)}catch(x){told={fault:String(x&&x.message||x)}}
-parent.postMessage({basaltPreview:1,still:told},"*")})})()`
+/** What a page looks like, as files. */
+export interface Drawn {
+  /** For a card, a slab of the shared picture and a place in a list. In a browser that lets nobody read such a picture they are all the drawing itself. */ small: Blob; fine: Blob; thumb: Blob
+  /** Its size in the frame. */ w: number; h: number
+  /** Something goes on in it: a frame loop, a clock, a movement without an end, a film. */ moves: boolean
+  /** The first error of its scripts. */ error: string
+}
+/** How wide the files are, times the width of the page in the frame, and `thumb`: its box. */
+const SMALL = 0.8, FINE = 1.4, THUMB = [240, 150], SIDE = 16000
 
+/**
+ * In the frame, before the page: counts what goes on in it. Once it is loaded: waits until the frame has its size (a busy browser gives it late), lets a page that moves play for a moment, walks once down one that is wanted
+ * whole so that what appears on the way has appeared, brings movements that end to their end, describes it and draws that. The drawing is done here because it may take long, and this is not the console's process.
+ */
+const tells = (picture: boolean, whole: boolean) => `(()=>{const still=${still.toString()},rest=t=>new Promise(r=>setTimeout(r,t)),drawn=()=>Promise.race([new Promise(r=>raf(()=>raf(r))),rest(400)]);
+let beats=0;const raf=requestAnimationFrame.bind(window),every=setInterval.bind(window),stop=clearInterval.bind(window),clocks=new Set(),W=${whole};
+window.requestAnimationFrame=f=>raf(t=>{beats++;f(t)});window.setInterval=(f,t,...a)=>{const id=every(f,t,...a);if(!(t>5000))clocks.add(id);return id};window.clearInterval=id=>{clocks.delete(id);stop(id)};
+const made=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(k,o){return made.call(this,k,/^webgl|^experimental/.test(k)?{...o,preserveDrawingBuffer:true}:o)};
+addEventListener("load",async()=>{let told,files=[];try{
+for(let i=0;i<60&&!innerWidth;i++)await rest(50);await rest(120);await drawn();
+const was=beats;await rest(150);const endless=document.getAnimations().some(a=>a.effect&&!(a.effect.getComputedTiming().endTime<1e5)),moves=beats-was>2||clocks.size>0||endless||[...document.querySelectorAll("video")].some(v=>!v.paused)||!!document.querySelector("svg animate,svg animateTransform,svg animateMotion");
+if(moves)await rest(600);
+const svg=${picture}&&document.querySelector("body>svg"),down=document.documentElement.scrollHeight;
+if(svg){const b=svg.viewBox.baseVal;if(b&&b.width>0&&b.height>0){const k=Math.min(innerWidth/b.width,innerHeight/b.height);svg.style.cssText+=";width:"+b.width*k+"px;height:"+b.height*k+"px";document.body.style.padding="0"}}
+if(W&&!svg&&down>innerHeight*1.2){for(let y=0,i=0;y<down&&i<12;y+=innerHeight*.8,i++){scrollTo({top:y,behavior:"instant"});await rest(40)}scrollTo({top:0,behavior:"instant"});await rest(150)}
+for(const a of document.getAnimations())if(a.effect&&a.effect.getComputedTiming().endTime<1e5)try{a.finish()}catch{}await drawn();
+const s=still(svg||document.documentElement),h=svg||W?s.h:Math.min(s.h,innerHeight),w=s.w;
+const doc='<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'"><foreignObject x="0" y="0" width="'+w+'" height="'+s.h+'">'+s.xml+'</foreignObject></svg>';
+told={w,h,moves};
+try{const img=new Image;img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(doc);await img.decode();
+const paint=(W_,H_,q,dx,dy,dw,dh)=>{const c=document.createElement("canvas");c.width=Math.max(1,Math.round(W_));c.height=Math.max(1,Math.round(H_));const g=c.getContext("2d");g.imageSmoothingQuality="high";g.drawImage(img,dx,dy,dw,dh);return new Promise((r,n)=>{try{c.toBlob(b=>b?r(b):n(new Error("too large")),"image/webp",q)}catch(e){n(e)}})};
+const at=(k,q)=>{k=Math.min(k,${SIDE}/h,Math.sqrt(4e7/(w*h)));return paint(w*k,h*k,q,0,0,w*k,h*k)},T=${JSON.stringify(THUMB)},k=svg?Math.min(T[0]/w,T[1]/h):Math.max(T[0]/w,T[1]/h);
+files=[await at(${SMALL},.86),await at(${FINE},.9),await paint(T[0],T[1],.8,svg?(T[0]-w*k)/2:0,svg?(T[1]-h*k)/2:0,w*k,h*k)]}catch(x){files=[doc]}
+}catch(x){told={fault:String(x&&x.message||x)}}
+parent.postMessage({basaltPreview:1,still:told,files},"*")})})()`
+
+let host: HTMLElement | null = null
+/** Where the frames stand. It is there from the beginning and stays: each thing that comes to or leaves the body itself has the browser work out the styles of the whole console again. */
+export function hosted(): HTMLElement {
+  if (!host?.isConnected) { host = document.createElement("div"); host.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;contain:layout style"; document.body.append(host) }
+  return host
+}
+if (typeof document !== "undefined" && document.body) hosted()
 /** The longest it may take, ms: loading, then telling. */
-const LONGEST = 9000
-/** A page as it looks in a window of this size, or a drawing. It has no network. Rejects with a reason to show. */
-export async function pageStill(source: string, { picture, width, height }: { picture: boolean; width: number; height: number }, signal: AbortSignal): Promise<Still> {
+const LONGEST = 12_000
+/** A page as it looks in a window of this size, or a drawing. `whole`: down to its end, not only the first screen. It has no network. Rejects with a reason to show. */
+export async function pageStill(source: string, { picture, width, height, whole }: { picture: boolean; width: number; height: number; whole: boolean }, signal: AbortSignal): Promise<Drawn> {
   const f = document.createElement("iframe")
   let lost = () => {}
   const eye = watch({ ask() { f.contentWindow?.postMessage({ basaltAlive: true }, "*") }, down() { lost() } }), free = await eye.turn()
   try {
     signal.throwIfAborted()
-    return await new Promise<Still>((done, fail) => {
+    return await new Promise<Drawn>((done, fail) => {
       const timer = setTimeout(() => fail(new Error("The page did not get ready in time.")), LONGEST)
-      let hellos = 0
+      let hellos = 0, error = ""
       const hear = (e: MessageEvent) => {
         const m = e.data
         if (e.source !== f.contentWindow || m?.basaltPreview !== 1) return
         eye.heard()
         if (m.hello && ++hellos > 4) fail(new Error("The page loads itself again and again."))
+        if (typeof m.error === "string") error ||= m.error.slice(0, 500)
         const s = m.still
         if (!s) return
-        if (typeof s.xml === "string" && s.w > 0 && s.h > 0 && s.xml.length < 4e7) done({ xml: s.xml, w: Math.min(+s.w, 4000), h: Math.min(+s.h, 40000) })
-        else fail(new Error(typeof s.fault === "string" ? s.fault.slice(0, 200) : "The page could not be drawn."))
+        if (!(s.w > 0 && s.h > 0) || !Array.isArray(m.files)) return fail(new Error(typeof s.fault === "string" ? s.fault.slice(0, 200) : "The page could not be drawn."))
+        // it is a stranger's word: a picture, or text that is only ever shown as one
+        const files = m.files.map((x: unknown) => (x instanceof Blob && /^image\/(?:webp|png)$/.test(x.type) && x.size < 4e7 ? x : typeof x === "string" && x.length < 4e7 ? new Blob([x], { type: "image/svg+xml" }) : null))
+        if (!files[0]) return fail(new Error("The page could not be drawn."))
+        done({ small: files[0], fine: files[1] ?? files[0], thumb: files[2] ?? files[0], w: Math.min(+s.w, 4000), h: Math.min(+s.h, 40000), moves: s.moves === true, error })
       }
       window.addEventListener("message", hear)
       signal.addEventListener("abort", () => fail(signal.reason))
@@ -153,10 +189,10 @@ export async function pageStill(source: string, { picture, width, height }: { pi
       f.referrerPolicy = "no-referrer"
       f.tabIndex = -1
       f.ariaHidden = "true"
-      // under everything, but in the window: a frame out of sight draws nothing more
-      f.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;z-index:-1;pointer-events:none;color-scheme:light;background:#fff`
-      f.srcdoc = wholeDoc(source, false, picture, tells(picture))
-      document.body.append(f)
+      // in the window, for a frame out of sight gets no frames; but seen by nobody, so that nothing of it is painted
+      f.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;z-index:-1;opacity:0;pointer-events:none;color-scheme:light;background:#fff`
+      f.srcdoc = wholeDoc(source, false, picture, tells(picture, whole))
+      hosted().append(f)
     })
   } finally { f.remove(); free(); eye.stop() }
 }

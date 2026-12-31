@@ -10,31 +10,31 @@ import { Modal } from "@/components/ui/overlay"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { languages } from "@/features/chat/highlight"
-import { WIDTHS, type Width } from "@/features/chat/live-view"
+import type { Width } from "@/features/chat/live-page"
 import { Markdown } from "@/features/chat/markdown"
-import { pageStill, still, stillImage } from "@/features/chat/still"
+import { still, stillImage } from "@/features/chat/still"
 import { COLOURS, hash, partsOf } from "@/lib/avatar"
 import { int } from "@/lib/format"
 import type { Who } from "../Column"
 import { codeOf, measuredOn, rateSaid, scaleOf, sideAt, spread, verdictOf, withFile, type Run, type Side } from "../domain"
+import { picture as pictureOf } from "../pictures"
 import { draw, INSET, PAINT, plan, sans, type Look, type Out, type Plate, type Poster, type Shape, type Shown } from "./poster"
 
-const HIGH = { desktop: 800, phone: 780 }
 /** A text is set as wide as it stands in the picture, times this: larger than the page's own letters. */
 const LETTERS = 1.22, EDGE = INSET / LETTERS
 /** What a browser still draws: one side of a canvas, and all of it (Safari on a phone draws less and gets a coarser picture). */
 const SIDE = 16000, AREA = 9e7
 
-/** What of the picture stays the same whatever its look and shape: pages and drawings, once for the view. */
+/** What of the picture stays the same whatever its look: the pages and drawings, as the cards have them (../pictures.ts); down to their end where the shape has room for it. */
 type Got = { shown: Shown | null; why: string; text?: boolean }
-async function picture(run: Run, side: Side, width: Width, signal: AbortSignal): Promise<Got> {
+async function picture(run: Run, side: Side, width: Width, whole: boolean, signal: AbortSignal): Promise<Got> {
   if (run.kind === "text") return { shown: null, why: side.why ?? "It gave no answer.", text: !!side.text.trim() }
-  const code = codeOf(side.text, run.kind, false), svg = run.kind === "svg"
+  const code = codeOf(side.text, run.kind, false)
   if (!code) return side.text.trim() ? { shown: null, why: "", text: true } : { shown: null, why: side.why ?? "It gave no answer." }
-  try {
-    const s = await pageStill(code, { picture: svg, width: svg ? 1000 : WIDTHS[width], height: svg ? 1000 : HIGH[width] }, signal)
-    return { shown: { image: await stillImage(s), w: s.w, h: s.h }, why: "" }
-  } catch (e) { return { shown: null, why: e instanceof Error && e.name !== "EncodingError" ? e.message : "This browser cannot draw it into a picture." } }
+  const p = await pictureOf(code, run.kind, width, signal, whole)
+  if (p.url === undefined) return { shown: null, why: p.fault }
+  const url = URL.createObjectURL(p.fine)
+  try { return { shown: { image: await loaded(url), w: p.w, h: p.h }, why: "" } } catch { return { shown: null, why: "This browser cannot draw it into a picture." } } finally { URL.revokeObjectURL(url) }
 }
 const loaded = async (src: string) => { const i = new Image(); i.src = src; await i.decode(); return i }
 
@@ -45,14 +45,14 @@ export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Wh
   const [look, setLook] = useState<Look>(() => (document.documentElement.dataset.theme === "light" ? "stone" : "ember")), [shape, setShape] = useState<Shape>("wide")
   const [shown, setShown] = useState<{ url: string; png: Blob; w: number; h: number; of: string } | null>(null), [fault, setFault] = useState(""), texts = useRef<HTMLDivElement>(null), got = useRef<Promise<Got>[] | null>(null)
   const times = run.times, n = run.order.length, [drawn, setDrawn] = useState(0), [out, setOut] = useState<ReadonlySet<number>>(new Set())
-  const wide = run.kind === "html" && width === "desktop"
+  const wide = run.kind === "html" && width === "desktop", whole = run.kind === "html" && shape === "full"
 
   useEffect(() => {
     const stop = new AbortController()
     setDrawn(0)
-    got.current = run.sides.map((s) => picture(run, s, width, stop.signal).finally(() => { if (!stop.signal.aborted) setDrawn((n) => n + 1) }))
+    got.current = run.sides.map((s) => picture(run, s, width, whole, stop.signal).finally(() => { if (!stop.signal.aborted) setDrawn((n) => n + 1) }))
     return () => { stop.abort(new Error("closed")); got.current = null }
-  }, [run, width])
+  }, [run, width, whole])
 
   const key = `${shape} ${look} ${[...out].join(" ")}`
   useEffect(() => {

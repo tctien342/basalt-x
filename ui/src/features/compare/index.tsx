@@ -12,19 +12,22 @@ import { Empty, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { baseOf, modelLooks } from "@/features/chat/store"
 import { Pop } from "@/features/chat/send-while"
-import type { Width } from "@/features/chat/live-view"
+import type { Width } from "@/features/chat/live-page"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
 import { Column, Head, type Who } from "./Column"
 import { Composer, Strip } from "./Composer"
-import { EXAMPLES, isOpen, isOver, letter, levelName, measuredOn, scaleOf, sideAt, tallyOf, type Run } from "./domain"
+import { codeOf, EXAMPLES, isOpen, isOver, letter, levelName, measuredOn, scaleOf, sideAt, tallyOf, withFile, type Run } from "./domain"
 import { Large, type At } from "./Large"
 import { createTogether, Together, type View } from "./Output"
 import { Line, Lists, QueueList } from "./Lists"
+import { Covered } from "./Page"
+import { keyOf, remember } from "./pictures"
 import { Holds } from "./Setting"
 import { Share } from "./poster/Share"
 import { compare, tried, useCompare } from "./store"
+import { useNoGround } from "@/scene/away"
 
 const READS_MS = 4000
 
@@ -78,6 +81,7 @@ const CORNER = "[&>:last-child_[data-foot]]:pr-16"
 
 function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
   const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [large, setLarge] = useState<At | null>(null), [shares, setShares] = useState(false), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
+  useNoGround()
   useEffect(() => { scrolls.turn(together) }, [scrolls, together])
   const whos = useMemo<Who[]>(() => {
     const looks = modelLooks(models ?? []), base = baseOf(models ?? [])
@@ -91,6 +95,8 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
     return <div key={k} className={className}><Column kind={run.kind} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onLarge={acts.large} /></div>
   }
   const scrolling = run.kind === "text" || view === "code"
+  // the history shows them small: which they are is noted once it is over
+  useEffect(() => { if (over && run.kind !== "text") void remember(run.id, run.sides.map((s) => { const code = codeOf(withFile(s).text, run.kind, false); return code ? keyOf(code, run.kind, width) : null })) }, [over, run.id, run.kind, run.sides, width])
   return (
     <>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
@@ -104,6 +110,7 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
         {over ? <Button size="sm" onClick={() => setShares(true)}><IconPhotoShare />Share your comparison</Button> : null}
       </div>
       <Together value={scrolls}>
+      <Covered value={!!large || shares}>
         {round === "all" ? (
           <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
             <div className={cn("grid min-h-full gap-3", CORNER)} style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
@@ -115,12 +122,13 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
           <>
             <Dots run={run} whos={whos} row={row} />
             <div className="@container min-h-0 flex-1 overflow-y-auto @max-2xl:overflow-hidden">
-              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full md:auto-rows-[minmax(20rem,1fr)]", GRID[n], CORNER)}>
+              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full", n === 4 && run.kind === "html" && width === "desktop" ? "md:auto-rows-[minmax(clamp(20rem,calc(25cqw+9.5rem),32rem),1fr)]" : "md:auto-rows-[minmax(20rem,1fr)]", GRID[n], CORNER)}>
                 {run.order.map((_, place) => cell(place, round, "min-h-0 min-w-0 max-md:w-full max-md:shrink-0 max-md:snap-center"))}
               </div>
             </div>
           </>
         )}
+      </Covered>
       </Together>
       {shares ? <Share run={run} whos={whos} width={width} onClose={() => setShares(false)} /> : null}
       {large === null ? null : <Large run={run} whos={whos} at={large} onAt={setLarge} view={view} onView={setView} width={width} onWidth={setWidth} onClose={() => setLarge(null)} />}

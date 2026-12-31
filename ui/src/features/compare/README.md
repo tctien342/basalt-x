@@ -11,6 +11,8 @@
 | `index.tsx` | The page: form, course in one line, grid of answers, one round at a time, the empty page |
 | `Composer.tsx`, `choices.tsx` | The form, its settings, and the line over the results |
 | `Column.tsx`, `Output.tsx`, `Large.tsx` | An answer, the head over the answers of an alias, what is shown of it, one with the whole window |
+| `Page.tsx`, `pictures.ts` | A page or drawing in its card: as far as it is written, then a picture of it, and "Run". Makes and keeps the pictures, and says which page runs |
+| `Thumbs.tsx` | The same pictures small, in the history and under the large view |
 | `Lists.tsx` | The queue and the history |
 | `Setting.tsx` | "All comparisons": what they do while another request runs, and the quiet line that says it |
 | `poster/` | "Share your comparison": `poster.ts` plans and draws the picture on a canvas, `stone.ts` its ground, `Share.tsx` the view |
@@ -28,6 +30,10 @@
 - "Not fully checked" (`sound` null) is neither sound nor failed: nothing was found, but the page uses something the checker cannot try, and that is said.
 - Words of errors come from the model's page and are shown as text only.
 - Pages and drawings run only in the shut frames of `features/chat` (`live-view.tsx`; `still.ts` for the picture).
+- Every page has the same window, whatever the size of its card (`WINDOWS`: 1280 x 800 or 390 x 844), so that they can be compared and one picture serves all places. Only the large view gives a running page more room.
+- A finished page is a picture. It is drawn once, in a hidden frame that is then taken away, and kept by the hash of its code, its kind and its width: in memory, and in IndexedDB (`basalt.compare`, at most 400 or 150 MB, the one not used for longest goes first). The theme is no part of it: a page always stands on a light ground. Change `DRAWN` when they are drawn in another way. The server does not know them, so another browser draws its own.
+- "Run" puts the page itself over its picture. One runs at a time; it ends when it leaves the view, when another one runs and when the tab is hidden. One that moves shows its play mark always.
+- The whole console has no 3D ground while answers are shown (`useNoGround`).
 - The picture is made in the browser and sent nowhere. The same prompt always gives the same ground. One in which the answers would be too small gets taller than its shape. Its signature is drawn from `src/lib/mark.ts`.
 
 Look at it without a server: `dev/compare.html` (see `ui/README.md`). Tests: `__tests__/`, on the made-up server of `dev/compare-server.ts`.
