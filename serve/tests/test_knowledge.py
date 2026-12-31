@@ -205,6 +205,9 @@ class Listing(unittest.TestCase):
         self.assertEqual([e.key for e in got.entries], [f"docs/guide/{n}" for n in ("README.md", "a.md", "in/b c.md", "ref.md")])
         self.assertIn("the documents it links to", got.how)
         self.assertEqual([e.key for e in self.look("https://github.com/o/r/blob/main/docs/guide/a.md").entries], ["docs/guide/a.md"])     # any other file is that file
+        self.site.put(f"{api}/git/trees/{COMMIT}:docs?recursive=1", json.dumps({"tree": [{"path": "guide", "type": "tree"}, {"path": "top.md", "type": "blob", "sha": "t", "size": 9},
+            {"path": "guide/a.md", "type": "blob", "sha": "a", "size": 9}, {"path": "guide/in/b.md", "type": "blob", "sha": "b", "size": 9}, {"path": "guide2/c.md", "type": "blob", "sha": "c", "size": 9}]}))
+        self.assertEqual([e.key for e in self.look("https://github.com/o/r/blob/main/docs/guide").entries], ["docs/guide/a.md", "docs/guide/in/b.md"])     # a folder behind /blob/
 
     def test_github(self):
         api = "https://api.github.com/repos/o/r"

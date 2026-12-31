@@ -134,6 +134,9 @@ def _github(web: Web, repo: str, ref: str, path: str, one: bool, known_commit: s
     got = github.tree(web, repo, commit, base)
     if got.get("truncated"):
         raise WebError("the repository is too large to list: link to its documentation folder")
+    if one and any(i.get("type") == "tree" and posixpath.join(base, str(i.get("path"))) == path for i in got["tree"]):      # /blob/ of a folder: GitHub opens it too
+        one, base = False, path
+        got["tree"] = [{**i, "path": str(i["path"])[len(posixpath.basename(path)) + 1:]} for i in got["tree"] if str(i.get("path")).startswith(posixpath.basename(path) + "/")]
     chosen = {path} if one else None
     if one and _INDEX.fullmatch(posixpath.basename(path)):          # an index stands for the documents it links to
         reply = github.raw(web, github.raw_url(repo, commit, path))
