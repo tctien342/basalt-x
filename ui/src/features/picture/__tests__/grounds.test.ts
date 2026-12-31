@@ -13,7 +13,7 @@ const pixels = (w: number, h: number, at: (x: number, y: number) => number | [nu
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = at(x, y), [grey, full] = Array.isArray(v) ? v : [v, 255]; data.push(grey, grey, grey, full) }
   return { data, width: w, height: h }
 }
-const flat = (v: number) => pixels(20, 10, () => v), words = (one: number, other = one) => [flat(one), flat(other)]
+const flat = (v: number) => pixels(20, 10, () => v), words = (title: number, foot = title) => [{ name: "title", pixels: flat(title) }, { name: "foot", pixels: flat(foot) }]
 const stripes = pixels(160, 100, (x) => (x % 8 < 4 ? 20 : 90)), kinds = (f: Fault[]) => f.map((x) => x.kind)
 
 test("the same seed gives the same numbers, and it knows how far words and cards are", () => {
@@ -21,6 +21,9 @@ test("the same seed gives the same numbers, and it knows how far words and cards
   expect([a.random(), a.random()]).toEqual([b.random(), b.random()])
   expect(atOf({ ...spec, seed: 8 }).random()).not.toBe(atOf(spec).random())
   expect([a.away(spec.foot[0].x + 5, spec.foot[0].y + 5), a.away(spec.foot[0].x + 5, spec.foot[0].y - 9)]).toEqual([0, 9])
+  // a report without cards: words alone, and a title all the same
+  const none = atOf({ ...spec, title: undefined, cards: [] })
+  expect([none.near(5, 5), none.title]).toEqual([{ far: Infinity, card: 0 }, spec.foot[0]])
   expect(a.near(spec.cards[2].x - 30, spec.cards[2].y + 9)).toEqual({ far: 30, card: 2 })
 })
 test("it chooses the letters and says what is wrong, in words a model can act on", () => {

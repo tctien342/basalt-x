@@ -82,7 +82,7 @@ export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Wh
       o.shown = { image: await stillImage(s, true), w: s.w, h: s.h, lines: Math.round(s.h / row) }
     }
     signal.throwIfAborted()
-    draw(canvas, d, p, picture, style, size); picture.close()
+    draw(canvas, d, p, picture, style, size)
   }
 
   const file = `basalt-comparison-${run.prompt.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, "") || "picture"}.png`

@@ -2,11 +2,11 @@
 import { demo, INKS, type Spec } from "./ground"
 import { GROUNDS } from "./grounds"
 import { paintCode, paintOwn, type Painted } from "./run"
-import { labelled, styleOf } from "./style"
+import { styleOf } from "./style"
 import { tint } from "./grounds/tools"
 
 /** Changes when a ground of the house is drawn in another way. */
-const DRAWN = 2, SCALE = 0.24
+const DRAWN = 3, SCALE = 0.24
 /** With sample cards and words on it, so that one sees what it is behind. */
 export function sampled(canvas: HTMLCanvasElement | OffscreenCanvas, p: Painted, spec: Spec, cards?: "lit" | "print" | "plan", accent?: string): void {
   canvas.width = Math.round(spec.w * spec.scale); canvas.height = Math.round(spec.h * spec.scale)
@@ -21,9 +21,7 @@ export function sampled(canvas: HTMLCanvasElement | OffscreenCanvas, p: Painted,
     x.fillStyle = tint(c.slabInk, 0.8); x.fillRect(b.x + 14, b.y + b.h - 44, b.w * 0.24, 18); x.fillRect(b.x + b.w - 100, b.y + b.h - 44, 86, 18)
   }
   const t = spec.title
-  labelled(x, c, t)
-  x.fillStyle = c.accent; x.fillRect(t.x + 18, t.y + 16, 150, 10)
-  x.fillStyle = tint(c.slabInk, 0.7); for (const [i, k] of [0.95, 0.7].entries()) x.fillRect(t.x + 18, t.y + 42 + i * 22, (t.w - 36) * k, 9)
+  if (t) { x.fillStyle = c.ink; x.fillRect(t.x, t.y + 6, 170, 10); for (const [i, k] of [0.95, 0.7].entries()) x.fillRect(t.x, t.y + 36 + i * 24, t.w * k, 9) }
   x.fillStyle = ink; for (const f of spec.foot) x.fillRect(f.x, f.y + 3, f.w, 9)
 }
 

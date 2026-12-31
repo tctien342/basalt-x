@@ -42,7 +42,7 @@ For one who looks at it and was not there, in this order: what came out, whose i
 
 - The answers begin at the top, from edge to edge, as large as their number allows; `gridOf` tries every arrangement and `plan` takes the lowest picture in which they are as large as they can be (wide: up to 5:4, tall: up to 3:5). Pages are pictured down to their end, so a high card shows more.
 - Under an answer: name, what this alias was set to and others were not, what the check found, and the figures from the right, at the same place in every card (`wayOf` picks one way to say them for all). "Fewest tokens" and "highest" stand only where they are a fact (`only` in `said.ts`), and never at an answer that was cut or is faulty.
-- The prompt is small (15 to 17 units of 1600, about 12 % of the picture at most), on a sheet of its own, in the free place of the grid if there is one. A long one is cut at a word and says how many are missing. It is no headline; only a title that somebody gave is one.
+- The prompt is small (15 to 17 units of 1600, about 12 % of the picture at most), straight on the ground, in the free place of the grid if there is one. A long one is cut at a word and says how many are missing. It is no headline; only a title that somebody gave is one. Names and figures stay in the frame of their answer: tried on the ground, they could be read, but nothing was left of it.
 - `u` makes letters larger on the tall shape, which is for phones.
 
 Look at it without a server: `dev/compare.html` (see `ui/README.md`). Tests: `__tests__/`, on the made-up server of `dev/compare-server.ts`.
