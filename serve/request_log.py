@@ -66,7 +66,7 @@ class RequestLog:
     def _older(self) -> None:
         """Which client sent the requests from before it was kept: read from their text, once a start and once a conversation. Nothing is written; in DAYS days there are none left."""
         with self._db() as db:
-            for ident, talk, kind in db.execute("SELECT id, json_extract(summary, '$.session'), kind FROM requests WHERE json_extract(summary, '$.who') IS NULL ORDER BY started DESC").fetchall():
+            for ident, talk, kind in db.execute("SELECT id, json_extract(summary, '$.session'), kind FROM requests WHERE json_extract(summary, '$.who') IS NULL ORDER BY +started DESC").fetchall():
                 who = "own" if kind == "background" else self.whose.get(talk or "")
                 if who is None and kind == "chat":
                     who = clients.by_text(self._doc(db, ident))
@@ -114,7 +114,8 @@ class RequestLog:
 
     def list(self, limit: int, kind: str = "", model: str = "", state: str = "", who: str = "", find: str = "", before: float = float("inf")) -> list[dict]:
         """The summaries of the newest that fit and began before `before`, newest first."""
-        where, args = ["started < ?"], [before]
+        # "+": not by the index on `started`. The table is read through in some ms, and each row that is looked up by its id costs half of one, for its long text lies in the way
+        where, args = ["+started < ?"], [before]
         for column, value in zip(_GROUP, (kind, model, state)):
             if value:
                 where.append(f"{column} = ?")
@@ -126,7 +127,7 @@ class RequestLog:
             where.append("instr(find, ?)")
             args.append(find.casefold())
         with self._db() as db:
-            rows = db.execute(f"SELECT summary FROM requests WHERE {' AND '.join(where)} ORDER BY started DESC LIMIT ?", (*args, limit)).fetchall()
+            rows = db.execute(f"SELECT summary FROM requests WHERE {' AND '.join(where)} ORDER BY +started DESC LIMIT ?", (*args, limit)).fetchall()
         return [self._named(json.loads(r[0])) for r in rows]
 
     def _named(self, record: dict) -> dict:
