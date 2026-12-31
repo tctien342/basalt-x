@@ -50,7 +50,7 @@ beforeEach(() => {
     } }))
   }) as typeof fetch
 })
-afterEach(async () => { cleanup(); for (const t of document.querySelectorAll("body > *")) t.remove(); await new Promise((r) => setTimeout(r, 10)); globalThis.fetch = real })
+afterEach(async () => { cleanup(); threads.fresh(); for (const t of document.querySelectorAll("body > *")) t.remove(); await new Promise((r) => setTimeout(r, 10)); globalThis.fetch = real })
 const until = async (f: () => unknown) => { for (let i = 0; i < 300 && !f(); i++) await new Promise((r) => setTimeout(r, 3)); expect(!!f()).toBe(true) }
 
 type Chat = ReturnType<typeof createChat>

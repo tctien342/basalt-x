@@ -8,7 +8,10 @@ import { kept } from "./lib/find"
 GlobalRegistrator.register({ url: "http://localhost:3000/" })
 Object.assign(globalThis, { ReadableStream, TransformStream, WritableStream })   // happy-dom's own are incomplete
 
-afterEach(() => kept.clear())   // what one test typed into a list is not there in the next
+const { clearToasts } = await import("./components/ui/toast")   // after the DOM is there: React looks for it when it is loaded
+// All test files share one process, its modules and its browser store. What one test typed into a list, saved or said is not there in the next.
+// (The conversation that is open is shared too: a test that writes in it ends with `threads.fresh()`.)
+afterEach(() => { kept.clear(); clearToasts(); localStorage.clear() })
 
 // Two rows of a list with the same key: React only says so, and rows that are gone stay on the page. Here it fails the test.
 const say = console.error
