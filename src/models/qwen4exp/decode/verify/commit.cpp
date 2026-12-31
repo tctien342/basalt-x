@@ -173,10 +173,10 @@ bool Verifier::capture_commit_bucket(int b, std::string& err) {
         if (graph) cudaGraphDestroy(graph);
         return false;
     }
-    if (ce != cudaSuccess || !place_graph(exec_c, stale_c, graph, 0)) {
+    if (const cudaError_t e = ce != cudaSuccess ? ce : place_graph(exec_c, stale_c, graph, 0) ? cudaSuccess : cudaGetLastError(); e != cudaSuccess) {
         if (graph) cudaGraphDestroy(graph);
-        err = std::string("verify: commit capture: ") + cudaGetErrorString(ce);
-        return false;
+        err = std::string("verify: commit capture: ") + cudaGetErrorString(e);
+        return room_after(err, 0) && capture_commit_bucket(b, err);
     }
     cudaGraphDestroy(graph);
     return true;

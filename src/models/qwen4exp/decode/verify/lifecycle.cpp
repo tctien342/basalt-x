@@ -138,19 +138,7 @@ Verifier::~Verifier() {
     for (auto& f : commit_exec_)
         for (auto& e : f)
             if (e) cudaGraphExecDestroy(e);
-    for (auto& kv : solo_sets_) {
-        for (auto& e : kv.second.exec)
-            if (e) cudaGraphExecDestroy(e);
-        for (auto& e : kv.second.exec_nr)
-            if (e) cudaGraphExecDestroy(e);
-        for (auto& cls : kv.second.exec_lw)
-            for (auto& row : cls)
-                for (auto& e : row)
-                    if (e) cudaGraphExecDestroy(e);
-        for (auto& row : kv.second.commit)
-            for (auto& e : row)
-                if (e) cudaGraphExecDestroy(e);
-    }
+    for (auto& kv : solo_sets_) destroy_graphs(kv.second);
     for (auto& kv : exec_bm_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
     for (auto& kv : commit_bm_)
@@ -282,6 +270,15 @@ bool Verifier::lora_give_graph() {
     return evict_lw_graph(-1, -1, -1);
 }
 
+void Verifier::destroy_graphs(SoloGraphs& s) {
+    auto kill = [](auto& row) { for (cudaGraphExec_t& e : row) { if (e) cudaGraphExecDestroy(e); e = nullptr; } };
+    kill(s.exec);
+    kill(s.exec_nr);
+    for (auto& cls : s.exec_lw)
+        for (auto& row : cls) kill(row);
+    for (auto& row : s.commit) kill(row);
+}
+
 void Verifier::lora_drop_graphs() {
     if (g_ == nullptr) return;
     const OnDevice on_device(device_);
@@ -299,15 +296,7 @@ void Verifier::lora_drop_graphs() {
     for (auto& cls : exec_lw_)
         for (auto& row : cls)
             for (auto& e : row) kill(e);
-    for (auto& kv : solo_sets_) {
-        for (auto& e : kv.second.exec) kill(e);
-        for (auto& e : kv.second.exec_nr) kill(e);
-        for (auto& cls : kv.second.exec_lw)
-            for (auto& row : cls)
-                for (auto& e : row) kill(e);
-        for (auto& row : kv.second.commit)
-            for (auto& e : row) kill(e);
-    }
+    for (auto& kv : solo_sets_) destroy_graphs(kv.second);
     solo_sets_.clear();
     for (auto* m : {&exec_lp_, &commit_lp_, &exec_bm_}) {
         for (auto& kv : *m) kill(kv.second);

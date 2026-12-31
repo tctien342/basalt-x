@@ -168,10 +168,10 @@ public:
     /// Max thinking through the device-planned tail (experts in host RAM): windows of thinking rows only, at most this many
     /// rows (0: the stage widens per row, or max thinking is off)
     int wide_rows_cap() const;
-    /// The last window was refused for the quality mode of its rows, before anything ran, and `s` has one: its request ends,
-    /// the other slots go on.
-    bool mode_refused(const SessionState& s) const { return mode_refused_ && s.quality != 0; }
-    bool mode_refused() const { return mode_refused_; }
+    /// The last window was refused before anything ran, for the quality mode of its rows, and `s` has one, or for want of device
+    /// memory for its graphs: the request ends, the engine serves on.
+    bool mode_refused(const SessionState& s) const { return room_refused_ || (mode_refused_ && s.quality != 0); }
+    bool mode_refused() const { return room_refused_ || mode_refused_; }
     /// Whether its windows can hold rows of a lossy quality mode (route_mode.hpp): 512 experts planned on the device.
     bool has_modes() const { return dm_ != nullptr && g_ != nullptr && g_->n_expert == 512; }
     bool loan_cpu_misses(int segmented_rows = 0) const;
@@ -640,6 +640,9 @@ private:
     /// Destroys the graphs of the row count whose last window is the oldest (not `keep`, not the last window's): the device
     /// cannot hold another row count's. False when none is left to give up.
     bool evict_batch_graph(int keep);
+    /// A capture failed. True: for want of device memory, and older graphs were given up, so capture again. False: the
+    /// window fails; for want of memory with nothing left to give up only its request (`whole`: no part of the window ran).
+    bool room_after(const std::string& err, int keep, bool whole = true);
     int last_rows_[basalt::kernels::kVerifyMaxT] = {};                ///< the slot of each row of the last batch window
     const int32_t* bh_d_ = nullptr;        ///< set_batch_history
     int bh_len_ = 0;
@@ -650,6 +653,7 @@ private:
         return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) (lora_win_ & 7) << 59) | ((uint64_t) (lora_win_ >> 3) << 58) |
                (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull) | (trim_win_ ? (1ull << 55) : 0ull) | (adapted_ ? 1ull : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56, one with adaptive K bit 55)
     }
+    static int rows_of(uint64_t key) { return (int) (key >> 32 & 0xffff); }   ///< the row count in a key of bkey or of lkey_of(bkey): bits 32-47
     // an adapted window's own graphs and buffers (with a bank only)
     bool adapted_ = false;                 ///< the window being staged, captured or run has an adapter's rows
     std::vector<int> slot_ad_;             ///< set_slot_adapter
@@ -920,6 +924,8 @@ private:
         std::vector<uint8_t> in_place[2];   // in_place_
         uint64_t bound = 0;   // when its session was last bound (bind_tick_)
     };
+    static void destroy_graphs(SoloGraphs& s);
+    bool evict_solo_set();   ///< destroys the set of the slot bound the longest ago (never the bound one's): it captures anew when it is alone again; false when none
     uint64_t bind_tick_ = 0;
     std::map<SessionState*, SoloGraphs> solo_sets_;   // the solo graphs of the sessions not bound now
     // The slots' sessions keep sets of their own (each its own instances, so a slot that runs alone again finds its graphs
@@ -965,6 +971,7 @@ private:
     void pick_trim_window(int rows, bool any, bool batch);
     void note_left_out(SessionState& s, bool looped = false) const;   ///< after the picks above: what the window does not do of what `s` asks (SessionState::left_out)
     bool mode_refused_ = false;   // the window's quality mode could not be recorded: nothing ran
+    bool room_refused_ = false;   // the card had no memory for the window's graphs (room_after): nothing ran
     void pick_mode_window(int rows, bool any, bool batch);
     int wide_k_ = 0;
     int64_t wide_from_ = 1ll << 40;

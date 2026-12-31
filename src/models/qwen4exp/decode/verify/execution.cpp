@@ -81,7 +81,7 @@ void Verifier::note_left_out(SessionState& s, bool looped) const {
 
 // Whether the window about to be recorded or run applies its rows' quality modes (see mode_win_). `any`: some row has one.
 void Verifier::pick_mode_window(int rows, bool any, bool batch) {
-    mode_refused_ = false;
+    mode_refused_ = room_refused_ = false;
     mode_win_ = any && has_modes() && ss_->k == 10 && rows <= dm_rows_ && (!batch || batch_dm_);
 }
 
@@ -335,6 +335,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     pick_trim_window(T, ss.adapt != 0, false);
     note_left_out(ss);
     if (!capture(T, err) || !capture_commit(T, err)) return false;
+    room_refused_ = false;   // (whatever it took: from here on a failure is the window's own)
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);
     const Clock::time_point t0 = Clock::now();

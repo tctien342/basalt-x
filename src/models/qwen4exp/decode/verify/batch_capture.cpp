@@ -66,7 +66,7 @@ bool Verifier::capture_batch(int R, std::string& err, const LoopPiece* pc) {
     }
     if (!instantiate_batch(ex, graph, err, true)) {
         // out of device memory: a row count that has not run lately gives its graphs up, then this one is captured again
-        if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); ex = nullptr; return capture_batch(R, err, pc); }
+        if (room_after(err, R, pc == nullptr || pc->idx == 0)) return capture_batch(R, err, pc);
         if (pdl_try) return retry_plain(err);
         return false;
     }
@@ -169,7 +169,7 @@ bool Verifier::capture_commit_piece(int R, std::string& err, const LoopPiece* pc
         return false;
     }
     if (instantiate_batch(cex, graph, err)) return true;
-    if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); cex = nullptr; return capture_commit_piece(R, err, pc); }
+    if (room_after(err, R, pc == nullptr || pc->idx == 0)) return capture_commit_piece(R, err, pc);
     return false;
 }
 
@@ -230,7 +230,7 @@ bool Verifier::capture_commit_side_batch(int R, std::string& err) {
         return false;
     }
     if (instantiate_batch(cex, graph, err)) return true;
-    if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); cex = nullptr; return capture_commit_side_batch(R, err); }
+    if (room_after(err, R)) return capture_commit_side_batch(R, err);
     return false;
 }
 
@@ -269,22 +269,42 @@ bool Verifier::capture_commit_gdn_batch(int R, std::string& err) {
         return false;
     }
     if (instantiate_batch(gex, graph, err)) return true;
-    if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); gex = nullptr; return capture_commit_gdn_batch(R, err); }
+    if (room_after(err, R)) return capture_commit_gdn_batch(R, err);
     return false;
+}
+
+bool Verifier::room_after(const std::string& err, int keep, bool whole) {
+    room_refused_ = false;
+    if (err.find("out of memory") == std::string::npos) return false;
+    if (evict_batch_graph(keep) || evict_solo_set()) { (void) cudaGetLastError(); return true; }
+    room_refused_ = whole && lb_ == 0;   // (a later stage's window comes after the first one ran: an error)
+    return false;
+}
+
+bool Verifier::evict_solo_set() {
+    auto victim = solo_sets_.begin();
+    for (auto i = solo_sets_.begin(); i != solo_sets_.end(); ++i)
+        if (i->second.bound < victim->second.bound) victim = i;
+    if (victim == solo_sets_.end()) return false;
+    (void) cudaDeviceSynchronize();
+    destroy_graphs(victim->second);
+    solo_sets_.erase(victim);
+    basalt::log::info("basalt verify", "the device is full: a slot's own graphs are given up, the one alone the longest ago (%zu slots keep theirs)", solo_sets_.size());
+    return true;
 }
 
 bool Verifier::evict_batch_graph(int keep) {
     int victim = -1;
     uint64_t at = UINT64_MAX;
     for (const auto& kv : exec_bm_) {
-        const int r = (int) ((kv.first >> 32) & 0x01ffffffu);   // (bkey: the row count under the flag bits 57-63)
-        if (kv.second == nullptr || r == keep || r == last_t_) continue;
+        const int r = rows_of(kv.first);
+        if (kv.second == nullptr || r == keep || r == last_cap_ || r == last_t_) continue;   // (last_cap_: the last window's commit may still be to launch)
         const auto u = bm_used_.find(r);
         const uint64_t used = u == bm_used_.end() ? 0 : u->second;
         if (used < at) { at = used; victim = r; }
     }
     for (const auto& kv : exec_lp_) {   // a looped window's piece graphs go with their row count too (their key: bits 48-52 the piece)
-        const int r = (int) ((kv.first >> 32) & 0xffffu);
+        const int r = rows_of(kv.first);
         if (kv.second == nullptr || r == keep || r == last_cap_ || r == last_t_) continue;
         const auto u = bm_used_.find(r);
         const uint64_t used = u == bm_used_.end() ? 0 : u->second;
@@ -293,12 +313,12 @@ bool Verifier::evict_batch_graph(int keep) {
     if (victim < 0) return false;
     (void) cudaDeviceSynchronize();
     for (auto x = exec_bm_.begin(); x != exec_bm_.end();) {   // every variant of the row count (doorbell, adapters)
-        if ((int) ((x->first >> 32) & 0x01ffffffu) != victim) { ++x; continue; }
+        if (rows_of(x->first) != victim) { ++x; continue; }
         if (x->second != nullptr) cudaGraphExecDestroy(x->second);
         x = exec_bm_.erase(x);
     }
     for (auto x = exec_lp_.begin(); x != exec_lp_.end();) {
-        if ((int) ((x->first >> 32) & 0xffffu) != victim) { ++x; continue; }
+        if (rows_of(x->first) != victim) { ++x; continue; }
         if (x->second != nullptr) cudaGraphExecDestroy(x->second);
         lp_uncharge(x->first);
         x = exec_lp_.erase(x);

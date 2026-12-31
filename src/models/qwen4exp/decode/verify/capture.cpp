@@ -115,8 +115,9 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ie = place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority) ? cudaSuccess : cudaGetLastError();
     cudaGraphDestroy(graph);
     if (ie != cudaSuccess) {
-        if (pdl_try) return retry_plain(cudaGetErrorString(ie));
         err = std::string("verify: instantiate: ") + cudaGetErrorString(ie);
+        if (room_after(err, 0)) return capture(T, err);   // (first: a full card is not what programmatic dependent launch is turned off for)
+        if (pdl_try) return retry_plain(cudaGetErrorString(ie));
         return false;
     }
     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);

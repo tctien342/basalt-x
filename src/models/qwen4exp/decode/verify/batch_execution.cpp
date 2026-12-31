@@ -94,7 +94,11 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         }
     }
     err.clear();   // the cache cannot give more: a row count that has not run lately gives up its graphs instead
-    return evict_batch_graph(rb);
+    if (pc != nullptr) return evict_batch_graph(rb);   // (a looped window's refusal has its own words: loop_short)
+    err = "verify: no room on the card for the window's graphs (out of memory)";
+    if (!room_after(err, rb)) return false;
+    err.clear();
+    return true;
 }
 
 bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0,
@@ -141,6 +145,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     const uint32_t piece_bits = pc == nullptr ? 0u : pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
     const int Rb = pc != nullptr ? R : batch_graph_rows(R);   // (a looped piece's graphs stay exact: no padded rows)
     if (!capture_batch(Rb, err, pc) || !capture_commit_batch(Rb, err, pc)) return false;
+    room_refused_ = false;   // (whatever it took: from here on a failure is the window's own)
     bm_used_[Rb] = ++bm_tick_;
     const Clock::time_point t0 = Clock::now();
     const QsaShapes s = shapes_of(g);
