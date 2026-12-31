@@ -125,7 +125,7 @@ def _variables(text: _Text, env, tree, tokens: list, known: set[str]) -> None:
     unsure = {n.name for n in tree.find_all(nodes.Name) if id(n) in asked}
     for word in {n.name for n in tree.find_all(nodes.Name) if n.ctx == "load"} - given - known:
         near = _close(word, known | {g for g in given if len(g) > 3}, 0.8)
-        if near is None and word in unsure and word not in NOT_HERE:
+        if word in unsure and word not in NOT_HERE and near not in known:
             continue                                            # it is asked for with care
         for i, (at, kind, said) in enumerate(tokens):
             if kind == "name" and said == word and (not i or tokens[i - 1][2] != ".") and not (i + 1 < len(tokens) and tokens[i + 1][2] == "=" and tokens[i - 1][2] in ("(", ",")):
@@ -135,6 +135,8 @@ def _variables(text: _Text, env, tree, tokens: list, known: set[str]) -> None:
 def _fields(text: _Text, tree, tokens: list, original: str) -> None:
     messages, tools = _loops(tree)
     known = {f["name"] for f in template_words.MESSAGE}
+    read = {g.attr for g in tree.find_all(nodes.Getattr)}
+    asked = {t.node.attr for t in tree.find_all(nodes.Test) if t.name == "defined" and isinstance(t.node, nodes.Getattr)}
     for i, (at, kind, word) in enumerate(tokens):
         if kind != "name" or word not in messages or i and tokens[i - 1][2] == "." or i + 2 >= len(tokens):
             continue
@@ -146,6 +148,8 @@ def _fields(text: _Text, tree, tokens: list, original: str) -> None:
         if field in known or field in ("get", "items", "keys", "values") or re.search(rf"(\.|\[['\"]){re.escape(field)}\b", original):
             continue                                            # (what the model's own template asks for is no mistake)
         near = MESSAGE_FIELDS.get(field) or _close(field, known)
+        if field in asked and near in read:
+            continue                                            # another name for it, asked for with care
         text.hint(place, place + len(field), f"A message has no {field}.", near and f"Change to {near}", near)
     # an object that is written as it is comes out as Python shows it
     for i, (at, kind, _) in enumerate(tokens):

@@ -160,6 +160,24 @@ def fixed(source, fix):
     return source[:at(fix["from"])] + fix["insert"] + source[at(fix["to"]):]
 
 
+class SaidInOtherWords(Looks):
+    """Templates that are right and say more than the original does."""
+    def test_a_sentence_about_the_marks_is_no_example_and_a_tools_word_may_stand_elsewhere(self):
+        self.assertIn("</IMPORTANT>", ORIGINAL)
+        more = ORIGINAL.replace("</IMPORTANT>", "- Write the <tool_call> block first. Each <tool_call></tool_call> block is closed. Do not nest <tool_call> blocks.\\n</IMPORTANT>")
+        more = "{%- set ns0 = 'Always keep the text and its tags.' %}\n" + more.replace("{{- '# Tools", "{{- ns0 + '# Tools").replace("<|im_start|>assistant\\n", "<|im_start|>assistant\\n")
+        found = self.look(more)[1]
+        self.assertEqual({"tools", "taught-form"} & set(found), set())
+
+    def test_other_names_asked_for_with_care_get_no_hint(self):
+        svc = self.svc
+        care = ("{%- set _terse = 'x' %}{%- if terse is defined and terse %}{{ _terse }}{%- endif %}"
+                "{%- for message in messages %}{%- if message.reasoning_content %}{{ message.reasoning_content }}{%- elif message.thinking is defined %}{{ message.thinking }}{%- endif %}{%- endfor %}")
+        self.assertEqual([h["message"] for h in template_hints.hints(svc, care) if "terse" in h["message"] or "thinking" in h["message"]], [])
+        typo = "{%- if enable_thinkin is defined and enable_thinkin %}x{%- endif %}{%- for message in messages %}{{ message.thinking }}{%- endfor %}"
+        self.assertEqual(sorted({h["message"] for h in template_hints.hints(svc, typo)}), ["A message has no thinking.", "There is no enable_thinkin."])
+
+
 class Hints(Base):
     def test_each_hint_and_its_fix(self):
         svc, _ = self.service()

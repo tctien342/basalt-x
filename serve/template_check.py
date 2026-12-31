@@ -426,7 +426,7 @@ class _Checks:
         for tool in (TOOL, template_samples.WEATHER):
             f = tool["function"]
             for name, what in ((f["name"], "the name of a tool"), *((p, f"the argument {p} of a tool") for p in f["parameters"]["properties"])):
-                if name not in text or name in bare:
+                if text.count(name) <= bare.count(name):        # the template's own words may have it too
                     return Finding("stop", f"The prompt does not have {what}, so the model cannot call it.", None, "tool", name)
         for tool in (TOOL, template_samples.WEATHER):
             if tool["function"]["description"] not in text:
@@ -451,7 +451,7 @@ class _Checks:
         while begin >= 0:                                       # an example, not the mark alone in a sentence
             end = told.find(closes, begin) if closes else len(told)
             form = told[begin:end + len(closes)] if end >= 0 else ""
-            if form.count("\n") or len(form) > len(opens) + len(closes) + 8:
+            if form.count(opens) == 1 and (form.count("\n") or len(form) > len(opens) + len(closes) + 8):       # with a second mark in it, it is a sentence about the marks
                 forms.append(form)
             begin = told.find(opens, begin + 1)
         if not forms:
