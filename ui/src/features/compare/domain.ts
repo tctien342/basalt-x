@@ -32,8 +32,8 @@ export const interruptedSaid = (n: number): string => (n ? `Interrupted ${n === 
 /** One try at an answer; `check` null: a text, or not checked yet. */
 export interface Try extends Mended { text: string; thinking: string; figures: Figures; check: Check | null }
 /** How a retry was made. `by` null: the first try, or a text; "file": it was written again in full. */
-export interface Mended { by: "patch" | "file" | null; /** What the alias wrote as changes. Never a page: `text` is the whole file they led to. */ patch: string; /** How many places they changed, once they are in the file. */ places: number | null }
-export interface Side extends Mended { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still; `busy`: one that is measured waits until nothing else runs, before it begins or in its middle. */ held?: "hand" | "request" | "busy"; speed: Speed | null; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
+export interface Mended { by: "patch" | "file" | null; /** What the alias wrote as changes. Never a page: `text` is the whole file they led to. */ patch: string; /** How many places they changed, once they are in the file. */ places: number | null; /** How many of them did not fit and were left out. */ leftOut: number | null }
+export interface Side extends Mended { /** What its changes had led to, when they did not do and the same retry writes the whole file: it stays to be seen until that shows something. */ drawn?: string; /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still; `busy`: one that is measured waits until nothing else runs, before it begins or in its middle. */ held?: "hand" | "request" | "busy"; speed: Speed | null; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
 /** A file that goes with the prompt, by its number. */
 export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
@@ -73,7 +73,7 @@ export function tallyOf(sides: readonly Side[]): string {
 }
 /** The answer with a whole file in any case: while a retry writes its changes, or was stopped there, that of the try before. */
 export const withFile = (s: Side): Side => (s.text.trim() || !s.earlier.length ? s : { ...s, text: s.earlier[s.earlier.length - 1].text })
-export const placesSaid = (n: number): string => `${n} ${n === 1 ? "place" : "places"} changed`
+export const placesSaid = (n: number, leftOut?: number | null): string => `${n} ${n === 1 ? "place" : "places"} changed${leftOut ? `, ${leftOut} did not fit` : ""}`
 /** The changes of a patch as lines that go and lines that come, also while it is still written. */
 export function changesOf(patch: string): Line[] {
   const out: Line[] = [], lines = patch.split("\n")
@@ -88,7 +88,7 @@ export function changesOf(patch: string): Line[] {
   return out
 }
 /** An answer as it was at one of its tries, from 0; the last one is the answer itself. */
-export const atTry = (s: Side, k: number): Side => (k >= s.earlier.length ? s : { ...s, ...s.earlier[k], own: s.earlier[k].figures, earlier: s.earlier.slice(0, k), state: "done", held: undefined, why: undefined, faulty: false })
+export const atTry = (s: Side, k: number): Side => (k >= s.earlier.length ? s : { ...s, ...s.earlier[k], drawn: undefined, own: s.earlier[k].figures, earlier: s.earlier.slice(0, k), state: "done", held: undefined, why: undefined, faulty: false })
 /** The middle of some figures and how far they lie apart; null when there is none. */
 export function spread(all: (number | undefined)[]): { mean: number; low: number; high: number } | null {
   const v = all.filter((x) => x !== undefined)

@@ -336,3 +336,19 @@ test("speed: chosen under Order, which takes Share or Pause away; each answer ha
   now.hide(true)
   await gone("t/s")
 })
+test("changes of which a part did not fit: said so when the page is sound; else the same retry writes the whole file, with the mended page before it still there", async () => {
+  const { s, id } = await open({ kind: "html", names: ["m-base", "m-coder"] }), file = (t: string) => `<!doctype html><html><body><p>${t}</p></body></html>`, fault = [{ kind: "script" as const, text: "x is null" }], side = (n: number) => now.get().run!.sides[n]
+  await ask("A page")
+  for (const n of [0, 1]) { s.say(id(), n, file("one")); s.end(id(), n); s.check(id(), n, fault); s.patch(id(), n, "<<<<<<< SEARCH\none\n=======\ntwo\n>>>>>>> REPLACE"); s.patched(id(), n, file("two"), 2, 1); s.end(id(), n) }
+  await holds(() => expect([side(0).text, side(1).text]).toEqual([file("two"), file("two")]))
+  s.check(id(), 0); s.check(id(), 1, fault)
+  await shows("2 places changed, 1 did not fit")
+  await holds(() => expect(side(1)).toMatchObject({ by: "file", text: "", drawn: file("two"), go: 0, places: null, leftOut: null, earlier: [{ text: file("one") }] }))
+  const two = within(screen.getByRole("region", { name: "coder" }))
+  two.getByText("Mending, 1 of 2")
+  fireEvent.click(screen.getByRole("button", { name: "Code" }))
+  await holds(() => expect(two.getByRole("group", { name: "Output" }).textContent).toBe(file("two")))
+  s.say(id(), 1, file("three")); s.end(id(), 1); s.check(id(), 1)
+  await shows("Written again in full")
+  expect(two.getByRole("group", { name: "Output" }).textContent).toBe(file("three"))
+})

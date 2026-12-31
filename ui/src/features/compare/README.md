@@ -17,6 +17,7 @@
 - `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it. Which ones are hidden is kept in this browser only (`basalt.compare.views`).
 - Each connection begins with a snapshot, so after a lost one nothing is missed or doubled. An answer without news stays the same object and its column is not drawn again.
 - `go` counts the beginnings of an answer, a retry is one more in `earlier`. Both name the frame of a page: the newest try that was seen stays until a newer one shows something, also when that takes two retries.
+- When a part of the changes did not fit (`leftOut`) and the page is still faulty, the same retry goes on with the whole file: what the changes led to is kept as `drawn`, only so that it stays to be seen until then.
 - A retry is asked for changes only. Their words are `patch` and never run into `text`, which is the whole file or empty; `withFile` gives the last whole one for copying and for the shared picture. The Code view shows the changes while they are written (`changesOf`), afterwards what differs from the try before (`diffLines` of the script page).
 - `check.notes` is what the check saw but does not count as a fault; it stands with the errors, behind one button.
 - With hidden names nothing may tell who it is: no avatar, level, thinking, tokens or reason. What the check found is shown.

@@ -74,7 +74,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     })
     told(w)
   }
-  const clear = (w: Whole, a: Answer, anew: Answer["anew"] = null) => { goes.set(`${w.id} ${a.n}`, (goes.get(`${w.id} ${a.n}`) ?? 0) + 1); Object.assign(a, { state: "waiting", why: null, text: "", thinking: "", by: a.try > 1 ? "patch" : null, patch: "", places: null, finish: null, error: null, anew, started: null, ended: null, figures: NONE, ...(a.try > 1 ? {} : { speed: null }) }); if (a.try === 1) gaveWay.delete(a); speeds(w); answer(w, a, true) }
+  const clear = (w: Whole, a: Answer, anew: Answer["anew"] = null) => { goes.set(`${w.id} ${a.n}`, (goes.get(`${w.id} ${a.n}`) ?? 0) + 1); Object.assign(a, { state: "waiting", why: null, text: "", thinking: "", by: a.try > 1 ? "patch" : null, patch: "", places: null, left_out: null, finish: null, error: null, anew, started: null, ended: null, figures: NONE, ...(a.try > 1 ? {} : { speed: null }) }); if (a.try === 1) gaveWay.delete(a); speeds(w); answer(w, a, true) }
   const stop = (w: Whole, a: Answer) => { if (over(a.state)) return; Object.assign(a, { state: "stopped", why: null, ended: now() }); answer(w, a) }
   function add(s: Start & { by?: Whole["by"] }): Whole {
     const strange = s.aliases.filter((a) => !models.includes(a.model)).map((a) => a.model)
@@ -90,7 +90,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", when_busy: "share", temperature: null, seed: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
     const w: Whole = {
       id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, when_busy: asked.when_busy, seq: 0, base, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "" } })),
-      answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c): Answer => ({ n: asked.order === "measured" ? c * asked.repeats + r : r * asked.aliases.length + c, speed: null, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", by: null, patch: "", places: null, finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE }))).flat().sort((a, b) => a.n - b.n), measured_on: null,
+      answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c): Answer => ({ n: asked.order === "measured" ? c * asked.repeats + r : r * asked.aliases.length + c, speed: null, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", by: null, patch: "", places: null, left_out: null, finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE }))).flat().sort((a, b) => a.n - b.n), measured_on: null,
     }
     all.set(id, w)
     order.push(id)
@@ -168,7 +168,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     think: (id: string, n: number, t: string) => more(id, n, "thinking", t), say: (id: string, n: number, t: string) => more(id, n, "text", t),
     /** A retry writes its changes; they are put into the file, which comes all at once; or it was the whole file, which comes once more as text. */
     patch: (id: string, n: number, t: string) => more(id, n, "patch", t),
-    patched(id: string, n: number, file: string, places: number) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; f.a.places = places; more(id, n, "text", file) },
+    patched(id: string, n: number, file: string, places: number, left_out = 0) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; f.a.places = places; f.a.left_out = left_out; more(id, n, "text", file) },
     instead(id: string, n: number) { const a = at(id, n)!.a; Object.assign(a, { by: "file", patch: "", thinking: "" }); answer(at(id, n)!.w, a, true) },
     end(id: string, n: number, { thinking = 10, answer: said = 30, finish = "stop", rate = 40, first = 1.8, why = null }: { thinking?: number; answer?: number; finish?: string; /** Of one that is measured. */ rate?: number | null; first?: number; why?: string | null } = {}) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; Object.assign(f.a, { why: null, finish, figures: { prompt_tokens: 812, tokens: thinking + said, thinking_tokens: thinking, answer_tokens: said }, ...(f.w.kind === "text" ? { state: "done", ended: now() } : { state: "checking" }) }); if (f.w.kind === "text") f.a.total = spent(f.a); if (f.w.asked.order === "measured" && f.a.try === 1) { f.a.speed = { rate, why, interrupted: gaveWay.get(f.a) ?? 0, first_s: first, read: 812, reused: 0 }; speeds(f.w) } answer(f.w, f.a); step() },
     /** A page or drawing at its end was checked: sound, faulty and back to its alias, or faulty for good. */
@@ -176,10 +176,12 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
       const f = at(id, n)
       if (f?.a.state !== "checking") return
       const { w, a } = f, check: Check = { sound: errors.length ? false : gaps.length ? null : true, browser, gaps, errors: errors.map((e) => ({ kind: "script", text: "", line: null, source: null, ...e })), notes }
+      // what did not fit may be what was missing: the whole file, in the same try; all but the text is sent once more
+      if (check.sound === false && a.left_out) { Object.assign(a, { by: "file", text: "", places: null, left_out: null, finish: null, state: "waiting", figures: NONE }); answer(w, a, true); a.state = "reading"; answer(w, a); emit(w, "text", { n, thinking: a.thinking, text: "", patch: a.patch }); return play?.(w.id, n, goes.get(`${w.id} ${n}`)!) }
       a.check = check
       if (check.sound !== false) Object.assign(a, { state: "done", total: spent(a), ended: now() })
       else if (a.try > w.asked.retries) Object.assign(a, { state: "failed", why: "faulty", error: `Still faulty after ${a.try - 1} retries.`, total: spent(a), ended: now() })
-      else { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, by: a.by, patch: a.patch, places: a.places, finish: a.finish, figures: a.figures, check }]; a.try++; a.check = null; clear(w, a); return step() }
+      else { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, by: a.by, patch: a.patch, places: a.places, left_out: a.left_out, finish: a.finish, figures: a.figures, check }]; a.try++; a.check = null; clear(w, a); return step() }
       answer(w, a); step()
     },
     fail(id: string, n: number, error: string) { const f = at(id, n); if (!f) return; Object.assign(f.a, { state: "failed", why: null, error, ended: now() }); answer(f.w, f.a); step() },

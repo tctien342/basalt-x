@@ -3,7 +3,7 @@
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `n=4`: so many aliases are chosen; `kind=text|html|svg`; `times=3`; `speed=3`: so many times faster; `go`: one is started at once;
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
  * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `anew`: the first answer was asked again;
- * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `away`: the server is lost after a moment, for some seconds.
+ * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `misfit` with `faulty`: a part of each patch does not fit; `away`: the server is lost after a moment, for some seconds.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -38,7 +38,7 @@ async function play(id: string, n: number, go: number) {
   if (mends) {
     const gone = spoilt(now - 1).split("\n"), lines = spoilt(now).split("\n"), from = gone.findIndex((l, i) => l !== lines[i]), changes = `<<<<<<< SEARCH\n${gone.slice(from - 1, from + 3).join("\n")}\n=======\n${[gone[from - 1], ...gone.slice(from + 1, from + 3)].join("\n")}\n>>>>>>> REPLACE\n`
     for (let i = 0; i < changes.length && alive(); i += 6) { server.patch(id, n, changes.slice(i, i + 6)); await wait(90 / Math.min(speed, 2)) }
-    if (alive()) server.patched(id, n, spoilt(now), 1)
+    if (alive()) server.patched(id, n, spoilt(now), 1, query.has("misfit") ? 1 : 0)
     if (alive()) server.end(id, n, { thinking: 30, answer: 60 })
   }
   const said = mends ? "" : query.has("faulty") && column === 1 && what !== "text" ? spoilt(now) : query.has("endless") && column === 1 ? text.replace("<script>", "<script>while (true) {}\n") : text
