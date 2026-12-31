@@ -16,7 +16,7 @@ export interface By { who: "hand" | "agent"; chat: string | null }
 interface Was { display?: string | null; avatar?: string | null }
 interface Head { id: string; title: string; kind: Kind; state: RunState; why: Why; place: number | null; by: By; at: number; started: number | null; ended: number | null; base?: string | null }
 /** One in the history. */
-export interface Row extends Head { prompt: string; repeats: number; when_busy: WhenBusy; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null }[]; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly?: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
+export interface Row extends Head { prompt: string; repeats: number; when_busy: WhenBusy; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null }[]; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
 /** One runs, the others wait in this order. */
 export interface Queue { paused: boolean; running: Row | null; waiting: Row[] }
 /** Its answers that are over. */
@@ -24,7 +24,7 @@ export const ended = (r: Row): number => r.counts.done + r.counts.failed + r.cou
 /** What was found wrong, as facts. Its words come from the model's page. */
 export interface Fault { kind: "none" | "cut" | "form" | "script" | "outside" | "empty" | "endless"; text: string; line: number | null; source: string | null }
 /** `browser`: it was run in one; else only its text was looked at. */
-export interface Check { /** Null: nothing was found, but not all of it could be tried. */ sound: boolean | null; browser: boolean; /** What it uses that the checker cannot try, "WebGL"; no fault of the answer. */ gaps?: string[]; errors: Fault[]; notes: string[] }
+export interface Check { /** Null: nothing was found, but not all of it could be tried. */ sound: boolean | null; browser: boolean; /** What it uses that the checker cannot try, "WebGL"; no fault of the answer. */ gaps: string[]; errors: Fault[]; notes: string[] }
 interface Counts { prompt_tokens: number | null; /** thinking and answer together. */ tokens: number | null; thinking_tokens: number | null; answer_tokens: number | null }
 export interface Tried { try: number; seed: number | null; thinking: string; text: string; finish: string | null; figures: Counts; check: Check | null }
 /** An event brings no texts, neither its own nor those of the earlier tries. */

@@ -46,7 +46,7 @@ export function verdictOf(s: globalThis.Pick<Side, "state" | "check" | "earlier"
   const n = s.earlier.length
   if (s.faulty) return { said: n ? `Failed after ${times(n)}` : "Faulty, not sent back", end: "faulty" }
   if (s.state !== "done" || !s.check) return null
-  if (s.check.sound === null) return { said: `Not fully checked${n ? ` after ${times(n)}` : ""}`, end: "partly", because: s.check.gaps?.length ? `uses ${s.check.gaps.join(", ").replace(/, ([^,]*)$/, " and $1")}` : undefined }
+  if (s.check.sound === null) return { said: `Not fully checked${n ? ` after ${times(n)}` : ""}`, end: "partly", because: s.check.gaps.length ? `uses ${s.check.gaps.join(", ").replace(/, ([^,]*)$/, " and $1")}` : undefined }
   return n ? { said: `Sound after ${times(n)}`, end: "mended" } : { said: "Sound at once", end: "once" }
 }
 /** "2 sound at once, 1 after retries, 1 failed": what there is of them. */
