@@ -96,6 +96,18 @@ int run_row_budget_test() {
         check(m.order.empty(), "a read of 5 s is paid back for 50 s");
         m.run(7000);
         check(!m.order.empty(), "... and then the slot goes on");
+        m.budget.read(5000);
+        m.budget.set_share(20);
+        m.order.clear();
+        m.run(20000);
+        check(m.order.empty(), "a changed share keeps what is owed");
+        m.budget.set_share(0);      // as the server does it: off, both lines, and later the other limit
+        m.budget.set_tokens(0);
+        m.budget.set_tokens(10);
+        const double wrote = m.wrote[1];
+        m.run(10000);
+        check(near(m.wrote[1] - wrote, 100, 0.05), "time owed is no debt of tokens once the limit was off");
+        m.budget.set_share(10);
         m.now += 600000;
         m.order.clear();
         m.run(300);

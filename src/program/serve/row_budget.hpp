@@ -20,13 +20,16 @@ public:
     int tokens() const { return tokens_; }   ///< tokens a second, 0: no such limit
     bool on() const { return share_ > 0 || tokens_ > 0; }
     bool applies() const { return applies_; }   ///< a limit is set and another request ran at the last `turn`
-    /// One of the two is there at a time: a value above 0 turns the other one off. What is owed stays, in the same unit.
+    /// One of the two is there at a time: a value above 0 turns the other one off. What is owed stays while one of them is changed,
+    /// and goes when it is turned off or on: it is counted in that limit's own unit, milliseconds or tokens.
     void set_share(int percent) {
-        if (percent > 0 && tokens_ > 0) tokens_ = 0, left_ = 0;
+        if ((percent > 0) != (share_ > 0)) left_ = 0;
+        if (percent > 0) tokens_ = 0;
         share_ = percent;
     }
     void set_tokens(int per_second) {
-        if (per_second > 0 && share_ > 0) share_ = 0, left_ = 0;
+        if ((per_second > 0) != (tokens_ > 0)) left_ = 0;
+        if (per_second > 0) share_ = 0;
         tokens_ = per_second;
     }
 
