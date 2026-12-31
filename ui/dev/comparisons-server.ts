@@ -3,6 +3,7 @@ type Any = Record<string, any>
 export function comparisonsServer(answerOf: (model: string, repeat: number, kind: string) => Any = (model, repeat) => ({ text: `${model} says ${repeat}` })) {
   const all: Any[] = []
   let paused = false, nth = 0
+  const setting: Any = { when_busy: "share", limit: null, can_limit: true, why_not: null }
   const waiting = () => all.filter((c) => c.state === "queued")
   const settle = () => {
     if (!paused && !all.some((c) => c.state === "running")) { const next = waiting()[0]; if (next) next.state = "running" }
@@ -14,10 +15,10 @@ export function comparisonsServer(answerOf: (model: string, repeat: number, kind
     const over = c.answers.filter((a: Any) => a.check), of = (f: (a: Any) => boolean) => over.filter(f).length
     return c.kind === "text" ? null : { at_once: of((a) => a.check.sound && a.try === 1), mended: of((a) => a.check.sound && a.try > 1), faulty: of((a) => a.why === "faulty"), partly: of((a) => a.check.sound === null), no_browser: of((a) => !a.check.browser), retries: over.reduce((n: number, a: Any) => n + a.try - 1, 0) }
   }
-  const row = (c: Any): Any => ({ ...Object.fromEntries(["id", "title", "kind", "state", "why", "place", "at", "by", "order", "when_busy"].map((k) => [k, c[k]])), repeats: c.asked.repeats, files: c.asked.files?.length ?? 0, prompt: c.asked.prompt.slice(0, 300),
+  const row = (c: Any): Any => ({ ...Object.fromEntries(["id", "title", "kind", "state", "why", "place", "at", "by", "order"].map((k) => [k, c[k]])), repeats: c.asked.repeats, files: c.asked.files?.length ?? 0, prompt: c.asked.prompt.slice(0, 300),
     columns: c.columns, counts: counts(c), error: c.answers.find((a: Any) => a.error)?.error ?? null, retries: c.asked.retries ?? 2, checked: checked(c) })
   const add = ({ by, ...asked }: Any) => {
-    const c: Any = { id: `c${String(++nth).padStart(11, "0")}`, title: asked.title ?? asked.prompt.split("\n")[0], kind: asked.kind, state: "queued", at: 1798650000 + nth * 60, by, order: asked.order ?? "all", when_busy: asked.when_busy ?? "share", asked, measured_on: null,
+    const c: Any = { id: `c${String(++nth).padStart(11, "0")}`, title: asked.title ?? asked.prompt.split("\n")[0], kind: asked.kind, state: "queued", at: 1798650000 + nth * 60, by, order: asked.order ?? "all", asked, measured_on: null,
       columns: asked.aliases.map((a: Any) => ({ model: a.model, effort: a.effort ?? null, display: "", avatar: "", speed: asked.order === "measured" ? { median: null, low: null, high: null, of: 0 } : null })),
       answers: Array.from({ length: asked.repeats * asked.aliases.length }, (_, n) => ({ n, ...(asked.order === "measured" ? { column: Math.floor(n / asked.repeats), repeat: n % asked.repeats + 1 } : { column: n % asked.aliases.length, repeat: Math.floor(n / asked.aliases.length) + 1 }), speed: null, state: "waiting", text: "", figures: {}, changed: [], try: 1, check: null, earlier: [], total: null })) }
     all.push(c)
@@ -32,7 +33,7 @@ export function comparisonsServer(answerOf: (model: string, repeat: number, kind
   }
   const end = (c: Any) => { if (c.answers.every((a: Any) => ["done", "failed", "stopped"].includes(a.state))) c.state = "done" }
   return {
-    all, row,
+    all, row, setting,
     /** The next answer of the one that runs is done. */
     step() {
       const c = all.find((x) => x.state === "running"), a = c?.answers.find((x: Any) => x.state === "waiting")
@@ -43,7 +44,12 @@ export function comparisonsServer(answerOf: (model: string, repeat: number, kind
       const at = new URL(path, "http://x"), found = /^\/v1\/comparisons(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(at.pathname), ok = (data: unknown) => ({ status: 200, data }), no = (status: number, message: string) => ({ status, data: { error: { message } } })
       if (!found) return null
       const [, id, action] = found
-      const queue = () => ({ paused, running: all.filter((c) => ["running", "paused"].includes(c.state)).map(row)[0] ?? null, waiting: waiting().map(row) })
+      const queue = () => ({ paused, running: all.filter((c) => ["running", "paused"].includes(c.state)).map(row)[0] ?? null, waiting: waiting().map(row), setting })
+      if (id === "setting") {
+        if (method === "POST" && body.limit && !setting.can_limit) return no(409, setting.why_not)
+        if (method === "POST") Object.assign(setting, body)
+        return ok({ ...setting })
+      }
       if (id === "queue") {
         if (action === "pause" || action === "resume") { paused = action === "pause"; for (const c of all) if (c.state === (paused ? "running" : "paused")) c.state = paused ? "paused" : "running"; settle() }
         return ok(queue())

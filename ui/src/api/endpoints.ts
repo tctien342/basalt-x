@@ -244,6 +244,8 @@ export const url = {
   comparisons: {
     list: (query: { ids?: string; limit?: number; before?: string; q?: string } = {}) => withQuery("/v1/comparisons", query),
     queue: (verb?: "pause" | "resume" | "skip") => `/v1/comparisons/queue${verb ? `/${verb}` : ""}`,
+    /** What all of them do while another request runs. */
+    setting: () => "/v1/comparisons/setting",
     file: (id: string, k: number) => `/v1/comparisons/${encodeURIComponent(id)}/files/${k}`,
     one: (id: string, verb?: "events" | "pause" | "resume" | "stop" | "move" | "set" | "delete") => `/v1/comparisons/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`,
     answer: (id: string, n: number, verb: "stop" | "again") => `/v1/comparisons/${encodeURIComponent(id)}/answers/${n}/${verb}`,

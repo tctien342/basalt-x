@@ -61,7 +61,8 @@ setInterval(() => comparisons.step(), 1500)
 /** The agent's calls for a question about comparisons; the lines of "Add these" are a test each. */
 const compares = (asked: string): Say[] | null =>
   asked.startsWith("Compare") ? [LOAD, ["add_comparisons", { tests: [{ title: "Why the sky is blue", from: "message", starts: asked.split("\n").slice(1).join(" ").slice(0, 30) }], aliases: PEERS, repeats: 2 }], "Added. Each of the three aliases answers your text twice; you see how far they are under the call."]
-  : asked.startsWith("Add these") ? [LOAD, ["add_comparisons", { tests: asked.split("\n").slice(1).map((l) => ({ title: l.replace(/^\d+\. /, "").split(" ").slice(0, 4).join(" "), from: "message", starts: l, ends: l })), aliases: PEERS, when_busy: "pause", kind: "html" }], "All ten are in the queue and run one after another. Good night."]
+  : asked.startsWith("Add these") ? [LOAD, ["add_comparisons", { tests: asked.split("\n").slice(1).map((l) => ({ title: l.replace(/^\d+\. /, "").split(" ").slice(0, 4).join(" "), from: "message", starts: l, ends: l })), aliases: PEERS, kind: "html" }], "All ten are in the queue and run one after another. Good night."]
+  : asked.startsWith("Let comparisons") ? [LOAD, ["set_comparisons_beside_requests", { limit: "percent", value: 10 }], "Done: beside other requests they take at most 10 % of the engine's time."]
   : asked.startsWith("How did") ? [["list_comparisons", {}], ["read_comparison", { id: comparisons.all[0]?.id }], "The first one is done. **m-base** is the clearest: it names the cause at once. One answer of m-writer failed, as the alias is gone."] : null
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

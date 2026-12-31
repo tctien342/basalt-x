@@ -21,9 +21,9 @@ function stateOf({ state, why, place, counts }: Row): { tone: Tone; live?: boole
   const some = `${counts.done ?? 0} of ${counts.all ?? 0} answers`, failed = counts.failed ? `, ${counts.failed} failed` : ""
   if (state === "done") return { tone: counts.failed ? "warn" : "ok", text: counts.failed ? `${some}${failed}` : "Done" }
   if (state === "stopped") return { tone: "neutral", text: `Stopped, ${some}` }
-  if (state === "queued") return { tone: "neutral", text: why === "queue" || !why ? `Place ${place ?? 1} in the queue` : why === "hand" ? "The queue is paused" : (COMPARE_WHY[why] ?? "Waits").replace(/^w/, "W") }
+  if (state === "queued") return { tone: "neutral", text: why === "queue" || !why ? `Place ${place ?? 1} in the queue` : why === "hand" ? "The queue is paused" : (COMPARE_WHY[why] ?? "Waits").replace(/^./, (x) => x.toUpperCase()) }
   if (state === "paused") return { tone: "warn", text: `${why === "request" ? "Stands still for a request" : "Paused"}, ${some}` }
-  return { tone: "ember", live: true, text: why === "engine" || why === "busy" ? COMPARE_WHY[why].replace(/^w/, "W") : `${some}${failed}` }
+  return { tone: "ember", live: true, text: why === "engine" || why === "busy" || why === "limit" ? COMPARE_WHY[why].replace(/^./, (x) => x.toUpperCase()) : `${some}${failed}` }
 }
 
 const whoOf = (r: Row) => `${r.columns.map((c) => `${c.display || c.model}${c.effort ? ` (${c.effort})` : ""}`).join(", ")}${TIMES[r.repeats] ?? ""}`

@@ -131,6 +131,7 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     }
     case "list_comparisons": return ["Looking up comparisons", "look up comparisons", `Looked up ${count(r.comparisons, "comparison")}`]
     case "read_comparison": return ["Reading a comparison", "read the comparison", isObj(r.answer) ? `Read the answer of ${String(r.answer.alias)} in ${String(r.title)}` : `Read the comparison ${String(r.title)}`]
+    case "set_comparisons_beside_requests": return ["Waiting to change what comparisons do beside other requests", "change what comparisons do beside other requests", String(r.now ?? "Changed what comparisons do beside other requests")]
     case "control_comparison": {
       const [asked, done] = ({ pause: ["pause", "Paused"], resume: ["resume", "Resumed"], stop: ["stop", "Stopped"], delete: ["delete", "Deleted"] } as Record<string, string[]>)[String(a.action)] ?? ["change", "Changed"], what = a.id ? `the comparison${r.title ? ` ${String(r.title)}` : ""}` : "the queue of comparisons"
       return [`Waiting to ${asked} ${what}`, `${asked} ${what}`, `${done} ${what}`]

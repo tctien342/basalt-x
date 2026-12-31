@@ -42,7 +42,7 @@ test("one: the test goes word for word, each alias as often as was said, and not
   expect(await call("add_comparisons", ask, false)).toEqual({ declined: true, message: "declined by user" })
   expect(posts).toEqual([])
   const got = await call("add_comparisons", ask)
-  expect(posts).toEqual([{ path: "/v1/comparisons", body: { comparisons: [{ title: "Trời xanh", prompt: TEST.trimEnd(), kind: "text", aliases: [{ model: "assistant" }, { model: "coder" }], repeats: 2, when_busy: "share", by: { who: "agent", chat: "chat-1" } }] } }])
+  expect(posts).toEqual([{ path: "/v1/comparisons", body: { comparisons: [{ title: "Trời xanh", prompt: TEST.trimEnd(), kind: "text", aliases: [{ model: "assistant" }, { model: "coder" }], repeats: 2, by: { who: "agent", chat: "chat-1" } }] } }])
   expect(cards[1].code).toEqual([{ label: "Trời xanh", text: TEST.trimEnd() }])
   expect(cards[1].details).toContain("The test is word for word from part of your message")
   expect(cards[1].what).toBe("Add a comparison to the queue: assistant and coder answer this test twice.")
@@ -175,7 +175,7 @@ test("speed: only when asked for, said on the card, and read back for each answe
   const speed = (rate: number | null, over: Obj) => ({ speed: { rate, why: null, interrupted: 0, first_s: 2, read: 9, reused: 0, ...over } })
   server = comparisonsServer((model, repeat) => (model !== "coder" || repeat === 1 ? {} : repeat === 2 ? speed(null, { why: "The engine gave no time for it", first_s: null }) : speed(33.5, { interrupted: 1 })))
   said = [user("đo tốc độ: a riddle")]
-  const got = await call("add_comparisons", { tests: [{ title: "R", from: "message", starts: "a riddle" }], aliases: two, repeats: 3, measure_speed: true, when_busy: "pause" }), id = got.added[0].id
+  const got = await call("add_comparisons", { tests: [{ title: "R", from: "message", starts: "a riddle" }], aliases: two, repeats: 3, measure_speed: true }), id = got.added[0].id
   expect(posts[0].body.comparisons[0]).toMatchObject({ order: "measured", repeats: 3 })
   expect(posts[0].body.comparisons[0]).not.toHaveProperty("when_busy")
   expect(cards[0].what).toStartWith("Add a comparison that measures speed to the queue: ")
@@ -248,6 +248,59 @@ test("pause, stop and delete: a card each, and Auto never deletes alone", async 
   expect(cards.slice(1).map((c) => !!c.always)).toEqual([false, false, false, true])
   expect(await call("control_comparison", { action: "stop" })).toEqual({ error: "id is required" })
   expect(await call("control_comparison", { action: "stop", id: ids[0] })).toMatchObject({ error: expect.stringContaining("no comparison") })
+})
+
+test("beside other requests: one setting for all, a limit after the yes, and it is read back", async () => {
+  const set = (args: Obj, yes = true) => call("set_comparisons_beside_requests", args, yes)
+  expect(await set({ limit: "percent", value: 10 }, false)).toEqual({ declined: true, message: "declined by user" })
+  expect(posts).toEqual([])
+  expect(await set({ limit: "percent", value: 10 })).toEqual({ ok: true, now: "Beside other requests comparisons share the engine, at most 10 % of the engine's time for all together" })
+  expect(posts).toEqual([{ path: "/v1/comparisons/setting", body: { limit: { unit: "percent", value: 10 } } }])
+  expect(cards[1].what).toBe("Beside other requests comparisons share the engine, at most 10 % of the engine's time for all together.")
+  expect(cards[1].details![0]).toBe("Now: Beside other requests comparisons share the engine, with no limit")
+  expect((await call("list_comparisons", {})).beside_other_requests).toContain("at most 10 % of the engine's time")
+  expect(await set({ limit: "percent", value: 10 })).toMatchObject({ ok: true, message: expect.stringContaining("already") })
+  expect([posts.length, cards.length]).toEqual([1, 2])
+  await set({ when_busy: "pause" })
+  expect(posts[1].body).toEqual({ when_busy: "pause" })
+  expect((await set({ limit: "tokens", value: 12 })).now).toContain("at most 12 tokens a second")
+  expect(posts[2].body).toEqual({ limit: { unit: "tokens", value: 12 }, when_busy: "share" })
+  await set({ limit: "none" })
+  expect(server.setting).toMatchObject({ when_busy: "share", limit: null })
+})
+
+test("a limit that cannot be is not made another one, and an engine that has none says why", async () => {
+  const set = (args: Obj) => call("set_comparisons_beside_requests", args)
+  for (const [args, says] of [[{}, "when_busy or limit"], [{ when_busy: "wait" }, "share or pause"], [{ limit: "percent", value: 80 }, "1 to 50"], [{ limit: "percent", value: 2.5 }, "whole number"], [{ limit: "tokens", value: 0 }, "1 to 1000"], [{ limit: "percent" }, "1 to 50"], [{ limit: "seconds", value: 3 }, "percent, tokens or none"], [{ when_busy: "pause", limit: "percent", value: 10 }, "only with share"]] as [Obj, string][]) expect((await set(args)).error).toContain(says)
+  Object.assign(server.setting, { can_limit: false, why_not: "This engine cannot hold to a limit." })
+  expect(await set({ limit: "percent", value: 10 })).toEqual({ error: "This engine cannot hold to a limit." })
+  expect([posts, cards]).toEqual([[], []])
+  server.setting.limit = { unit: "percent", value: 10 }
+  expect((await call("list_comparisons", {})).beside_other_requests).toContain("cannot hold to one")
+  expect(await set({ limit: "none" })).toMatchObject({ ok: true })
+  more = (path, body) => (path.endsWith("/setting") && body ? json({ error: { message: "The engine was just changed.", fields: {} } }, 409) : undefined)
+  expect((await set({ when_busy: "pause" })).error.message).toBe("The engine was just changed.")
+  more = (path) => (path.endsWith("/setting") ? json({ error: "not found" }, 404) : undefined)
+  expect(await set({ when_busy: "pause" })).toEqual({ error: "this server has no such setting yet" })
+})
+
+test("the card of a new comparison says what holds beside other requests", async () => {
+  said = [user("a riddle")]
+  const add = () => call("add_comparisons", { tests: [{ title: "R", from: "message" }], aliases: two })
+  Object.assign(server.setting, { limit: { unit: "percent", value: 10 } })
+  await add()
+  expect(cards[0].details).toContain("Beside other requests comparisons share the engine, at most 10 % of the engine's time for all together")
+  more = (path) => (path.endsWith("/setting") ? json({ error: "not found" }, 404) : undefined)
+  expect((await add()).ok).toBe(true)
+  expect(cards[1].details!.join()).not.toContain("other requests")
+})
+
+test("a comparison that rests for the limit says so in the chat", async () => {
+  said = [user("a riddle")]
+  const got = await call("add_comparisons", { tests: [{ title: "R", from: "message" }], aliases: two })
+  server.all[0].why = "limit"
+  render(<MemoryRouter><Comparisons ids={comparedIds(got)} /></MemoryRouter>)
+  expect(await screen.findByText("Rests, held to the limit beside other requests")).toBeTruthy()
 })
 
 test("a server without comparisons, and one that refuses, say so", async () => {
