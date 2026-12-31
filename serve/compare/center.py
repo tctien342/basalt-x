@@ -7,10 +7,13 @@ import http.client
 import json
 import secrets
 import socket
+import statistics
 import threading
 import time
 import weakref
+from pathlib import Path
 
+from serve import ROOT
 from serve.background import HEADER, HELD_S
 from serve.compare import check as checks
 from serve.compare import patch as patches
@@ -46,6 +49,7 @@ class Run:
 
     def __init__(self):
         self.cancel, self.call, self.asks, self.saved = threading.Event(), None, True, 0.0      # `asks`: at the engine, else in the check
+        self.began, self.first = 0.0, None      # when the engine was asked; {"s": seconds to the first token, None when it stood still before that}
 
 
 class Live:
@@ -55,6 +59,13 @@ class Live:
         self.head, self.answers, self.runs, self.gone = head, answers, {}, False
         self.at, self.shown, self.seqs, self.lives = 0, None, [0] * len(answers), [0] * len(answers)     # `lives`: how often the text of an answer began anew
         self.states, self.failed = [None] * len(answers), {}                                             # {answer: (how often, not before)}
+        self.held = None                                                                                 # the answer that waits until the engine is free
+
+
+def speeds(answers: list[dict]) -> dict:
+    """The median, the lowest and the highest of the answers that have a speed."""
+    rates = [a["speed"]["rate"] for a in answers if a["speed"] and a["speed"]["rate"] is not None]
+    return {"median": round(statistics.median(rates), 1), "low": min(rates), "high": max(rates), "of": len(rates)} if rates else {"median": None, "low": None, "high": None, "of": 0}
 
 
 class Center:
@@ -136,6 +147,8 @@ class Center:
 
     def _clear(self, live: Live, a: dict) -> None:
         a.update(thinking="", text="", patch="", places=None, by=self._way(a), finish=None, error=None, why=None, check=None, total=None, ended=None, figures=dict(NO_FIGURES))
+        if not a["earlier"]:
+            a["speed"] = None
         live.lives[a["n"]] += 1
 
     def _anew(self, live: Live, a: dict, why: str) -> None:
@@ -163,7 +176,9 @@ class Center:
         run = live.runs.get(a["n"])
         call = run.call if run is not None else None
         if call is not None and call.since is not None and a["state"] in ("waiting", "reading", "writing"):
-            return "paused", "hand" if call.by_hand else "request"
+            return "paused", "hand" if call.by_hand else "busy" if call.alone else "request"
+        if live.held == a["n"] and a["state"] == "waiting" and not self.paused:
+            return "waiting", "busy"
         return a["state"], a["why"]
 
     def _whole_state(self, live: Live) -> tuple[str, str | None, int | None]:
@@ -175,6 +190,8 @@ class Center:
                 return "paused", "hand", None
             if self._closed():
                 return "running", "engine", None
+            if live.held is not None or shown and all(s == ("paused", "busy") for s in shown):
+                return "running", "busy", None
             return ("paused", "request", None) if shown and all(s == ("paused", "request") for s in shown) else ("running", None, None)
         if state == "queued":
             line = [x for x in self.queue if x is not self.running]
@@ -201,16 +218,22 @@ class Center:
 
     def _whole(self, live: Live, answers: bool = True) -> dict:
         state, why, place = self._whole_state(live)
-        out = {**live.head, "state": state, "why": why, "place": place, "seq": max(live.at, *live.seqs)}
+        out = {**live.head, "columns": [{**c, "speed": self._speeds(live.head, live.answers, i)} for i, c in enumerate(live.head["columns"])],
+               "state": state, "why": why, "place": place, "seq": max(live.at, *live.seqs)}
         return {**out, "answers": [self._answer(live, a, True) for a in live.answers]} if answers else out
+
+    @staticmethod
+    def _speeds(head: dict, answers: list[dict], column: int) -> dict | None:
+        return speeds([a for a in answers if a["column"] == column]) if head["asked"]["order"] == "measured" else None
 
     def _row(self, head: dict, answers: list[dict], shown: tuple) -> dict:
         """`answers` as they are shown."""
         asked, over = head["asked"], [a for a in answers if a["check"] is not None and a["state"] in ("done", "failed")]
         counts = {"all": len(answers), **{s: sum(a["state"] == s for a in answers) for s in ("waiting", "reading", "writing", "checking", "paused", "done", "stopped", "failed")}}
-        return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "when_busy", "base")}, "state": shown[0], "why": shown[1], "place": shown[2],
+        return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "when_busy", "base")}, "order": asked["order"], "state": shown[0], "why": shown[1], "place": shown[2],
                 "repeats": asked["repeats"], "retries": asked["retries"], "temperature": asked["temperature"], "files": len(asked["files"]), "prompt": asked["prompt"][:300],
-                "columns": [{"model": c["model"], "effort": c["effort"], "display": c["was"].get("display", ""), "avatar": c["was"].get("avatar", "")} for c in head["columns"]], "counts": counts,
+                "columns": [{"model": c["model"], "effort": c["effort"], "display": c["was"].get("display", ""), "avatar": c["was"].get("avatar", ""),
+                             "speed": self._speeds(head, answers, i)} for i, c in enumerate(head["columns"])], "counts": counts,
                 "checked": None if head["kind"] == "text" else {"at_once": sum(a["check"]["sound"] is True and a["try"] == 1 for a in over), "mended": sum(a["check"]["sound"] is True and a["try"] > 1 for a in over),
                                                                 "faulty": sum(a["check"]["sound"] is False for a in over), "partly": sum(a["check"]["sound"] is None for a in over), "no_browser": sum(not a["check"]["browser"] for a in over), "retries": sum(a["try"] - 1 for a in over)},
                 "error": next((a["error"] for a in answers if a["error"]), None)}
@@ -266,12 +289,12 @@ class Center:
             ident, title, by = secrets.token_hex(6), spec.pop("title"), spec.pop("by")
             spec["files"] = [{"name": name, "type": media, "size": len(data), "file": k} for k, (name, media, data) in enumerate(parts)]
             head = {"id": ident, "title": title, "kind": spec["kind"], "state": "queued", "at": self.clock(), "started": None, "ended": None, "by": by, "when_busy": spec["when_busy"],
-                    "base": self.svc.model, "pack": getattr(getattr(self.svc, "benchmarks", None), "pack", "") or "", "asked": {**spec, "title": title}, "columns": [{**c, "was": self._was(c["model"])} for c in spec["aliases"]]}
+                    "base": self.svc.model, "pack": self._pack(), "measured_on": None, "asked": {**spec, "title": title}, "columns": [{**c, "was": self._was(c["model"])} for c in spec["aliases"]]}
             seed, answers = spec["seed"], []
-            for repeat in range(1, spec["repeats"] + 1):
-                for column in range(len(spec["aliases"])):
-                    answers.append({"n": len(answers), "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
-                                    "by": None, "patch": "", "places": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES)})
+            every = [(column, repeat) for repeat in range(1, spec["repeats"] + 1) for column in range(len(spec["aliases"]))]
+            for column, repeat in sorted(every) if spec["order"] == "measured" else every:
+                answers.append({"n": len(answers), "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
+                                "by": None, "patch": "", "places": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None})
             made.append((head, answers, parts))
         try:
             with self.cv:
@@ -292,6 +315,17 @@ class Center:
                     self.store.drop_files(head["id"])
             raise
         return [head["id"] for head, _, _ in made]
+
+    def _pack(self) -> str:
+        return getattr(getattr(self.svc, "benchmarks", None), "pack", "") or ""
+
+    def _measured_on(self) -> dict:
+        """What the answers are written on now: names of parts, nothing of where they are."""
+        static = getattr(getattr(getattr(self.router, "shared", None), "telemetry", None), "static", None) or {}
+        folder = ROOT.parent if ROOT.name == "bridge" else None         # releases/<name>/bridge
+        return {"cards": [(g.get("name") or "GPU").removeprefix("NVIDIA ").removeprefix("GeForce ") for g in static.get("gpus") or ()],
+                "pack": Path(self._pack()).stem if self._pack().endswith((".basalt", ".gguf")) else self._pack(),
+                "release": folder.name if folder else (getattr(self.router, "build", None) or {}).get("commit") or ""}
 
     def _file(self, part) -> tuple[str, str, bytes]:
         if isinstance(part, dict) and part.get("type") == "kept":
@@ -384,7 +418,7 @@ class Center:
             if "when_busy" in change:
                 live.head["when_busy"] = change["when_busy"]
                 for run in live.runs.values():
-                    if run.call is not None:
+                    if run.call is not None and not run.call.alone:
                         run.call.share = change["when_busy"] == "share"
                         run.call.look()
             self._save(live)
@@ -485,6 +519,7 @@ class Center:
         live = self.running
         if live is None:
             return None
+        live.held, order = None, live.head["asked"]["order"]
         if all(a["state"] in OVER for a in live.answers):
             self._leave(live, "done")
             return 0.0
@@ -497,8 +532,14 @@ class Center:
                 continue
             asks = a["state"] == "waiting"
             if asks and live.failed.get(a["n"], (0, 0.0))[1] > self.clock():
+                if order == "measured":
+                    break
                 continue
-            if live.head["asked"]["order"] == "one" and live.runs or asks and sum(r.asks for r in live.runs.values()) >= self._most():
+            if order != "all" and live.runs or asks and sum(r.asks for r in live.runs.values()) >= self._most():
+                break
+            if order == "measured" and asks and not self.svc.background.free():
+                live.held = a["n"]
+                self._look()
                 break
             run = live.runs[a["n"]] = Run()
             run.asks = asks
@@ -595,17 +636,26 @@ class Center:
             with self.cv:
                 if not wanted():
                     return True
-                run.call, call.share, call.by_hand = call, live.head["when_busy"] == "share", self.paused
+                measured = live.head["asked"]["order"] == "measured"
+                run.call, call.share, call.alone, call.by_hand = call, live.head["when_busy"] == "share" and not measured, measured, self.paused
+                if measured and a["try"] == 1:
+                    on, before = self._measured_on(), live.head["measured_on"]
+                    live.head["measured_on"] = {**on, "mixed": before is not None and (before["mixed"] or any(before[k] != on[k] for k in on))}
+                    self._save(live)
                 a.update(state="reading", started=a["started"] or self.clock(), changed=changed)
                 self._save(live, a)
                 body = self._body(live, a)
-            finish, usage = self._stream(body, call.id, live, a, run, wanted)
+                run.began, run.first = time.monotonic(), None
+            finish, usage, timings = self._stream(body, call.id, live, a, run, wanted)
         with self.cv:
             if not wanted():
                 return True
             if run.cancel.is_set():
                 raise Trouble("dropped")
             run.call = None
+            if measured and a["try"] == 1:
+                a["speed"] = self._speed(call, run, timings)
+                self._touch(live)
             tokens = usage["completion_tokens"]
             thinking = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
             for k, n in (("tokens", tokens), ("thinking_tokens", thinking), ("answer_tokens", tokens - thinking), ("prompt_tokens", usage["prompt_tokens"])):
@@ -625,6 +675,13 @@ class Center:
             return True
 
     @staticmethod
+    def _speed(call, run: Run, timings: dict) -> dict:
+        """Of an answer that is written, from the engine's own figures of the stretches in which nothing else ran."""
+        rate = round(call.tokens / call.ms * 1000, 1) if call.tokens and call.ms > 0 else None
+        why = None if rate is not None else "It was never alone at the engine while it wrote" if call.interrupted else "The engine gave no time for it"
+        return {"rate": rate, "why": why, "interrupted": call.interrupted, "first_s": (run.first or {}).get("s"), "read": timings.get("prompt_n"), "reused": timings.get("cache_n")}
+
+    @staticmethod
     def _patch(live: Live, a: dict, finish: str) -> bool:
         """Puts the changes that were written into the file of the try before; False when they cannot be used."""
         kind, wrote = live.head["kind"], a["patch"]
@@ -637,8 +694,8 @@ class Center:
             a.update(text=checks.fenced(got[0], kind), places=got[1])
         return got is not None
 
-    def _stream(self, body: dict, ident: str, live: Live, a: dict, run: Run, wanted) -> tuple[str, dict]:
-        """(finish, usage) once the whole answer has come; its text is added to `a` meanwhile."""
+    def _stream(self, body: dict, ident: str, live: Live, a: dict, run: Run, wanted) -> tuple[str, dict, dict]:
+        """(finish, usage, timings) once the whole answer has come; its text is added to `a` meanwhile."""
         conn, done = http.client.HTTPConnection(self.host, self.port, timeout=1800 + HELD_S), threading.Event()
 
         def hang_up():
@@ -661,13 +718,14 @@ class Center:
                     said = data[:200].decode(errors="replace")
                 raise (Refused if reply.status in (400, 404, 413, 422) else Trouble)(str(said)[:500])
             finish = usage = None
+            timings: dict = {}
             for line in reply:
                 if not line.startswith(b"data: ") or line.startswith(b"data: [DONE]"):
                     continue
                 part = json.loads(line[6:])
                 if "error" in part:
                     raise Trouble(str((part["error"] or {}).get("message", part["error"]))[:500])
-                usage = part.get("usage") or usage
+                usage, timings = part.get("usage") or usage, part.get("timings") or timings
                 for choice in part.get("choices") or ():
                     finish = choice.get("finish_reason") or finish
                     delta = choice.get("delta") or {}
@@ -676,7 +734,7 @@ class Center:
                         self._add(live, a, run, wanted, thinking, text)
             if finish is None or usage is None:
                 raise Trouble("the answer broke off")
-            return finish, usage
+            return finish, usage, timings
         finally:
             done.set()
             conn.close()
@@ -685,6 +743,9 @@ class Center:
         with self.cv:
             if not wanted() or run.cancel.is_set():
                 raise Trouble("dropped")
+            if run.first is None:
+                still = run.call is None or run.call.interrupted or run.call.stood or run.call.since is not None
+                run.first = {"s": None if still else round(time.monotonic() - run.began, 2)}
             a["thinking"] += thinking
             a["patch" if a["by"] == "patch" else "text"] += text
             a["state"] = "writing"

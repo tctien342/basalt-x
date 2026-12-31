@@ -377,7 +377,8 @@ class ServiceLoad:
             while j < len(ids) and j - i < info["batch"] and (j == i or n + len(ids[j]) <= rows):
                 n += len(ids[j])
                 j += 1
-            vectors += self.engine.embed(ids[i:j], layer, pool, performance=performance)
+            with self.background.using():
+                vectors += self.engine.embed(ids[i:j], layer, pool, performance=performance)
             i = j
         return vectors, self.embed_space(layer, pool)
 

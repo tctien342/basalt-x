@@ -148,6 +148,9 @@ class EngineBatch:
         while not cancel.is_set() and not background.cancel.is_set() and not (background.leaving and background.in_slot):
             if not background.waits():
                 return True
+            if background.alone and background.in_slot:
+                background.give_up()
+                continue
             time.sleep(0.05)
             if time.monotonic() - beat >= 10.0:
                 beat = time.monotonic()
@@ -867,15 +870,20 @@ class EngineBatch:
                 still = False
 
                 def turn():         # from the owner's thread, before its request goes to the engine, and from this one
-                    nonlocal still
+                    nonlocal still, going_solo
                     with self.slot_cv:
-                        if background.turn is turn and not stop_sent and not background.cancel.is_set() and background.waits() != still:
+                        if background.alone:            # not held: standing still would count as its time of writing
+                            if background.turn is turn and background.leaving and not stop_sent and not going_solo:
+                                going_solo = True
+                                self._send(f"BSTOP {slot}", target=target)
+                        elif background.turn is turn and not stop_sent and not background.cancel.is_set() and background.waits() != still:
                             still = not still
                             background.held = slot if still else None
                             self._send(f"{'BHOLD' if still else 'BGO'} {slot}", target=target)
                     q.put(_WAKE)
                 if background is not None:
                     background.turn, background.held = turn, None
+                    background.clean = background.alone and not background.leaving and not background.waits()
                 if returns:         # its text comes: it now stands still by hand, or for every request when it does not share
                     background.needed, background.apart = (lambda: False), False
                 while True:
@@ -884,11 +892,17 @@ class EngineBatch:
                             cancel.set()
                             self._send(f"BSTOP {slot}", target=target)     # at once: the owner may wait for the slot
                             stop_sent = True
+                        elif background.alone:
+                            if not background.leaving and background.waits():
+                                background.give_up()
                         elif background.waits() != still:
                             turn()
                         if background.leaving and not stop_sent and not going_solo:
-                            self._send(f"BSTOP {slot}", target=target)     # what it wrote stays; it goes on in another slot, as below
-                            going_solo = True
+                            if background.alone:
+                                turn()
+                            else:
+                                self._send(f"BSTOP {slot}", target=target)     # what it wrote stays; it goes on in another slot, as below
+                                going_solo = True
                         if still:
                             clock.advance()                 # its silence is no fault of the engine
                     if not stop_sent and not going_solo and stop_soon is not None and stop_soon.is_set():
@@ -958,6 +972,8 @@ class EngineBatch:
                             phase = "none"
                             self._note_bdone(slot, f)
                             self._bdone_last(f)
+                            if background is not None:
+                                background.wrote(self.last)
                             self._check_bdone(slot, f, received, cancel.is_set(), stop_sent or going_solo)
                             # the slot holds the prompt and every token fed (all but the last)
                             self._hold(slot, size() + received - 1 if received else 0, cancelled=cancel.is_set())
@@ -1054,9 +1070,9 @@ class EngineBatch:
                 runs.totals["generated"] += delivered
                 runs.state.last["finish"] = "cancel" if cancel.is_set() else "error"
             # Wait outside slot_cv. The reader needs it to deliver BDONE.
-            self._finish_batch(runs, drain, cancel, stamp_eff)
+            self._finish_batch(runs, drain, cancel, stamp_eff, background)
 
-    def _finish_batch(self, runs: BatchRuns, drain: SlotDrain | None, cancel, stamp_eff) -> None:
+    def _finish_batch(self, runs: BatchRuns, drain: SlotDrain | None, cancel, stamp_eff, background=None) -> None:
         """Settle the request once. A late BDONE owns only the final log, never the caller's next request."""
         if drain is not None:
             self._note_first_reused(runs.first, runs.last0, runs.totals, base=runs.state.last)
@@ -1075,6 +1091,8 @@ class EngineBatch:
             )
             if fields is not None:
                 runs.state.last = self._bdone_last(fields, base=runs.state.last)
+                if background is not None:
+                    background.wrote(runs.state.last)
         if not runs.totals.get("echoed") and runs.has_result():
             self._carry_run(runs.carry, runs.first, runs.last0, True, totals=runs.totals, state=runs.state)
             stamp_eff()

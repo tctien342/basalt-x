@@ -12,7 +12,8 @@ from pathlib import Path
 from serve.compare.spec import folded
 
 ANSWER_TEXTS = ("thinking", "text")
-BEFORE = {"by": None, "patch": "", "places": None}       # of rows written before there were patches
+TRY_BEFORE = {"by": None, "patch": "", "places": None}   # of rows written before there were patches, and before speeds
+BEFORE, HEAD_BEFORE = {**TRY_BEFORE, "speed": None}, {"measured_on": None}
 
 
 class Store:
@@ -83,8 +84,8 @@ class Store:
             raise KeyError("there is no such comparison")
         tries: dict[int, list] = {}
         for n, doc, thinking, text in self._rows("SELECT n, doc, thinking, text FROM tries WHERE id = ? ORDER BY n, try", (ident,)):
-            tries.setdefault(n, []).append({**BEFORE, **json.loads(doc), "thinking": thinking, "text": text})
-        return json.loads(rows[0][0]), [{**BEFORE, **json.loads(doc), "thinking": thinking, "text": text, "earlier": tries.get(n, [])}
+            tries.setdefault(n, []).append({**TRY_BEFORE, **json.loads(doc), "thinking": thinking, "text": text})
+        return {**HEAD_BEFORE, **json.loads(rows[0][0])}, [{**BEFORE, **json.loads(doc), "thinking": thinking, "text": text, "earlier": tries.get(n, [])}
                                         for n, doc, thinking, text in self._rows("SELECT n, doc, thinking, text FROM answers WHERE id = ? ORDER BY n", (ident,))]
 
     def heads(self, ids: list[str] | None = None, before: int | None = None, find: str = "", limit: int = 30) -> list[tuple[int, dict, list[dict]]]:
@@ -94,12 +95,12 @@ class Store:
         else:
             like = "%" + folded(find).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             rows = self._rows("SELECT n, doc FROM comparisons WHERE n < ? AND find LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?", (before or 1 << 62, like, limit))
-        heads = [(n, json.loads(doc)) for n, doc in rows]
+        heads = [(n, {**HEAD_BEFORE, **json.loads(doc)}) for n, doc in rows]
         if ids is not None:
             heads.sort(key=lambda h: ids.index(h[1]["id"]))
         answers: dict[str, list] = {h["id"]: [] for _, h in heads}
         for ident, doc in self._rows(f"SELECT id, doc FROM answers WHERE id IN ({','.join('?' * len(answers))}) ORDER BY id, n", list(answers)):
-            answers[ident].append(json.loads(doc))
+            answers[ident].append({**BEFORE, **json.loads(doc)})
         return [(n, h, answers[h["id"]]) for n, h in heads]
 
     def waiting(self) -> list[str]:

@@ -83,6 +83,7 @@ class Runner:
         self.last_user = clock()                # when the owner's last request arrived or was last seen running
         hub = getattr(service, "background", None)
         self.background = hub if isinstance(hub, Background) else Background()     # the server's own model calls
+        self.background.tenant = lambda: self._alive() and self.state_of(self.proc_job).get("phase") != "paused"
         self.evaluating: threading.Thread | None = None         # ... or writing answers: a job's own calls to the engine
         self.evaluating_job: str | None = None
         self.evaluation_cancel = threading.Event()

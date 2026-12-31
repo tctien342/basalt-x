@@ -11,7 +11,7 @@ from serve.config import SAMPLING_KEYS
 from serve.engine.lora import ALIAS_EFFORT
 from serve.train.store import Invalid
 
-KINDS, ORDERS, WAYS = ("text", "html", "svg"), ("all", "one"), ("share", "pause")
+KINDS, ORDERS, WAYS = ("text", "html", "svg"), ("all", "one", "measured"), ("share", "pause")
 ALIASES, REPEATS, RETRIES, RETRIES_DEFAULT = (2, 6), 3, 5, 2
 PROMPT_MAX, INSTRUCTION_MAX, TITLE_MAX, FILES_MAX = 200_000, 8_000, 120, 8
 BODY_MAX = 32 << 20

@@ -7,7 +7,8 @@ waits. Then it goes on from the same token. `cancel` is set, and the task asks a
 first), after HELD_S, before a sleep, an unload or a change of the adapters, for another model, and on an engine that cannot hold.
 
 An answer of a comparison (`Call.share` set, serve/compare) keeps its text instead: it gives its slot up when a request needs one and goes on in another later, and it may run beside
-the owner's requests. It too is dropped after HELD_S, before a sleep and for another model.
+the owner's requests. It too is dropped after HELD_S, before a sleep and for another model. One whose speed is measured (`Call.alone`) runs only while
+nothing else does (`Background.free`): it gives its slot up for whatever comes, and what the engine says of the stretches between is added up in `wrote`.
 
 Nobody goes on with such a call, so the engine keeps none of them (`_keep` 0 in Service.run): what one has read stays in its slot, for the next one
 with the same start, until a request wants the slot, and goes to no cache. The same for a call with ONCE as its id. Only the read-ahead
@@ -26,6 +27,7 @@ ONCE = "once"           # the header of a call of the server's own that a reques
 INSIDE = "inside"       # the header of a decision that a running request waits for: a request like the owner's in all but that a change of the pack does not hold it
 AT_ONCE = 3             # calls side by side: the engine has four places, one stays the owner's
 GO_ON_S = 1.0           # after the owner's last request: a tool call later an agent's next one is there
+QUIET_S = 2.0           # so long nothing else ran before an answer that is measured begins or goes on
 HELD_S = 1800.0
 PAUSED = "paused, a request is running"
 GENERATES = {"/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/completions", "/api/v1/generate", "/api/extra/generate/stream"}
@@ -47,13 +49,17 @@ class Call:
         self.by_hand = False            # the owner paused it
         self.needed = lambda: False     # the engine's, of one that shares: a request waits for what this one would take or has
         self.leaving = self.apart = False       # it is to give its slot up; it has, and is not in one again yet
+        self.alone = False              # its speed is measured: it stands still for whatever else runs
+        self.interrupted = 0            # how often it gave its slot up
+        self.clean = False              # the engine's: nothing else ran when this stretch began
+        self.tokens, self.ms = 0, 0.0   # written in the clean stretches, and the engine's own time for them
 
     def holdable(self) -> bool:
         return self.svc is not None and getattr(self.svc.engine, "can_hold", False) is True
 
     def waits(self) -> bool:
         """Whether it must stand still now; it is dropped when it has for too long."""
-        now, still = self.hub.clock(), self.by_hand or (self.needed() if self.share else self.hub.busy())
+        now, still = self.hub.clock(), self.by_hand or (not self.hub.free(self) if self.alone else self.needed() if self.share else self.hub.busy())
         if not still and not self.apart:
             self.stood, self.since = self.stood + (now - self.since if self.since else 0.0), None
             return False
@@ -74,8 +80,15 @@ class Call:
         """The owner needs its slot: a call of the server's own is dropped, an answer that will be read goes on later in another one."""
         if self.share is None:
             return self.drop()
+        self.interrupted += self.in_slot and not self.leaving
         self.leaving = True
         self.look()
+
+    def wrote(self, last: dict) -> None:
+        """The engine's: a stretch is over, `last` are its figures."""
+        if self.clean and last and last.get("generated") and last.get("decode_ms"):
+            self.tokens, self.ms = self.tokens + int(last["generated"]), self.ms + float(last["decode_ms"])
+        self.clean = False
 
     def pause(self, on: bool) -> None:
         """By hand. It may be long, so its slot is free meanwhile."""
@@ -91,6 +104,8 @@ class Background:
         self.clock, self.lock, self.calls = clock, threading.Lock(), {}         # {id: Call}, the oldest first
         self.places = threading.Semaphore(AT_ONCE)
         self.owners, self.ended = 0, float("-inf")
+        self.uses, self.used_at = 0, float("-inf")      # what else uses the engine now; when something last did, but for the answers that are measured
+        self.tenant = lambda: False                     # whether something else computes on the cards (serve/train/runner.py)
 
     @contextlib.contextmanager
     def call(self, cancel: threading.Event, what: str = "", places: threading.Semaphore | None = None):
@@ -106,10 +121,13 @@ class Background:
                 pass
             with self.lock:
                 self.calls[call.id] = call
+            self._clear(call)
             yield call
         finally:
             with self.lock:
                 self.calls.pop(call.id, None)
+                if not call.alone:
+                    self.used_at = self.clock()
             if place:
                 places.release()
 
@@ -138,10 +156,37 @@ class Background:
     def lately(self) -> bool:
         return self.clock() - self.ended < GO_ON_S
 
+    def free(self, but: Call | None = None) -> bool:
+        """Whether nothing but this call uses the engine or its cards, and nothing has for QUIET_S."""
+        with self.lock:
+            busy = self.owners > 0 or self.uses > 0 or any(c is not but and not c.by_hand for c in self.calls.values())
+        if self.tenant():
+            self.used_at = self.clock()
+        return not busy and self.clock() - self.used_at >= QUIET_S
+
+    def _clear(self, by: Call | None = None) -> None:
+        """Something comes: an answer that is measured is out of its slot before it reaches the engine."""
+        for call in self._all():
+            if call.alone and call is not by and call.in_slot:
+                call.give_up()
+
+    @contextlib.contextmanager
+    def using(self):
+        """Work at the engine that is neither a request nor a call (vectors, decisions): it holds nobody but the answers that are measured."""
+        with self.lock:
+            self.uses += 1
+        self._clear()
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.uses, self.used_at = self.uses - 1, self.clock()
+
     def begin(self, svc) -> None:
         """A request of the owner to `svc` is there: every call stands still before it is read."""
         with self.lock:
             self.owners += 1
+        self._clear()
         for call in self._all():
             if call.svc is svc and call.holdable():
                 call.look()
@@ -151,6 +196,7 @@ class Background:
     def end(self) -> None:
         with self.lock:
             self.owners, self.ended = self.owners - 1, self.clock()
+            self.used_at = self.ended
 
     def give_way(self) -> None:
         """The calls that cannot be held."""
