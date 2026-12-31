@@ -361,7 +361,7 @@ class Profile(unittest.TestCase):
         self.engine.info = {"profile": 1}
         self.addCleanup(lambda: self.svc.engine_settings.windows._watch(self.svc, False))
         self.assertEqual([self.ask(n)[0] for n in (-1, 257, True, "8")], [400] * 4)
-        self.svc.slot_table = lambda: ([{"state": "decoding", "model": "m"}], [])
+        self.svc.slot_table = lambda: ([{"state": "decoding", "held": False, "model": "m"}], [])
         status, body = self.ask(8)
         self.assertEqual((status, body["state"], body["want"], body["result"]), (200, "waiting", 8, None))
         self.assertEqual((self.ask()[1]["state"], self.ask()[1]["state"]), ("running", "off"))
@@ -375,7 +375,7 @@ class Profile(unittest.TestCase):
         self.engine.info = {"profile": 1}
         windows, now = self.svc.engine_settings.windows, {"on": False, "want": 0, "done": 0}
         self.addCleanup(lambda: windows._watch(self.svc, False))
-        rows = [{"state": "decoding", "model": "m"}]
+        rows = [{"state": "decoding", "held": False, "model": "m"}]
         self.svc.slot_table = lambda: (rows, [])
 
         def command(line, timeout=0):
