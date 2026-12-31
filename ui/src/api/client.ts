@@ -283,7 +283,7 @@ export interface Api {
     remove(id: string): Promise<unknown>
     answer(id: string, n: number, verb: "stop" | "again"): Promise<unknown>
   }
-  /** Backgrounds for the shared picture; the shapes are in features/compare/poster/own.ts. */
+  /** Backgrounds for the shared picture; the shapes are in features/picture/own.ts. */
   grounds: {
     list(): Promise<unknown>
     get(id: string): Promise<unknown>

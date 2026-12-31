@@ -3,10 +3,10 @@ import { expect, test } from "bun:test"
 
 import { grounds } from "../../../../dev/compare-grounds"
 import type { Api } from "@/api/client"
-import { atOf, demo, judged, type Fault, type Pixels } from "../poster/ground"
-import { GROUNDS } from "../poster/grounds"
-import { createOwn, moves, saidOf, type Row } from "../poster/own"
-import { script } from "../poster/run"
+import { atOf, demo, judged, type Fault, type Pixels } from "../ground"
+import { GROUNDS } from "../grounds"
+import { createOwn, moves, saidOf, type Row } from "../own"
+import { script } from "../run"
 
 const pixels = (w: number, h: number, at: (x: number, y: number) => number | [number, number]): Pixels => {
   const data: number[] = []

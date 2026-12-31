@@ -1,9 +1,8 @@
 // The small demo of each ground: the ground as a picture would have it, with a title and four cards. Made once and kept in this browser. No React.
-import { keptTile, keepTile } from "../pictures"
 import { demo, INKS, type Spec } from "./ground"
 import { GROUNDS } from "./grounds"
 import { paintCode, paintOwn, type Painted } from "./run"
-import { labelled, styleOf } from "./poster"
+import { labelled, styleOf } from "./style"
 import { tint } from "./grounds/tools"
 
 /** Changes when a ground of the house is drawn in another way. */
@@ -27,6 +26,17 @@ export function sampled(canvas: HTMLCanvasElement | OffscreenCanvas, p: Painted,
   x.fillStyle = tint(c.slabInk, 0.7); for (const [i, k] of [0.95, 0.7].entries()) x.fillRect(t.x + 18, t.y + 42 + i * 22, (t.w - 36) * k, 9)
   x.fillStyle = ink; for (const f of spec.foot) x.fillRect(f.x, f.y + 3, f.w, 9)
 }
+
+// a few KB each, for the next visit; where the browser keeps nothing they are drawn again
+const base = new Promise<IDBDatabase | null>((done) => {
+  if (typeof indexedDB === "undefined") return done(null)
+  const r = indexedDB.open("basalt.grounds", 1)
+  r.onupgradeneeded = () => { r.result.createObjectStore("tiles") }
+  r.onsuccess = () => done(r.result)
+  r.onerror = r.onblocked = () => done(null)
+})
+const keptTile = async (key: string): Promise<Blob | undefined> => { const t = (await base)?.transaction("tiles").objectStore("tiles").get(key); return t && new Promise((done) => { t.onsuccess = () => done(t.result as Blob | undefined); t.onerror = () => done(undefined) }) }
+const keepTile = async (key: string, file: Blob): Promise<void> => { try { (await base)?.transaction("tiles", "readwrite").objectStore("tiles").put(file, key) } catch { /* it is drawn again then */ } }
 
 const urls = new Map<string, string>(), asked = new Map<string, Promise<void>>(), listeners = new Set<() => void>()
 /** `code`: of a stranger's; it is only asked for when its picture is not there yet. */

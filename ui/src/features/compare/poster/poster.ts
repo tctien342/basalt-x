@@ -1,13 +1,12 @@
 // The picture of a comparison to share: where everything stands, and how it is drawn. No React and no reading of the page: what it shows is given to it.
-import { MARK_AT, MARK_BLOCK, MARK_BOX, MARK_TONES } from "@/lib/mark"
-import { brightOf, contrast, INKS, type Spec } from "./ground"
-import { tint } from "./grounds/tools"
-import type { Box } from "./stone"
+import type { Spec } from "@/features/picture/ground"
+import { tint } from "@/features/picture/grounds/tools"
+import { font, short, wrap, type Pen as Ctx } from "@/features/picture/letters"
+import { card, labelled, sign, type Paint, type Style } from "@/features/picture/style"
+import type { Box } from "@/features/picture/stone"
+import type { Shape } from "@/features/picture/PictureDialog"
 import type { Card, Told } from "./said"
 import type { Kind } from "../domain"
-
-/** `full`: every output from its beginning to its end. */
-export type Shape = "wide" | "tall" | "full"
 
 /** An output as an image; `lines`: how many it has, when it is a text. */
 export interface Shown { image: CanvasImageSource; w: number; h: number; lines?: number }
@@ -23,34 +22,6 @@ export interface Word { t: string; x: number; y: number; size: number; weight: n
 /** `u`: how large letters and their places are drawn: on a picture for the phone larger. */
 export interface Plan { w: number; h: number; u: number; places: Place[]; label: Box; words: Word[]; foot: number; margin: number; /** Where words stand on the ground itself: it is calm there. */ calm: Box[]; /** The parts of a slab under its answers. */ under: Under }
 
-const LATIN = /^[\u0000-\u017f\u2010-\u2026\u20ac\u2122\u2190-\u2193\u2212]*$/
-/** Our letters have no Vietnamese tones; a word whose letters come from two fonts looks broken, so such a text has one other font for all of it. */
-export const sans = (t: string) => (LATIN.test(t) ? "Geist, sans-serif" : '"Helvetica Neue", Helvetica, "Segoe UI", Arial, sans-serif')
-type Ctx = CanvasRenderingContext2D
-const font = (x: Ctx, t: string, size: number, weight: number, tight = 0) => { x.font = `${weight} ${size}px ${sans(t)}`; x.letterSpacing = `${size * tight}px` }
-
-function wrap(x: Ctx, text: string, width: number): string[] {
-  const out: string[] = []
-  for (const part of text.split("\n")) {
-    let line = ""
-    for (let word of part.split(/\s+/).filter(Boolean)) {
-      const next = line ? `${line} ${word}` : word
-      if (x.measureText(next).width <= width) { line = next; continue }
-      if (line) out.push(line)
-      // an address or a line of code that is wider than all of it
-      while (x.measureText(word).width > width && word.length > 1) { let n = word.length - 1; while (n > 1 && x.measureText(word.slice(0, n)).width > width) n--; out.push(word.slice(0, n)); word = word.slice(n) }
-      line = word
-    }
-    if (line) out.push(line)
-  }
-  return out
-}
-function short(x: Ctx, text: string, width: number): string {
-  if (x.measureText(text).width <= width) return text
-  let t = text
-  while (t && x.measureText(`${t}…`).width > width) t = t.slice(0, -1)
-  return `${t.trimEnd()}…`
-}
 const words = (t: string) => t.split(/\s+/).filter(Boolean).length
 /** The whole prompt in lines of this width; when it has more than there is room for, cut at a word, and how much is missing. */
 function told(x: Ctx, prompt: string, lines: string[], width: number, most: number): string[] {
@@ -200,19 +171,6 @@ function legendOf(x: Ctx, p: Pick<Poster, "plates">, u: number): { t: string; hu
 /** In the middle, or further left when the signature needs the room. */
 const legendAt = (W: number, margin: number, signed: number, legend: number, u: number) => Math.min(W / 2 - legend / 2, W - margin - signed - 24 * u - legend)
 
-interface Paint { ink: string; quiet: string; slab: string; slabInk: string; slabQuiet: string; edge: string; accent: string; /** Theme of a text in a slab. */ theme: "dark" | "light"; ok: string; warn: string; err: string }
-/** How the cards stand on the ground: dark ones lit at their edge, or as a sheet, a print with a second plate, a plan. */
-type Slab = "lit" | "sheet" | "print" | "plan"
-export interface Style extends Paint { cards: Slab }
-const DARK = { slab: "#1b1715", slabInk: "#f1e9df", slabQuiet: "#a2968a", edge: "#3a322c", accent: "#ff8a45", theme: "dark", ok: "#7fc58c", warn: "#e8bd5a", err: "#ff7d6e" } as const
-const LIGHT = { slab: "#fffdf9", slabInk: "#1e1a17", slabQuiet: "#756b61", edge: "#1e1a17", accent: "#c4501f", theme: "light", ok: "#2c7a44", warn: "#8a6100", err: "#b3261e" } as const
-/** The colours of all that stands on a ground. `dark`: what ground.ts saw. An accent that could not be read on a card is not taken. */
-export function styleOf(dark: boolean, cards?: Slab, accent?: string): Style {
-  const own = dark ? DARK : LIGHT, fits = accent && contrast(brightOf(accent), brightOf(own.slab)) >= 3 ? accent : own.accent
-  if (cards === "plan") return { ink: "#e6eef5", quiet: "#8fa9bf", slab: "#0d2134", slabInk: "#e6eef5", slabQuiet: "#8fa9bf", edge: "#9dbdd6", accent: fits, theme: "dark", ok: "#8fd6a0", warn: "#ecd07a", err: "#ff9a8a", cards }
-  // a ground of many colours needs more of an ink than the plain stone
-  return { ...own, ink: dark ? INKS.dark : INKS.light, quiet: dark ? (cards ? "#b5a99c" : "#d3c9bd") : cards ? "#6b6259" : "#423a33", accent: fits, cards: cards ?? (dark ? "lit" : "sheet") }
-}
 /** What the ground is told of a plan. `hues`: the colour of each alias. */
 export const specOf = (p: Plan, seed: number, hues: string[], scale: number): Spec => ({ w: p.w, h: p.h, scale, seed, title: p.calm[0], foot: p.calm.slice(1), cards: p.places.map((q, i) => ({ ...q.slab, hue: hues[i] ?? "" })) })
 
@@ -293,20 +251,9 @@ function wayOf(x: Ctx, d: Poster, p: Plan): Way {
 
 function slab(x: Ctx, d: Poster, p: Plan, c: Style, i: number, way: Way) {
   const { slab: s, outs } = p.places[i], q = d.plates[i], hue = q.colour || c.accent, u = p.u
-  if (c.cards === "lit" || c.cards === "sheet") {
-    x.save(); x.shadowColor = `rgb(${c.cards === "lit" ? "0 0 0 / 0.55" : "50 34 20 / 0.34"})`; x.shadowBlur = 18; x.shadowOffsetY = 6; x.fillStyle = c.slab; x.beginPath(); x.roundRect(s.x, s.y, s.w, s.h, 5); x.fill(); x.restore()
-    x.strokeStyle = tint(hue, 0.8); x.lineWidth = 1.5; x.beginPath(); x.roundRect(s.x, s.y, s.w, s.h, 5); x.stroke()
-  } else if (c.cards === "print") {
-    x.fillStyle = hue; x.fillRect(s.x + 7, s.y + 7, s.w, s.h)
-    x.fillStyle = c.slab; x.fillRect(s.x, s.y, s.w, s.h)
-    x.strokeStyle = c.edge; x.lineWidth = 1.6; x.strokeRect(s.x, s.y, s.w, s.h)
-  } else {
-    x.fillStyle = c.slab; x.fillRect(s.x, s.y, s.w, s.h)
-    x.strokeStyle = hue; x.lineWidth = 1.4; x.strokeRect(s.x, s.y, s.w, s.h)
-    // corner marks that run past the edge, and its true size on the line above
-    x.strokeStyle = c.edge; x.lineWidth = 0.9; x.beginPath()
-    for (const [cx, dx] of [[s.x, -1], [s.x + s.w, 1]] as const) for (const [cy, dy] of [[s.y, -1], [s.y + s.h, 1]] as const) { x.moveTo(cx + dx * 4, cy); x.lineTo(cx + dx * 13, cy); x.moveTo(cx, cy + dy * 4); x.lineTo(cx, cy + dy * 13) }
-    x.stroke()
+  card(x, c, s, hue)
+  if (c.cards === "plan") {
+    // its true size on the line above
     const size = q.outs[0].size
     if (size && q.outs.every((o) => o.size === size)) {
       font(x, size, 12, 500); const w = x.measureText(size).width + 14, mid = s.x + s.w / 2, y = s.y - 11
@@ -371,9 +318,7 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, ground: Canv
   for (const v of p.words) { font(x, v.of, v.size, v.weight); x.fillStyle = c[v.tone]; x.fillText(v.t, v.x, v.y) }
 
   // signed like a print
-  const y = p.foot, tone = MARK_TONES[c.theme], k = (24 * u) / MARK_BOX, said = signature(d)
-  font(x, said, 15 * u, 400); const signed = x.measureText(said).width
-  x.fillStyle = c.quiet; x.textAlign = "right"; x.fillText(said, p.w - p.margin, y - 3 * u); x.textAlign = "left"
+  const y = p.foot, signed = sign(x, c, { w: p.w, margin: p.margin, y, u }, signature(d))
   if (d.scale) {
     const parts = legendOf(x, d, u)
     let at = legendAt(p.w, p.margin, signed, parts.reduce((a, v) => a + v.w, 0), u)
@@ -383,16 +328,4 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, ground: Canv
       x.fillStyle = c.quiet; x.fillText(t, from, y - 3 * u); at += w
     }
   }
-  MARK_AT.forEach((top, r) => MARK_AT.forEach((left, col) => {
-    x.fillStyle = r === 1 && col === 1 ? tone.middle : r !== 1 && col !== 1 ? tone.corners[r ? (col ? 2 : 3) : col ? 1 : 0] : tone.empty
-    x.fillRect(p.margin + left * k, y - 21 * u + top * k, MARK_BLOCK * k, MARK_BLOCK * k)
-  }))
-  font(x, "Basalt-X", 19 * u, 600, -0.01); x.fillStyle = c.ink; x.fillText("Basalt-X", p.margin + 34 * u, y - 3 * u)
-}
-/** The label's own sheet: like the cards, without a colour of anybody. */
-export function labelled(x: Ctx | OffscreenCanvasRenderingContext2D, c: Style, b: Box) {
-  x.save()
-  if (c.cards === "lit" || c.cards === "sheet") { x.shadowColor = `rgb(${c.cards === "lit" ? "0 0 0 / 0.5" : "50 34 20 / 0.28"})`; x.shadowBlur = 14; x.shadowOffsetY = 4 }
-  x.fillStyle = c.slab; x.fillRect(b.x, b.y, b.w, b.h); x.restore()
-  x.strokeStyle = tint(c.edge, c.cards === "print" ? 1 : 0.7); x.lineWidth = c.cards === "print" ? 1.6 : 1; x.strokeRect(b.x, b.y, b.w, b.h)
 }

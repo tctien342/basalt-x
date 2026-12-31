@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react"
 
 import { api, ApiError, type Api } from "@/api/client"
 import { modelOf, type Model } from "@/features/chat/store"
+import { words } from "@/components/ui/failure"
 import { toast } from "@/components/ui/toast"
 import { address, partOf, readFile, type Attachment } from "@/features/chat/attach"
 import { paced } from "@/lib/paced"
@@ -40,10 +41,6 @@ function lastChoice(): Partial<Choice> {
   return { kind: v.kind && v.kind in NOTES ? v.kind : "text", picks, times: TIMES.includes(v.times!) ? v.times : 1, way: v.way === "one" || v.way === "measured" ? v.way : "all", temperature: num(v.temperature), seed: num(v.seed), retries: RETRIES.includes(v.retries!) ? v.retries : 2, notes: v.notes && typeof v.notes === "object" ? v.notes : {} }
 }
 
-/** An error for people. */
-export const words = (e: unknown): string => (e instanceof TypeError ? "The server does not answer." : e instanceof ApiError && e.status === 404 ? "It is not there any more." : e instanceof Error ? e.message : String(e))
-/** Does it, and says so when it cannot be done. */
-export const tried = (act: Promise<unknown>): void => { act.catch((e) => toast(words(e), { tone: "err" })) }
 const rest = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => { const t = setTimeout(ok, ms); signal.addEventListener("abort", () => { clearTimeout(t); ok() }, { once: true }) })
 
 export function createCompare({ client = api, random = Math.random, again = 500 }: { client?: globalThis.Pick<Api, "models" | "lora" | "comparisons">; random?(): number; /** ms until a lost connection is tried again, twice as long each time. */ again?: number } = {}) {

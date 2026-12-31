@@ -73,7 +73,7 @@ let base: Promise<IDBDatabase | null> | null = null
 const open = () => base ??= new Promise((done) => {
   if (typeof indexedDB === "undefined") return done(null)
   const r = indexedDB.open("basalt.compare", 2)
-  r.onupgradeneeded = () => { for (const s of ["pictures", "about", "runs", "tiles"]) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s) }
+  r.onupgradeneeded = () => { for (const s of ["pictures", "about", "runs"]) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s) }
   r.onsuccess = () => { const db = r.result; db.onversionchange = () => { db.close(); base = null }; done(db) }
   r.onerror = r.onblocked = () => done(null)
 })
@@ -98,10 +98,6 @@ async function write(key: string, d: Drawn): Promise<void> {
     t.objectStore("pictures").put(d, key); about.put({ at: Date.now(), bytes: mine }, key)
   } catch { /* it is drawn again then */ }
 }
-
-/** The demo pictures of grounds, a few KB each (poster/tiles.ts). */
-export async function keptTile(key: string): Promise<Blob | undefined> { try { const db = await open(); return db ? await got(db.transaction("tiles").objectStore("tiles").get(key)) as Blob | undefined : undefined } catch { return undefined } }
-export async function keepTile(key: string, file: Blob): Promise<void> { try { (await open())?.transaction("tiles", "readwrite").objectStore("tiles").put(file, key) } catch { /* it is drawn again then */ } }
 
 /** Which pictures a comparison has, in the order of its answers: the history knows no texts. */
 export async function remember(run: string, keys: (string | null)[]): Promise<void> { try { (await open())?.transaction("runs", "readwrite").objectStore("runs").put(keys, run) } catch { /* it has none then */ } }

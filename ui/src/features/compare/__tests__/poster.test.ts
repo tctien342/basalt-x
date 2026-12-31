@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 
 import type { Kind } from "../domain"
-import { gridOf, plan, type Out, type Plan, type Plate, type Shape } from "../poster/poster"
-import { away, inset, stones, type Box, type Point } from "../poster/stone"
+import type { Shape } from "@/features/picture/PictureDialog"
+import { away, inset, stones, type Box, type Point } from "@/features/picture/stone"
+import { gridOf, plan, type Out, type Plan, type Plate } from "../poster/poster"
 
 const pen = { font: "", letterSpacing: "", measureText: (t: string) => ({ width: t.length * parseFloat(/ ([\d.]+)px/.exec(pen.font)![1]) * 0.55 }) }, x = pen as unknown as CanvasRenderingContext2D
 const area = (e: Point[]) => Math.abs(e.reduce((a, p, i) => { const q = e[(i + 1) % e.length]; return a + p[0] * q[1] - q[0] * p[1] }, 0)) / 2

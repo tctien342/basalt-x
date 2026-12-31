@@ -15,7 +15,7 @@
 | `Thumbs.tsx` | The same pictures small, in the history and under the large view |
 | `Lists.tsx` | The queue and the history |
 | `Setting.tsx` | "All comparisons": what they do while another request runs, and the quiet line that says it |
-| `poster/` | "Share your comparison": `Share.tsx` the view, `poster.ts` plans the picture and draws what stands on the ground, `said.ts` has its words and figures. Its order and grounds: see below |
+| `poster/` | "Share your comparison": `Share.tsx` the view, `poster.ts` plans the picture and draws what stands on the ground, `said.ts` has its words and figures. Its order: see below. Dialog, backgrounds, letters: `features/picture` |
 
 - `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it. Which ones are hidden is kept in this browser only (`basalt.compare.views`).
 - Each connection begins with a snapshot, so after a lost one nothing is missed or doubled. An answer without news stays the same object and its column is not drawn again.
@@ -44,22 +44,5 @@ For one who looks at it and was not there, in this order: what came out, whose i
 - Under an answer: name, what this alias was set to and others were not, what the check found, and the figures from the right, at the same place in every card (`wayOf` picks one way to say them for all). "Fewest tokens" and "highest" stand only where they are a fact (`only` in `said.ts`), and never at an answer that was cut or is faulty.
 - The prompt is small (15 to 17 units of 1600, about 12 % of the picture at most), on a sheet of its own, in the free place of the grid if there is one. A long one is cut at a word and says how many are missing. It is no headline; only a title that somebody gave is one.
 - `u` makes letters larger on the tall shape, which is for phones.
-
-## Grounds of the shared picture
-
-| File in `poster/` | What it does |
-|---|---|
-| `ground.ts` | What a ground is told (`Spec`, `At`) and what is wrong with one that was drawn (`judged`) |
-| `grounds/` | Ours, a function each; `index.ts` is the list, `tools.ts` noise, veils, colours. `stone.ts`: the columns of basalt |
-| `run.ts`, `worker.ts` | Draws one away from the page's thread: ours in a worker, one by a model in a worker inside a shut frame |
-| `own.ts` | Those that a model writes, as the server has them (`serve/grounds`) |
-| `tiles.ts`, `GroundList.tsx` | The small demo pictures and the list of them |
-| `GroundDialog.tsx`, `WrittenBy.tsx` | A new one; its picture, code, changes and versions; who writes |
-
-- A ground is `(x, at) => ({ accent? })`: it paints the whole size, takes its chance from `at.random()` only, and stays calm where `at.away(px, py)` is small, as the words of `foot` stand there on the ground itself. `title`, the prompt, has a sheet of its own that covers what is under it, as the cards do. Most of it is seen at the edges, between the cards and in a free place of the grid. A new one of ours: a function and a line in `index.ts`. Change `DRAWN` in `tiles.ts` when one is drawn in another way.
-- Whether the words are light or dark is read from the pixels under them, never told by the ground. The colours of the cards follow from that (`styleOf`).
-- A program by a model is a stranger's: its frame has no origin and no network, it finds none of the names of the page, it is ended after 5 seconds, and only pixels and one colour come out. The server wraps it the same way, so the lines of faults agree: change `script()` in both or in none.
-- The page looks at each new version once, in two shapes, and tells the server what it saw (`seen`). The kinds are in `Fault`; each text is a sentence that a model can act on. The limits are loose on purpose, as every fault costs a run of the model.
-- Who writes them and how often a fault is mended is one setting on the server, the same as on the Engine page; one ground may have its own.
 
 Look at it without a server: `dev/compare.html` (see `ui/README.md`). Tests: `__tests__/`, on the made-up server of `dev/compare-server.ts`.
