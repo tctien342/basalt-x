@@ -7,6 +7,7 @@ import { toast } from "@/components/ui/toast"
 import { address, partOf, readFile, type Attachment } from "@/features/chat/attach"
 import { paced } from "@/lib/paced"
 import { firstPicks, FEWEST, isOver, MOST, NOTES, RETRIES, shuffled, sideAt, TIMES, type Kind, type Pick, type Run } from "./domain"
+import { forget } from "./pictures"
 import { after, toldOf, type Event, type Order, type Queue, type Row, type Setting, type Start, type Whole } from "./wire"
 
 /** What the server takes with one prompt. */
@@ -214,6 +215,7 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     async rename(id: string, title: string) { await calls.set(id, { title }); await rows() },
     async remove(id: string) {
       await calls.remove(id)
+      void forget(id)
       if (views.delete(id)) keep(VIEWS, Object.fromEntries(views))
       set({ rows: state.rows?.filter((r) => r.id !== id) ?? null, ...(state.run?.id === id ? { run: null, link: "missing" as const } : {}) })
       await Promise.all([rows(), queue()])

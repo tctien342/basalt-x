@@ -25,7 +25,7 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
 - The rows of `synthetic` and the test questions are written by who was chosen for `train-rows` and `train-prompts` (`../helper.py`; default: the judge); the job keeps the rows' model as `written_by`.
 - `origin.py`: how a dataset's rows were made, read from its name, tags and card by patterns: `human`, `model`, `mixed` or
   `unknown`, with the sentence it rests on.
-- `evaluate.py`: the test prompts, the blind judge, the regression set; for an expert list also the faults that need no judge.
+- `evaluate.py`: the test prompts, the blind judge (who was chosen for `train-judge`), the regression set; for an expert list also the faults that need no judge.
 - `answers.py`: the answers that the model writes itself for an expert list's job (below).
 - `../tokens.py`: the owner's tokens (`<path>/secrets.json`, mode 0600), written through POST, never answered. `../hf.py` sends the
   `hf-token` only to `https://huggingface.co`, never after a redirect elsewhere.
@@ -173,7 +173,7 @@ A job with `kind: experts` (`store.is_list`) trains nothing: `python -m train.pr
 - **Result:** `versions/vN/report.json` (in the job detail as `versions[].found`) and `experts-<count>.json`. `proposed` null: no size is close enough; the job is `done` all the same.
 - **`publish {count?, confirm?}`** saves the list of that size (default: the proposed) as an expert mode; the job keeps `list: {id, v, count}` and a later one takes the same name. A size that did not pass needs `confirm`, else 409 names what suffers.
   **`withdraw`** removes it, refused while an alias, or a LoRA job or version, uses it. The job and that version cannot be deleted before.
-- **`compare`** (optional, also by day): the published list beside all experts, by `evaluate.run` on the held-back prompts, the same alias on both sides; the default judge here reads the pairs. `faults` counts answers that repeat themselves, have no end, call a tool wrongly or are in another language than the question.
+- **`compare`** (optional, also by day): the published list beside all experts, by `evaluate.run` on the held-back prompts, the same alias on both sides; the judge here (`train-judge`) reads the pairs. `faults` counts answers that repeat themselves, have no end, call a tool wrongly or are in another language than the question.
 
 ## HTTP
 

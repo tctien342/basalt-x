@@ -986,6 +986,13 @@ class Http(unittest.TestCase):
         self.assertEqual(self.post("/v1/systemone", self.ONE)[2]["X-Decision-Model"], "judge")
         self.assertEqual(self.post("/v1/systemone", {**self.ONE, "decider": "built-in"})[2]["X-Decision-Model"], "system-1.5")
         self.assertEqual(self.post("/v1beta/decisions", {"input": [], "questions": self.ONE["questions"], "decider": "built-in"})[1]["model"], "system-1.5")
+        self.svc.helper.services = [self.svc]
+        jobs = {"web-check": self.svc.helper.job("web-check", lambda: "built-in"), "thinking-pick": self.svc.helper.job("thinking-pick", lambda: None)}
+        who = lambda job: self.post("/v1/systemone", {**self.ONE, "decider": job})[2]["X-Decision-Model"]      # noqa: E731
+        self.assertEqual((who("web-check"), self.svc.decision_choice("thinking-pick")), ("system-1.5", ("judge", None)))
+        jobs["web-check"].choose("base")
+        jobs["thinking-pick"].choose("base")
+        self.assertEqual((who("web-check"), who("agent-check"), self.svc.helper.last["web-check"]["by"], self.svc.decision_choice("thinking-pick")), ("base", "system-1.5", "base", ("base", None)))
         for wrong in ({"decider": "judge"}, {"decider": "built-in", "model": "judge"}):
             self.assertEqual(self.post("/v1/systemone", {**self.ONE, **wrong})[0], 400)
 

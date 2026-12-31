@@ -14,7 +14,7 @@ const size=()=>{const b=document.body;if(b)say({height:Math.ceil(Math.max(docume
 addEventListener("DOMContentLoaded",()=>{size();new ResizeObserver(size).observe(document.documentElement);new ResizeObserver(size).observe(document.body)});addEventListener("load",size)})()`.replace(/\n/g, "")
 
 const isSvg = (source: string) => /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(source)
-const headOf = (net: boolean, script = "") => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${net ? OPEN : SHUT}"><meta name="viewport" content="width=device-width">${script && `<script>${script}</script>`}`
+const headOf = (net: boolean, script = "", rules = net ? OPEN : SHUT) => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${rules}"><meta name="viewport" content="width=device-width">${script && `<script>${script}</script>`}`
 
 /** The document for the frame. All of ours stands on its first line, so that a line named in an error is the page's own. */
 export function frameDoc(source: string, net: boolean): string {
@@ -28,28 +28,33 @@ const GROUND = `<style>html,body{height:100%}body{margin:0;padding:16px;box-sizi
 /** One without a viewBox says its size only by width and height: it would be cut instead of made smaller. */
 const FIT = `const fit=()=>{const s=document.querySelector("body>svg");if(s&&!s.hasAttribute("viewBox")){const w=parseFloat(s.getAttribute("width")),h=parseFloat(s.getAttribute("height"));if(w>0&&h>0)s.setAttribute("viewBox","0 0 "+w+" "+h)}};`
 
+/** Of a page that is still written: only the script with this word may run, so none of its own do, nor its handlers. */
+const WRITING = (word: string) => `default-src 'none'; script-src 'nonce-${word}'; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'`
+/** Its movements stand where they end; those without an end stand somewhere on their way. */
+const STANDS = `<style>*,*::before,*::after{animation-delay:-99999s!important;animation-play-state:paused!important;transition:none!important}</style>`
+
 /**
  * In the frame of a page that is still being written. It asks for its port with `hello` and hands every piece that comes over it to the browser's own parser, so what is
- * there stays, a script runs once when it is whole, and a cut tag or an open style shows nothing. `document.open` keeps the document and with it its rules (they are
- * written once more all the same); it takes the listeners of the window away, so everything comes over the port. A page's own `document.write` counts only while the parser
- * runs its script: later it would end up in the middle of the page, and `close` would end it.
+ * there stays and a cut tag or an open style shows nothing. Nothing in it moves or runs: that costs all the time, and an unfinished page has nothing to say with it. `document.open` keeps the
+ * document and with it its rules (they are written once more all the same); it takes the listeners of the window away, so everything comes over the port. A piece is `took` when it is drawn, so that the
+ * time of the answer is what the drawing cost.
  */
-const GROWS = (head: string) => `(()=>{${STORES}${FIT}
-const D=document,open=D.open.bind(D),write=D.write.bind(D),wrote=D.writeln.bind(D),own=(k,value)=>Object.defineProperty(D,k,{value});let fed=false,begun=false,seen=false;
-own("write",(...a)=>{if(fed)write(...a)});own("writeln",(...a)=>{if(fed)wrote(...a)});own("open",()=>D);own("close",()=>{});
+const GROWS = (head: string) => `(()=>{${FIT}
+const D=document,open=D.open.bind(D),write=D.write.bind(D);let begun=false,seen=false;
 const look=()=>{const b=D.body;return!!b&&(!!b.querySelector("svg *,canvas,img,video,input,button,hr,table")||!!b.innerText.trim())};
 addEventListener("message",e=>{const port=e.ports[0];if(e.source!==parent||!port)return;
-port.onmessage=({data:m})=>{if(m.piece!==undefined){fed=true;try{if(!begun){begun=true;open();write(${JSON.stringify(head).replace(/</g, "\\u003c")})}write(m.piece)}finally{fed=false}fit();seen=seen||look();port.postMessage({took:true,seen})}
+port.onmessage=({data:m})=>{if(m.piece!==undefined){if(!begun){begun=true;open();write(${JSON.stringify(head).replace(/</g, "\\u003c")})}write(m.piece);fit();for(const s of D.getElementsByTagName("svg"))if(s.pauseAnimations)s.pauseAnimations();
+seen=seen||look();let told=false;const tell=()=>{if(!told){told=true;port.postMessage({took:true,seen})}};requestAnimationFrame(()=>setTimeout(tell));setTimeout(tell,400)}
 else if(m.where)port.postMessage({at:[scrollX,scrollY]});else port.postMessage({alive:true})}},{once:true});
 parent.postMessage({basaltPreview:1,hello:true},"*")})()`.replace(/\n/g, "")
 export function growingDoc(picture: boolean): string {
-  const head = headOf(false), own = picture ? GROUND : ""
-  return `${head}${own}<script>${GROWS(head + own)}</script>`
+  const word = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join(""), head = headOf(false, "", WRITING(word)), own = `${STANDS}${picture ? GROUND : ""}`
+  return `${head}${own}<script nonce="${word}">${GROWS(head + own)}</script>`
 }
 
-/** In the frame of a whole page that takes the place of the growing one: says when it is loaded and its first movements are over, goes to where the reader was, answers whether it is alive. */
+/** In the frame of a whole page: says when it is loaded and its first movements are over, answers whether it is alive. */
 const WHOLE = `(()=>{${FIT}const say=m=>parent.postMessage({basaltPreview:1,...m},"*"),rest=t=>new Promise(r=>setTimeout(r,t));
-addEventListener("message",e=>{const m=e.source===parent&&e.data||{};if(m.basaltGo){scrollTo({left:m.basaltGo[0],top:m.basaltGo[1],behavior:"instant"});setTimeout(()=>say({there:true}),40)}if(m.basaltAlive)say({alive:true})});
+addEventListener("message",e=>{const m=e.source===parent&&e.data||{};if(m.basaltAlive)say({alive:true})});
 addEventListener("DOMContentLoaded",fit);
 addEventListener("load",async()=>{await rest(60);const ends=document.getAnimations().filter(a=>a.effect&&a.effect.getComputedTiming().endTime<1e5).map(a=>a.finished);await Promise.race([Promise.allSettled(ends),rest(900)]);say({loaded:true})});
 say({hello:true})})()`.replace(/\n/g, "")

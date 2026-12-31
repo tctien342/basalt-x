@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react"
+import { useEffect, useRef } from "react"
 import { useNavigate, useParams, useSearchParams } from "react-router"
 
 import { Page } from "@/app/page"
@@ -9,6 +9,7 @@ import { Conversation } from "./conversation"
 import { DropHere } from "./files"
 import { NewChat, ThreadColumn, ThreadsButton } from "./thread-list"
 import { threads, useChat, useThreads } from "./threads"
+import { useNoGround } from "@/scene/away"
 
 /** The address names the open chat, `/chat/<id>`; an empty one has none yet. Either side may change: the address (a link, Back) or the open chat (the list, New chat). */
 function useAddress() {
@@ -37,12 +38,11 @@ export default function ChatPage() {
   const current = useThreads((t) => t.current), busy = useChat((s) => s.busy)
   const wide = useMediaQuery("(min-width: 80rem)"), widest = useMediaQuery("(min-width: 100rem)")
   useAddress()
-  // nothing moves behind the text: the 3D picture is away on this page, the flat one stands in the panel at the right. Only while it is shown: the page stays in the document
-  const plain = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => { const box = plain.current!; box.dataset.stage = "off"; return () => { delete box.dataset.stage } }, [])
+  useNoGround()
   return (
     <Page title="Chat" fill actions={<>{widest ? null : <ThreadsButton />}<NewChat /></>}>
-      <div ref={plain} className="flex h-full min-h-0 gap-6">
+      {/* nothing moves behind the text: the 3D picture is away on this page while it is shown, the flat one stands in the panel at the right */}
+      <div className="flex h-full min-h-0 gap-6">
         {widest ? <ThreadColumn /> : null}
         <div key={current} className="relative flex min-w-0 flex-1 flex-col">
           <Conversation />

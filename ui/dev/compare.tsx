@@ -1,19 +1,24 @@
 /**
  * The Comparison page on a made-up server that runs the queue: http://localhost:5180/dev/compare.html#/compare
- * Only `index.html` is built, so this page is never shipped. `theme=light`; `n=4`: so many aliases are chosen; `kind=text|html|svg`; `times=3`; `speed=3`: so many times faster; `go`: one is started at once;
+ * Only `index.html` is built, so this page is never shipped. `theme=light`; `n=4`: so many aliases are chosen; `kind=text|html|svg`; `times=3`; `games`: the pages are games that never stand still, `heavy`: one of them takes all the time of its thread; `speed=3`: so many times faster; `go`: one is started at once;
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
  * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `limit=10`: percent of the engine's time, `rate=10`: tokens a second, `unable`: the engine cannot keep to one; `rests` with `go`: all rest after a moment; `anew`: the first answer was asked again;
- * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `misfit` with `faulty`: a part of each patch does not fit; `away`: the server is lost after a moment, for some seconds.
+ * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `misfit` with `faulty`: a part of each patch does not fit; `away`: the server is lost after a moment, for some seconds;
+ * `grounds`: three own backgrounds are there, `gone`: the alias for them is not there any more, `poor`: what is written has faults that never go.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
-import { made } from "./compare-outputs"
+import { games } from "./compare-games"
+import { made as madeUp } from "./compare-outputs"
+import { grounds } from "./compare-grounds"
 import { comparisons } from "./compare-server"
 import { world } from "./engine"
 import "../src/index.css"
 
-const query = new URLSearchParams(location.search), theme = query.get("theme") ?? "dark", speed = Number(query.get("speed") ?? 1), places = Number(query.get("places") ?? 5)
+const query = new URLSearchParams(location.search), played = query.has("games") ? games(query.has("heavy")) : null
+const made: typeof madeUp = (kind, hand) => (played && kind === "html" ? { thinking: "", text: played[hand % played.length] } : madeUp(kind, hand))
+const theme = query.get("theme") ?? "dark", speed = Number(query.get("speed") ?? 1), places = Number(query.get("places") ?? 5)
 document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const NAMES = [["flash-base", "The model as it is."], ["flash-coder", "For work on code: short answers, low temperature."], ["flash-writer", "Vietnamese prose with an adapter of its own."], ["flash-uncen", "Answers without refusing."], ["flash-agent", "For agents with many tools."], ["flash-teacher", "Explains step by step."]]
@@ -59,10 +64,12 @@ const flow = (lines: AsyncIterable<unknown> | Iterable<unknown>, stay = false, s
     if (!stay && !over) c.close()
   },
 }), { headers: { "Content-Type": "text/event-stream" } })
-const real = window.fetch.bind(window)
+const real = window.fetch.bind(window), backgrounds = grounds({ some: query.has("grounds"), gone: query.has("gone"), poor: query.has("poor"), rest })
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname: path, search } = new URL(input instanceof Request ? input.url : String(input), location.href), mine = await server.handle(path + search, init)
   if (mine) return mine
+  const ground = await backgrounds(path, init)
+  if (ground) return ground
   if (path.startsWith("/fonts/")) return real(input, init)
   if (path === "/api/state/stream") return flow([world("idle", "run", 0).frame], true)
   if (path === "/v1/models") return json({ data: NAMES.map(([id], i) => ({ id, adapters: i ? [] : undefined, reasoning: { supported_efforts: ["xhigh", "medium", "low", "none"], default_effort: i === 2 ? "none" : "xhigh" } })) })

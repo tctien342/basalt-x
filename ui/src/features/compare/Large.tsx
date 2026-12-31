@@ -1,17 +1,20 @@
-// One output with the whole window; the arrow keys go through all of them, left and right to the other aliases, up and down to the other answers of the same one. A page that was looked at stays, so going back to it shows it as it was left.
+// One output with the whole window; the arrow keys go through all of them, left and right to the other aliases, up and down to the other answers of the same one. Only the page that is looked at runs; a text or code that was looked at stays as it was left.
 import { useState, type KeyboardEvent } from "react"
 import { IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconCopy, IconX, IconZoomIn, IconZoomOut } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Dialog } from "radix-ui"
 
+import { Comes } from "@/components/motion/comes"
 import { IconButton } from "@/components/ui/button"
+import { Scrim } from "@/components/ui/overlay"
 import { int } from "@/lib/format"
 import { copy } from "@/features/chat/copy"
-import type { Width } from "@/features/chat/live-view"
+import type { Width } from "@/features/chat/live-page"
 import { atTry, codeOf, isOver, letter, rateSaid, sideAt, withFile, type Run } from "./domain"
 import { Doing, Name, Verdict, type Who } from "./Column"
 import { Output, type View } from "./Output"
 import { ViewChoice, WidthChoice } from "./choices"
+import { Strip } from "./Thumbs"
 
 /** A column and which of its answers. */
 export interface At { place: number; round: number }
@@ -35,8 +38,9 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
   return (
     <Dialog.Root open onOpenChange={(o) => { if (!o) onClose() }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] duration-150 animate-in fade-in-0" />
-        <Dialog.Content aria-describedby={undefined} onKeyDown={keys} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }} className="fixed inset-0 z-50 flex flex-col hud hud-solid shadow-float outline-none duration-150 animate-in fade-in-0 zoom-in-98 sm:inset-3">
+        <Scrim />
+        <Dialog.Content aria-describedby={undefined} onKeyDown={keys} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }} className="fixed inset-0 z-50 flex flex-col hud hud-solid shadow-float outline-none sm:inset-3">
+          <Comes kind="dialog" />
           <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5">
             <Dialog.Title asChild><h2 className="flex min-w-0 items-center"><Name who={whos[at.place]} /></h2></Dialog.Title>
             <Doing side={side} hidden={run.hidden} retries={run.retries} />
@@ -56,9 +60,10 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
           <div className="relative min-h-0 flex-1">
             {been.map((p) => {
               const k = sideAt(run, p.place, p.round), s = run.sides[k], on = p.place === at.place && p.round === at.round
-              return s ? <div key={k} aria-hidden={!on || undefined} className={cn("absolute inset-0", !on && "invisible")}><Output kind={run.kind} side={atTry(s, sees(k))} view={view} width={width} title={`Output ${letter(p.place)}${p.round ? `, answer ${p.round + 1}` : ""}, large`} zoom={ZOOMS[zoom]} roomy /></div> : null
+              return s ? <div key={k} aria-hidden={!on || undefined} className={cn("absolute inset-0", !on && "invisible")}><Output kind={run.kind} side={atTry(s, sees(k))} view={view} width={width} title={`Output ${letter(p.place)}${p.round ? `, answer ${p.round + 1}` : ""}, large`} zoom={ZOOMS[zoom]} roomy runs={on} /></div> : null
             })}
           </div>
+          {run.kind === "text" || n < 2 ? null : <Strip run={run} width={width} round={at.round} place={at.place} onPlace={(p) => go(p - at.place, 0)} />}
           {run.kind === "text" ? null : <Verdict side={side} at={sees(here)} onAt={(k) => setLooks((l) => { const { [here]: _, ...rest } = l; return k === side.earlier.length ? rest : { ...rest, [here]: k } })} />}
         </Dialog.Content>
       </Dialog.Portal>

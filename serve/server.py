@@ -583,6 +583,7 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
         lib.packs = packs_of(lib, a.model)
         expert_modes_of(lib, engine, Path(cfg["log"]).parent / "expert-modes", model_geometry(a))
     lib.writer = lora_writer_of(a, svc, lib, host, skills)
+    lib.tests_by = svc.helper.job("lora-tests", lambda: svc.model)
     lib.start_checks()
     if adapters:
         lib.prime()
@@ -619,7 +620,7 @@ def lora_writer_of(a, svc, lib, host: str, skills):
     from serve.engine import lora_writer
     jobs = {key: svc.helper.job(key, lambda: svc.model) for key in ("lora-about", "lora-alias")}
     ask = lambda key, effort, temperature, max_tokens, hub=None: dream.http_ask(host, a.port, jobs[key].turn, lambda: a.api_key, effort=effort,
-                                                                                temperature=temperature, max_tokens=max_tokens, hub=hub, what="Adapters and aliases")
+                                                                                temperature=temperature, max_tokens=max_tokens, hub=hub, what="Adapters and aliases", own=jobs[key].own)
     busy = dream.busy_of(svc)
     return lora_writer.Writer(lib, ask("lora-about", "none", 0.3, 400), ask("lora-alias", "low", 0.6, 8192), ask_own=ask("lora-about", "none", 0.3, 400, svc.background), jobs=jobs, skills=skills, free=lambda owner=False: busy(force=owner),
                               ready=lambda: svc.loaded() and getattr(svc.engine, "asleep", False) is not True and not svc.external_sleep)
@@ -643,17 +644,18 @@ def notes_of(a, svc):
     from serve import curator, dream, facts, note_search, note_spaces
     svc.note_spaces = spaces = note_spaces.Spaces(store, used=lambda: svc.lora_library.note_spaces() if getattr(svc, "lora_library", None) else {})
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
+    facts_by = svc.helper.job("notes-facts", lambda: svc.model)
     job = svc.helper.job("notes-curator", lambda: curator.model_of(svc, cfg.get("curator_model")))
     svc.curator = curator.Curator(store, dream.http_ask(host, a.port, job.turn, lambda: a.api_key,
                                                         effort=curator.EFFORT, temperature=curator.TEMPERATURE,
-                                                        max_tokens=curator.MAX_TOKENS, hub=svc.background, what="Notes: curator"), job=job, stores=spaces.all,
-                                  facts=facts.Splitter(*(dream.http_ask(host, a.port, svc.model, lambda: a.api_key, effort=effort, temperature=facts.TEMPERATURE,
+                                                        max_tokens=curator.MAX_TOKENS, hub=svc.background, what="Notes: curator", own=job.own), job=job, stores=spaces.all,
+                                  facts=facts.Splitter(*(dream.http_ask(host, a.port, facts_by.turn, lambda: a.api_key, effort=effort, temperature=facts.TEMPERATURE, own=facts_by.own,
                                                                         max_tokens=facts.MAX_TOKENS, hub=svc.background, what="Notes: facts") for effort in (facts.EFFORT, facts.CHECKED)), svc.fact_stores))
     asks = f"alias {cfg['curator_model']}, else {svc.model}" if cfg.get("curator_model") else f"base alias {svc.model}"
     print(tagged("engine", f"mini tools: notes curator on ({asks}, up to {curator.BATCH} notes a call, "
                            f"thinking {curator.EFFORT}, temperature {curator.TEMPERATURE:g}, poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s, {curator.MAX_TRIES} attempts)"), flush=True)
     job = svc.helper.job("notes-search", lambda: None)     # nobody, until the owner chooses
-    ask = dream.http_ask(host, a.port, job.turn, lambda: a.api_key, max_tokens=note_search.TOKENS, effort="none", temperature=note_search.TEMPERATURE)
+    ask = dream.http_ask(host, a.port, job.turn, lambda: a.api_key, max_tokens=note_search.TOKENS, effort="none", temperature=note_search.TEMPERATURE, own=job.own)
 
     def wire(one):
         one.on_inbox = svc.curator.wake
@@ -663,7 +665,7 @@ def notes_of(a, svc):
     svc.curator.start()
     if cfg["dream"]:
         job = svc.helper.job("notes-dream", lambda: svc.model)
-        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.turn, lambda: a.api_key, hub=svc.background), busy=dream.busy_of(svc), job=job,
+        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.turn, lambda: a.api_key, hub=svc.background, own=job.own), busy=dream.busy_of(svc), job=job,
                                 hub=svc.background, stores=spaces.all, **cfg["dream"])
         svc.dream.start()
         print(tagged("engine", f"mini tools: notes dream on ({cfg['dream']['window']} {cfg['dream']['tz']}, idle {cfg['dream']['idle_min']:g} min)"), flush=True)
@@ -677,7 +679,7 @@ def folds_of(a, svc):
     from serve import dream, folds
     path, busy = os.path.join(os.path.dirname(os.path.abspath(a.mini_tools_notes["path"])), "context.sqlite"), dream.busy_of(svc)
     try:
-        out = folds.Folds(svc, path, lambda: busy(requests=False))
+        out = folds.Folds(svc, path, lambda: busy(requests=False), svc.helper.job("chat-folds", lambda: None))
     except (OSError, sqlite3.Error) as exc:
         print(tagged("warning", f"context size Infinity is off: {path}: {exc}"), flush=True)
         return None
@@ -690,10 +692,14 @@ def guard_of(a, svc) -> None:
     if a.mock_engine or not a.decisions:
         return
     from serve import dream, web_guard
+    from serve.api.systemone import BUILT_IN
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     job = svc.helper.job("web-guard", lambda: None)        # nobody, until the owner chooses
-    ask = dream.http_ask(host, a.port, job.turn, lambda: a.api_key, max_tokens=web_guard.TOKENS, effort="none", temperature=0.0)
-    svc.system_tools.guard = web_guard.Guard(job, ask, web_guard.http_decide(host, a.port, lambda: a.api_key))
+    ask = dream.http_ask(host, a.port, job.turn, lambda: a.api_key, max_tokens=web_guard.TOKENS, effort="none", temperature=0.0, own=job.own)
+    svc.system_tools.guard = web_guard.Guard(job, ask, web_guard.http_decide(host, a.port, lambda: a.api_key, decider="web-check"))
+    for key in ("web-check", "agent-check"):
+        svc.helper.job(key, lambda: BUILT_IN)
+    svc.helper.job("thinking-pick", lambda: svc.decision_choice()[0] or BUILT_IN)
 
 
 def warm_of(a, svc, settings: str | None):
@@ -733,6 +739,9 @@ def train_of(a, router):
     from serve.compare.center import Center
     from serve.compare.check import BROWSER, Checker
     from serve.compare.store import Store
+    from serve.grounds.check import Check as GroundCheck
+    from serve.grounds.grounds import Grounds
+    from serve.grounds.store import Store as GroundStore
     from serve.request_log import RequestLog
     from serve.knowledge.center import KnowledgeCenter
     from serve.prepare import jail
@@ -746,6 +755,7 @@ def train_of(a, router):
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
         jailed = a.mini_tools_python or {}
         svc.comparisons = Center(Store(a.train["path"]), svc, router, host, a.port, key=lambda: a.api_key, check=Checker(jailed.get("venv"), jailed.get("browser") or BROWSER))
+        svc.grounds = Grounds(GroundStore(a.train["path"]), svc.comparisons, GroundCheck(svc.comparisons.check), svc.helper.job("compare-backgrounds", lambda: svc.model))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -756,12 +766,14 @@ def train_of(a, router):
         replica.gpu_tenant = svc.train.runner
         replica.engine.before_read = svc.train.runner.before_read
     if a.decisions and not a.mock_engine:
-        from serve.web_guard import http_answers
-        svc.knowledge.answers = http_answers(host, a.port, lambda: a.api_key, seconds=RANK_S)
+        from serve.web_guard import BUILT_IN, http_answers
+        svc.knowledge.answers = http_answers(host, a.port, lambda: a.api_key, seconds=RANK_S, decider="knowledge-rank")
+        svc.helper.job("knowledge-rank", lambda: BUILT_IN)
     if getattr(svc, "arch", None) in (None, TRAINED_ARCH):    # else the jobs wait until that model is in use again
         svc.train.start()
     svc.knowledge.start()
     svc.comparisons.start()
+    svc.grounds.start()
     print(tagged("engine", f"training jobs on ({a.train['path']}, trainer {a.train['module']})"), flush=True)
     return svc.train
 
@@ -1454,7 +1466,7 @@ def main() -> int:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
         services = list(router.services)
         closers = [s.train.close for s in services if s.train]     # first: the cards are the engine's again
-        closers += [s.comparisons.close for s in services if s.comparisons]
+        closers += [s.comparisons.close for s in services if s.comparisons] + [s.grounds.close for s in services if s.grounds]
         closers += [s.knowledge.close for s in services if s.knowledge]
         closers += [router.stop, httpd.shutdown]
         for s in router.engines:

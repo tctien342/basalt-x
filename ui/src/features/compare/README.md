@@ -11,9 +11,11 @@
 | `index.tsx` | The page: form, course in one line, grid of answers, one round at a time, the empty page |
 | `Composer.tsx`, `choices.tsx` | The form, its settings, and the line over the results |
 | `Column.tsx`, `Output.tsx`, `Large.tsx` | An answer, the head over the answers of an alias, what is shown of it, one with the whole window |
+| `Page.tsx`, `pictures.ts` | A page or drawing in its card: as far as it is written, then a picture of it, and "Run". Makes and keeps the pictures, and says which page runs |
+| `Thumbs.tsx` | The same pictures small, in the history and under the large view |
 | `Lists.tsx` | The queue and the history |
 | `Setting.tsx` | "All comparisons": what they do while another request runs, and the quiet line that says it |
-| `poster/` | "Share your comparison": `poster.ts` plans and draws the picture on a canvas, `stone.ts` its ground, `Share.tsx` the view |
+| `poster/` | "Share your comparison": `Share.tsx` the view, `poster.ts` plans the picture and draws what stands on the ground. Grounds: see below |
 
 - `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it. Which ones are hidden is kept in this browser only (`basalt.compare.views`).
 - Each connection begins with a snapshot, so after a lost one nothing is missed or doubled. An answer without news stays the same object and its column is not drawn again.
@@ -28,6 +30,27 @@
 - "Not fully checked" (`sound` null) is neither sound nor failed: nothing was found, but the page uses something the checker cannot try, and that is said.
 - Words of errors come from the model's page and are shown as text only.
 - Pages and drawings run only in the shut frames of `features/chat` (`live-view.tsx`; `still.ts` for the picture).
+- Every page has the same window, whatever the size of its card (`WINDOWS`: 1280 x 800 or 390 x 844), so that they can be compared and one picture serves all places. Only the large view gives a running page more room.
+- A finished page is a picture. It is drawn once, in a hidden frame that is then taken away, and kept by the hash of its code, its kind and its width: in memory, and in IndexedDB (`basalt.compare`, at most 400 or 150 MB, the one not used for longest goes first). The theme is no part of it: a page always stands on a light ground. Change `DRAWN` when they are drawn in another way. The server does not know them, so another browser draws its own.
+- "Run" puts the page itself over its picture. One runs at a time; it ends when it leaves the view, when another one runs and when the tab is hidden. One that moves shows its play mark always.
+- The whole console has no 3D ground while answers are shown (`useNoGround`).
 - The picture is made in the browser and sent nowhere. The same prompt always gives the same ground. One in which the answers would be too small gets taller than its shape. Its signature is drawn from `src/lib/mark.ts`.
+
+## Grounds of the shared picture
+
+| File in `poster/` | What it does |
+|---|---|
+| `ground.ts` | What a ground is told (`Spec`, `At`) and what is wrong with one that was drawn (`judged`) |
+| `grounds/` | Ours, a function each; `index.ts` is the list, `tools.ts` noise, veils, colours. `stone.ts`: the columns of basalt |
+| `run.ts`, `worker.ts` | Draws one away from the page's thread: ours in a worker, one by a model in a worker inside a shut frame |
+| `own.ts` | Those that a model writes, as the server has them (`serve/grounds`) |
+| `tiles.ts`, `GroundList.tsx` | The small demo pictures and the list of them |
+| `GroundDialog.tsx`, `WrittenBy.tsx` | A new one; its picture, code, changes and versions; who writes |
+
+- A ground is `(x, at) => ({ accent? })`: it paints the whole size, takes its chance from `at.random()` only, and stays calm where `at.away(px, py)` is small, as words stand there. A new one of ours: a function and a line in `index.ts`. Change `DRAWN` in `tiles.ts` when one is drawn in another way.
+- Whether the words are light or dark is read from the pixels under them, never told by the ground. The colours of the cards follow from that (`styleOf`).
+- A program by a model is a stranger's: its frame has no origin and no network, it finds none of the names of the page, it is ended after 5 seconds, and only pixels and one colour come out. The server wraps it the same way, so the lines of faults agree: change `script()` in both or in none.
+- The page looks at each new version once, in two shapes, and tells the server what it saw (`seen`). The kinds are in `Fault`; each text is a sentence that a model can act on. The limits are loose on purpose, as every fault costs a run of the model.
+- Who writes them and how often a fault is mended is one setting on the server, the same as on the Engine page; one ground may have its own.
 
 Look at it without a server: `dev/compare.html` (see `ui/README.md`). Tests: `__tests__/`, on the made-up server of `dev/compare-server.ts`.

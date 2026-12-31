@@ -146,7 +146,7 @@ class Advisor:
             with self.train.runner.call(cancel, "Training: advisor"), self.train.background(cancel, JOB, "the advisor reads a training job") as why:
                 if not why:
                     try:
-                        return self.train.call(alias, messages, cancel, max_tokens=TOKENS, effort="medium", temperature=0.3, schema=SCHEMA)
+                        return self.job.through(self.train.call)(alias, messages, cancel, max_tokens=TOKENS, effort="medium", temperature=0.3, schema=SCHEMA)
                     except Cancelled:
                         why = "a request of yours came first"
             if time.monotonic() > end:

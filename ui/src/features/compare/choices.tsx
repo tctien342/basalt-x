@@ -2,7 +2,7 @@
 import { IconCode, IconDeviceDesktop, IconDeviceMobile, IconLetterCase, IconVector } from "@tabler/icons-react"
 
 import { Segmented } from "@/components/ui/segmented"
-import type { Width } from "@/features/chat/live-view"
+import type { Width } from "@/features/chat/live-page"
 import type { Kind } from "./domain"
 import type { View } from "./Output"
 

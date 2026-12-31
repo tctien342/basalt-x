@@ -1,6 +1,7 @@
 import { useState } from "react"
 
 import { api } from "@/api/client"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { Confirm } from "@/components/ui/overlay"
 import { Field } from "@/components/ui/fields"
 import { Select, SelectMany } from "@/components/ui/select"
@@ -40,6 +41,7 @@ export function ThinkingModes({ defaults, base, switchable, onChange }: { defaul
           </Field>
         ) : null}
       </div>
+      {auto && auto.by !== "model" ? <WhoDoes jobs={["thinking-pick"]} /> : null}
       <Confirm open={!!ask} onOpenChange={(o) => { if (!o) setAsk(null) }} title="Turn on “Change thinking without reading again” too?" danger={false} action="Turn both on"
         description="Auto tells the model its mode inside a running chat, which needs that switch. It is off for this alias."
         onConfirm={() => { const { thinking_switch: _, ...rest } = defaults; set({ by: ask! }, rest) }} />

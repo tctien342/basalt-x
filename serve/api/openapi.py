@@ -10,6 +10,8 @@ serves /openapi.json.
 """
 from __future__ import annotations
 
+from serve.api.systemone import BUILT_IN, DECIDERS
+
 OPENAPI = "3.1.0"
 
 
@@ -21,7 +23,7 @@ _LIMITS = {"timeout_s": {"type": ["integer", "null"], "minimum": 1, "maximum": 8
 _DECIDER = {"type": "string", "description": "a decision arm of the config, or any alias the server serves: it decides with its adapters, knowledge packs and "
                                              "list of experts, not with its instructions, notes, tools or thinking, and without a calibration. Absent: the one chosen "
                                              "on the Engine page, else the config's default arm"}
-_BUILT_IN = {"type": "string", "enum": ["built-in"], "description": "instead of `model`: the config's default arm, whatever is chosen on the Engine page"}
+_BUILT_IN = {"type": "string", "enum": [BUILT_IN, *DECIDERS], "description": "instead of `model`: the config's default arm, whatever is chosen for decisions on the Engine page, or a job of `/v1/helper`: the alias chosen for it, else that arm"}
 _DECISION_MODE = {"type": "string", "enum": ["quality", "performance"], "description": "absent: the live setting `decision-mode`, not the alias's own mode"}
 # Why the server closed the thinking itself; absent when it ended on its own
 _WRAP_UP = {"type": "string", "enum": ["budget", "loop"],

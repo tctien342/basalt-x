@@ -52,7 +52,7 @@ export function inset(edge: Point[], by: number): Point[] {
   return out
 }
 /** With its corners taken off a little: stone, not glass. */
-export function trace(x: CanvasRenderingContext2D, edge: Point[], round = 0): void {
+export function trace(x: CanvasPath & { beginPath(): void }, edge: Point[], round = 0): void {
   x.beginPath()
   if (edge.length < 3) return
   if (!round) { edge.forEach((p, i) => (i ? x.lineTo(...p) : x.moveTo(...p))); x.closePath(); return }

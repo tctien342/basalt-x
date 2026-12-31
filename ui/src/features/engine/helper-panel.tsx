@@ -3,29 +3,35 @@ import { useState } from "react"
 import { Link } from "react-router"
 
 import { api, ApiError } from "@/api/client"
+import { Avatar } from "@/components/avatar"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Select } from "@/components/ui/select"
 import { Confirm, Modal } from "@/components/ui/overlay"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
+import { aliasLooks, type AliasesData } from "@/features/models/domain"
+import { lookOf, type Look as Avatars } from "@/lib/avatar"
+import { kept } from "@/lib/find"
 import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { ADVISES, ADVISOR, doer, fieldsOf, HELPER, helperText, lastText, specOf, troubleText, tryText, wrongNumbers, type Endpoint, type Fields, type HelperState, type Job, type Look, type Tried } from "./helper"
+import { ADVISES, ADVISOR, areaOf, doer, fieldsOf, HELPER, helperText, lastText, nameOf, ownText, specOf, troubleText, tryText, wrongNumbers, type Endpoint, type Fields, type HelperState, type Job, type Look, type Tried } from "./helper"
 
 const useHelper = () => usePoll("helper", async () => (await api.helper.state()) as HelperState, { intervalMs: 15_000 })
+const LIST = "engine-jobs", MANY = 8           // more than these can be searched
 const errorsOf = (e: unknown) => (e instanceof ApiError ? (e.data as { errors?: Record<string, string> } | null)?.errors : undefined) ?? {}
 
 /** For the pages whose jobs these are: who does them, and the way to change it. Nothing on an older server. */
 export function WhoDoes({ jobs }: { jobs: string[] }) {
-  const { data } = useHelper(), rows = data?.jobs.filter((j) => jobs.includes(j.key)) ?? []
+  const { data } = useHelper(), rows = data?.jobs?.filter((j) => jobs.includes(j.key)) ?? []
   if (!data || !rows.length) return null
   return (
     <p className="text-sm text-pretty text-fg-3">
-      {rows.map((j) => `${j.label.replace(/^\w+: /, "").replace(/^./, (c) => c.toUpperCase())}: ${doer(data, j)}.`).join(" ")}{" "}
-      <Link to="/engine/settings?open=helper" className="rounded-sm underline underline-offset-3 hover:text-fg">Change it on the Engine page</Link>
+      {rows.map((j) => `${nameOf(j)}: ${doer(data, j)}.`).join(" ")}{" "}
+      <Link to="/engine/settings?open=helper" onClick={() => kept.set(LIST, areaOf(rows[0]))} className="rounded-sm underline underline-offset-3 hover:text-fg">Change it on the Engine page</Link>
     </p>
   )
 }
@@ -52,14 +58,43 @@ function Server({ who, now, away, onChange, onRemove }: { who: Who; now: Endpoin
   )
 }
 
+function Row({ j, data, look, now, busy, choose }: { j: Job; data: HelperState; look?: Avatars; now: number; busy: boolean; choose(who: string): void }) {
+  const h = data.helper, trouble = troubleText(j, now), own = ownText(j), last = lastText(j, now), can = j.quick ? data.deciders ?? data.aliases : data.aliases
+  const gone = j.choice && j.choice !== HELPER && j.choice !== ADVISOR && !data.aliases.includes(j.choice)
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5">
+      <div className="min-w-52 flex-1">
+        <p className="font-medium">{nameOf(j)} {j.choice ? <Badge>Not default</Badge> : null}</p>
+        <p className="text-sm text-pretty text-fg-3">{j.does}{own ? ` ${own}` : ""}</p>
+        {last ? <p className="text-sm text-fg-3">{last}</p> : null}
+        {trouble ? <p className="text-sm text-pretty text-warn [overflow-wrap:anywhere]">{trouble}</p> : null}
+        {gone ? <p className="text-sm text-pretty text-warn">{j.choice} is not served now, so {doer(data, j)} does it.</p> : null}
+      </div>
+      <div className="flex w-68 max-w-full items-center gap-2">
+        <Avatar look={look} size={24} />
+        <Select aria-label={`Who does ${j.label}`} className="min-w-0 flex-1" value={j.choice ?? ""} disabled={busy} onChange={choose} options={[
+          { value: "", title: `Default: ${j.default ?? (j.plain || "off")}`, about: j.default ? "As the server is set, also when that changes." : j.plain ? "As long as you pick nobody." : "Nobody does this until you pick one." },
+          ...((h && j.outside !== false) || j.choice === HELPER ? [{ value: HELPER, title: `Helper${h ? `: ${h.model}` : ""}`, about: "A small model on another machine: it leaves this engine free." }] : []),
+          ...(j.key === ADVISES && data.advisor ? [{ value: ADVISOR, title: `Advisor: ${data.advisor.model}`, about: "The stronger model you gave for advice." }] : []),
+          ...(gone ? [{ value: j.choice!, title: j.choice!, about: "Not served now.", group: "Aliases of this engine" }] : []),
+          ...can.map((a) => ({ value: a, title: a, group: "Aliases of this engine" })),
+        ]} />
+      </div>
+    </li>
+  )
+}
+
 export function HelperPanel() {
   const feed = useHelper(), [open, setOpen] = useState<Who | null>(null), [removing, setRemoving] = useState<Who | null>(null), [busy, setBusy] = useState(""), [error, setError] = useState("")
+  const aliases = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as AliasesData, { intervalMs: 10_000 }), find = useFind(LIST, false)
   const title = "Helper model and small jobs", now = useNow(10)
   if (feed.error instanceof ApiError && feed.error.status === 404) return null
   if (!feed.data) {
     return <Panel title={title}>{feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>The helper could not be read: {message(feed.error)}</ErrorNote> : <Skeleton className="h-40" />}</Panel>
   }
-  const data = feed.data, h = data.helper
+  const data = feed.data, h = data.helper, looks = aliases.data ? aliasLooks(aliases.data) : null, many = data.jobs.length > MANY
+  const shown = many ? data.jobs.filter((j) => find.hit([j.label, j.does, doer(data, j)])) : data.jobs
+  const areas = [...new Set(shown.map(areaOf))].map((area) => ({ area, jobs: shown.filter((j) => areaOf(j) === area) }))
   const choose = async (j: Job, who: string) => {
     setBusy(j.key); setError("")
     try {
@@ -71,29 +106,19 @@ export function HelperPanel() {
     <Panel title={title} note="At once, and kept after a restart">
       <Server who="helper" now={h} away={data.away} onChange={() => setOpen("helper")} onRemove={() => setRemoving("helper")} />
       {data.advisor === undefined ? null : <Server who="advisor" now={data.advisor} away={!!data.advisor?.away} onChange={() => setOpen("advisor")} onRemove={() => setRemoving("advisor")} />}
-      <ul aria-label="Who does which job" className="divide-y divide-line">
-        {data.jobs.map((j) => {
-          const trouble = troubleText(j, now), gone = j.choice && j.choice !== HELPER && j.choice !== ADVISOR && !data.aliases.includes(j.choice)
-          return (
-            <li key={j.key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 last:pb-0">
-              <div className="min-w-52 flex-1">
-                <p className="font-medium">{j.label} {j.choice ? <Badge>Not default</Badge> : null}</p>
-                <p className="text-sm text-pretty text-fg-3">{j.does}</p>
-                {lastText(j, now) ? <p className="text-sm text-fg-3">{lastText(j, now)}</p> : null}
-                {trouble ? <p className="text-sm text-pretty text-warn [overflow-wrap:anywhere]">{trouble}</p> : null}
-                {gone ? <p className="text-sm text-pretty text-warn">{j.choice} is not served now, so {j.now} does it.</p> : null}
-              </div>
-              <Select aria-label={`Who does ${j.label}`} className="w-60 max-w-full" value={j.choice ?? ""} disabled={!!busy} onChange={(who) => void choose(j, who)} options={[
-                { value: "", title: j.default ? `Default: ${j.default}` : "Default: off", about: j.default ? "As the server is set, also when that changes." : "Nobody does this until you pick one." },
-                ...(h || j.choice === HELPER ? [{ value: HELPER, title: `Helper${h ? `: ${h.model}` : ""}`, about: "A small model on another machine: it leaves this engine free." }] : []),
-                ...(j.key === ADVISES && data.advisor ? [{ value: ADVISOR, title: `Advisor: ${data.advisor.model}`, about: "The stronger model you gave for advice." }] : []),
-                ...(gone ? [{ value: j.choice!, title: j.choice!, about: "Not served now.", group: "Aliases of this engine" }] : []),
-                ...data.aliases.map((a) => ({ value: a, title: a, group: "Aliases of this engine" })),
-              ]} />
-            </li>
-          )
-        })}
-      </ul>
+      <div className="flex flex-col gap-2 py-3">
+        <p className="text-sm text-pretty text-fg-3">An alias you pick works with all of its own settings: thinking, adapters, experts, instructions. What a job needs to be otherwise is said there.</p>
+        {many ? <ListSearch find={find} label="Search the jobs" shown={shown.length} of={data.jobs.length} /> : null}
+      </div>
+      {shown.length ? null : <NothingFound find={find} what="job" />}
+      {areas.map(({ area, jobs }) => (
+        <section key={area} aria-label={area} className="border-t border-line pt-3 pb-1">
+          <h3 className="text-sm font-medium text-fg-3">{area}</h3>
+          <ul className="divide-y divide-line">
+            {jobs.map((j) => <Row key={j.key} j={j} data={data} look={looks && j.now ? lookOf(looks, j.now) : undefined} now={now} busy={!!busy} choose={(who) => void choose(j, who)} />)}
+          </ul>
+        </section>
+      ))}
       {error ? <div className="mt-3"><ErrorNote>{error}</ErrorNote></div> : null}
       {open ? <ServerDialog who={open} now={(open === "helper" ? h : data.advisor) ?? null} onClose={() => setOpen(null)} refresh={feed.refresh} /> : null}
       {removing ? <Confirm open onOpenChange={(o) => { if (!o) setRemoving(null) }} title={`Remove the ${removing}?`} action={`Remove ${removing}`} description={`Its address and key are forgotten, and ${SAID[removing].removed}.`}

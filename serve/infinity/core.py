@@ -198,13 +198,13 @@ class Infinity:
         job = {"lo": lo, "limits": limits, "ends": fold.pieces(talk.rows, talk.sizes, lo, cut, b), "ledgers": [], "tries": 0, "from_log": 0, "fixed": b.fixed}
         return Work(self, talk, state, b, shown, size, self.store.begin(talk.keys, cut if cut and plain else len(talk.rows), cut, b.base, self.owner, job))
 
-    def settle(self, messages: list, base: int, fixed: int, model=None, tools: bool = True) -> Turn:
+    def settle(self, messages: list, base: int, fixed: int, model=None, tools: bool = True, alone: bool = False) -> Turn:
         """`turn`, with the folds done first that it cannot do without. Without a `model` the notes come from the log at once."""
         for _ in range(4):
             turn = self.turn(messages, base, fixed, tools)
             if not turn.sync or turn.work is None:
                 return turn
-            turn.work.run(model)
+            turn.work.run(model, alone=alone)
         turn.problem = turn.problem or f"the messages take {turn.tokens:,} tokens after folding"
         return turn
 
@@ -286,22 +286,22 @@ class Work:
     def abort(self, why: str) -> str:
         return self._go("abort", why=why)
 
-    def run(self, model=None, warm=None) -> str:
+    def run(self, model=None, warm=None, alone: bool = False) -> str:
         try:
             while self.state in machine.WORKING:
-                self.step(model, warm)
+                self.step(model, warm, alone)
         except Lost:
             return "lost"
         return self.state
 
-    def step(self, model=None, warm=None) -> str:
-        """The state after it. `store.Lost`: another request goes on with this fold."""
+    def step(self, model=None, warm=None, alone: bool = False) -> str:
+        """The state after it. `store.Lost`: another request goes on with this fold. `alone`: `model` has not read the conversation, so each question brings its part along."""
         job = self.row["job"]
         if self.state == "plan":
             return self._go("summarize")
         if self.state == "summarize":
             done = len(job["ledgers"])
-            return self._go("verify") if done == len(job["ends"]) else self._piece(job, job["ends"][done - 1] if done else job["lo"], job["ends"][done], model)
+            return self._go("verify") if done == len(job["ends"]) else self._piece(job, job["ends"][done - 1] if done else job["lo"], job["ends"][done], model, alone)
         if self.state == "verify":
             cut = self.row["cut"]
             try:
@@ -320,7 +320,7 @@ class Work:
             return self._go("ready")
         return self.state
 
-    def _piece(self, job: dict, lo: int, hi: int, model) -> str:
+    def _piece(self, job: dict, lo: int, hi: int, model, alone: bool) -> str:
         rows, b, count = self.talk.rows[lo:hi], self.b, self.home.count
         if model is None or job["tries"] >= TRIES:
             ledger = summary.from_log(rows, lo, hi, count, b.node - 100)        # its title and marks stand in the note too
@@ -331,7 +331,7 @@ class Work:
             wrong = next((r["why"] for r in reversed(job.get("refused", [])) if r["part"] == part), "") if job["tries"] else ""
             spill = lambda text, seq: render.clip(text, b.spill, f"m{seq}", count)
             question = lambda shown: summary.ask(rows, lo, hi, limit, tasks, rules, spill, shown, wrong)
-            asked = question(self.shown if self.size <= b.hard else None)
+            asked = question(self.shown if self.size <= b.hard and not alone else None)
             if self.size + count(asked["messages"][-1]["content"]) + limit > b.hard + b.out and len(asked["messages"]) > 1:
                 asked = question(None)                                      # the index of very many short messages does not fit behind them
             self._go("summarize", job={**job, "tries": job["tries"] + 1})       # before the call: one that never ends counts as well

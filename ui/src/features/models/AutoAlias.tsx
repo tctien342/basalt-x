@@ -5,6 +5,7 @@ import { IconCheck, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { Outcome, Progress, Rows } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
@@ -22,10 +23,11 @@ export function AutoDialog({ first = "", onClose, onStarted }: { first?: string;
   }
   return (
     <Modal size="medium" open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="Auto generate an alias"
-      description="Say what the alias is for. The base model picks adapters, writes the instructions and tries it. The result is a testing alias, which clients do not see until you make it live."
+      description="Say what the alias is for. The model picks adapters, writes the instructions and tries it. The result is a testing alias, which clients do not see until you make it live."
       footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" disabled={busy || !text.trim()} onClick={() => void start()}>Confirm</Button></>}>
       <Textarea aria-label="What the alias is for" autoFocus rows={5} maxLength={MAX_DESCRIPTION} className="field-sizing-content max-h-72 min-h-32"
         placeholder="For example: a patient maths tutor for secondary school pupils who answers in the pupil's language." value={text} onChange={(e) => setText(e.target.value)} />
+      <div className="mt-2"><WhoDoes jobs={["lora-alias"]} /></div>
       {error ? <p role="alert" className="mt-2 text-sm text-err">{error}</p> : null}
     </Modal>
   )

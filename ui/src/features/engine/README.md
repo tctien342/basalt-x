@@ -43,8 +43,10 @@ picture with what goes on now; the playhead crosses what is shown in 8 s, stands
 The test prompt is always the same; its reply is let go of when the windows are measured, and when it is too short the measurement is switched off again, so that it does not go on with somebody else's reply.
 
 `helper-panel.tsx` (logic in `helper.ts`; server side `serve/helper.py`) sets up the helper model and chooses, job by job, the helper or an alias; a job
-changes at once. The token is typed there only and never comes back. `WhoDoes` names the choice on the pages of the jobs (Knowledge, Notes).
-The chat's `set_job_model` changes a job after approval; the helper itself is set up on the page only.
+changes at once. The jobs stand by area (the label before its colon), with a search when there are more than `MANY` and the avatar of who does each. A
+job says what it needs to be otherwise than the alias has it (`ownText`), and offers only who can do it. The token is typed there only and never comes back.
+`WhoDoes` names the choice on the pages where such a job is started (Knowledge, Notes, Training, an alias's Try it, Context and Thinking, Auto generate); its
+link opens the list at that area. The chat's `set_job_model` changes a job after approval, but not those that check the chat itself (`GUARDS` in chat/tools.ts); the helper itself is set up on the page only.
 
 `search-panel.tsx` (server side `serve/web_tools.py`) sets the address and token the chat searches the web with, in the group Access; saving asks every source behind it once and shows which ones the chat can choose.
 

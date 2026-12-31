@@ -83,7 +83,7 @@ class Scripted(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.hub, self.names = Background(), {n: variant(n, defaults=(("temperature", 0.6), ("reasoning_effort", "low"))) for n in ("a", "b", "c")}
-        self.svc = types.SimpleNamespace(model="flash", background=self.hub, variants=lambda: self.names, engine=types.SimpleNamespace(can_hold=True, slots_for=lambda _: list(range(self.slots))))
+        self.svc = types.SimpleNamespace(model="flash", background=self.hub, variants=lambda: self.names, decision_aliases=lambda: {}, engine=types.SimpleNamespace(can_hold=True, slots_for=lambda _: list(range(self.slots))))
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Script)
         self.httpd.hub, self.httpd.svc, self.httpd.asked, self.httpd.gate, self.httpd.pace = self.hub, self.svc, [], threading.Event(), 0.0
         self.httpd.gate.set()

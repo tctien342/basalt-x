@@ -3,13 +3,14 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { cn } from "cn"
 
 import { Code } from "@/features/chat/block"
-import { LiveView, type Width } from "@/features/chat/live-view"
+import type { Width } from "@/features/chat/live-page"
 import { Markdown } from "@/features/chat/markdown"
 import { Segmented } from "@/components/ui/segmented"
 import { Lines } from "@/features/script/Code"
 import { diffLines } from "@/features/script/domain"
 import { shortened } from "@/features/templates/Diff"
 import { changesOf, codeOf, fileFault, isOver, placesSaid, type Kind, type Side } from "./domain"
+import { Page } from "./Page"
 
 export type View = "shown" | "code"
 
@@ -42,7 +43,7 @@ function Scroller({ writing, mark, children, className }: { writing: boolean; /*
   )
 }
 
-export function Output({ kind, side, view, width, title, zoom, roomy = false }: { kind: Kind; side: Side; view: View; width: Width; title: string; zoom?: number; /** It has the whole window. */ roomy?: boolean }) {
+export function Output({ kind, side, view, width, title, zoom, roomy = false, runs = roomy }: { kind: Kind; side: Side; view: View; width: Width; title: string; zoom?: number; /** It has the whole window. */ roomy?: boolean; /** Its page runs by itself. */ runs?: boolean }) {
   const writing = !isOver(side.state) && side.state !== "checks", code = useMemo(() => codeOf(side.text, kind, writing), [side.text, kind, writing])
   const fault = useMemo(() => (kind === "svg" && !writing && code ? fileFault(code) : ""), [kind, writing, code])
   // while a retry has no file yet, what there was before it is what there is
@@ -88,15 +89,15 @@ export function Output({ kind, side, view, width, title, zoom, roomy = false }: 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
-        {sheets.map((t, k) => <Sheet key={`${side.go}.${t.at}`} at={t.at} onSeen={onSeen} source={t.code} writing={writing && t.at === top} picture={kind === "svg"} width={width} zoom={zoom} title={t.at === top ? title : `${title}, try ${Math.floor(t.at) + 1}`} className={cn("absolute inset-0", k > 0 && "opacity-0")} />)}
+        {sheets.map((t, k) => <Sheet key={`${side.go}.${t.at}`} at={t.at} onSeen={onSeen} source={t.code} writing={writing && t.at === top} kind={kind} width={width} zoom={zoom} large={runs && t.at === top} title={t.at === top ? title : `${title}, try ${Math.floor(t.at) + 1}`} className={cn("absolute inset-0", k > 0 && "opacity-0")} />)}
       </div>
       {fault ? <p role="status" className="line-clamp-2 border-t border-line px-3 py-1.5 text-xs text-warn" title={fault}>It would not open as a file of its own: {fault}</p> : null}
     </div>
   )
 }
 /** One try as it is drawn. It is said to be seen when its own cover has faded, so that it can take the place of another at once. */
-function Sheet({ at, onSeen, ...rest }: { at: number; onSeen(at: number): void } & Omit<ComponentProps<typeof LiveView>, "onSeen">) {
+function Sheet({ at, onSeen, ...rest }: { at: number; onSeen(at: number): void } & Omit<ComponentProps<typeof Page>, "onSeen">) {
   const [seen, setSeen] = useState(false), shows = useCallback(() => setSeen(true), [])
   useEffect(() => { if (!seen) return; const t = setTimeout(() => onSeen(at), 220); return () => clearTimeout(t) }, [seen, onSeen, at])
-  return <LiveView {...rest} onSeen={shows} />
+  return <Page {...rest} onSeen={shows} />
 }

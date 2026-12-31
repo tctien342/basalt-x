@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import type { Compare } from "../store"
 import { server, settle } from "./server"
 
-Object.assign(globalThis, { ResizeObserver: class { observe() {} disconnect() {} }, IntersectionObserver: class { observe() {} disconnect() {} } })
+Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} } })
 const real = await import("../store")
 let now = real.createCompare({ client: server().client })
 const { useSyncExternalStore } = await import("react")

@@ -26,7 +26,7 @@ from serve.train.store import Invalid
 
 
 def aliases(*names):
-    return mock.Mock(variants=lambda: {n: mock.Mock(refused=None) for n in names} | {"broken": mock.Mock(refused="no file")})
+    return mock.Mock(variants=lambda: {n: mock.Mock(refused=None) for n in names} | {"broken": mock.Mock(refused="no file")}, decision_aliases=lambda: {n: None for n in names if n != "looped"})
 
 
 class Base(unittest.TestCase):
@@ -158,6 +158,28 @@ class Jobs(Base):
         self.assertEqual(job.alias(), "uncen")
         self.helper.services = [aliases("base")]                                            # no longer served
         self.assertEqual(job.alias(), "base")
+
+    def test_what_a_job_says_itself(self):
+        says = {"effort": "low", "temperature": 0.6, "max_tokens": 900}
+        for key, kept in (("lora-alias", {}), ("knowledge-checker", {"temperature": 0.6}), ("web-guard", says)):
+            job = self.helper.job(key, lambda: "base")
+            self.assertEqual(job.own(job.alias(), says), says)                              # nobody chose: as before
+            self.helper.save({"jobs": {key: "uncen"}})
+            self.assertEqual({k: v for k, v in job.own(job.alias(), says).items() if v is not None}, kept)
+            asked = mock.Mock()
+            job.through(asked)("uncen", [], None, temperature=0.6, schema={})
+            self.assertEqual({k: v for k, v in asked.call_args.kwargs.items() if v is not None}, {"schema": {}, **({"temperature": 0.6} if kept else {})})
+
+    def test_only_what_can_do_a_job_is_taken(self):
+        self.helper.services = [aliases("base", "looped")]
+        self.helper.job("web-check", lambda: "built-in")
+        self.helper.job("train-judge", lambda: "base")
+        self.assertEqual(self.helper.shown()["deciders"], ["base"])
+        for jobs in ({"web-check": "looped"}, {"train-judge": helper.HELPER}):
+            with self.assertRaises(Invalid) as e:
+                self.helper.save({"helper": self.spec, "jobs": jobs})
+            self.assertEqual(list(e.exception.errors), list(jobs))
+        self.assertEqual([j["now"] for j in self.helper.save({"jobs": {"web-check": "base"}})["jobs"]], ["base", "base"])
 
     def test_away_and_back(self):
         job = self.choose("train-rows")

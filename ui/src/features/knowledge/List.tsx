@@ -45,7 +45,7 @@ export function KnowledgeList() {
         </Panel>
       )}
       {data.sources.some(hasPassages) ? <TrySearch /> : null}
-      <WhoDoes jobs={["knowledge-reader", "knowledge-writer", "knowledge-checker"]} />
+      <WhoDoes jobs={["knowledge-reader", "knowledge-writer", "knowledge-checker", "knowledge-rank"]} />
       <Packs find={find} />
     </div>
   )

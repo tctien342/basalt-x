@@ -2,11 +2,8 @@
 (check.py), kept in a Store and told to whoever watches. The contract of the API: README.md. Stdlib only."""
 from __future__ import annotations
 
-import contextlib
-import http.client
 import json
 import secrets
-import socket
 import statistics
 import threading
 import time
@@ -14,10 +11,10 @@ import weakref
 from pathlib import Path
 
 from serve import ROOT
-from serve.background import HEADER, HELD_S
 from serve.compare import check as checks
 from serve.compare import patch as patches
 from serve.compare import spec as specs
+from serve.compare.ask import Refused, Trouble, stream
 from serve.engine.lora import ALIAS_SAMPLING
 from serve.service_core import GREEDY_DROPS
 from serve.train.manager import Conflict
@@ -34,14 +31,6 @@ OVER = ("done", "stopped", "failed")
 WAS = ("display", "about", "purpose", "avatar", "instructions", "skills", "defaults")
 TEXTS = ("thinking", "text", "patch")
 NO_FIGURES = {"tokens": None, "thinking_tokens": None, "answer_tokens": None, "prompt_tokens": None}
-
-
-class Refused(Exception):
-    """The server will not answer this."""
-
-
-class Trouble(Exception):
-    """It could not now; it may later."""
 
 
 class Run:
@@ -77,6 +66,7 @@ class Center:
         self.known = weakref.WeakValueDictionary()
         self.paused, self.closing, self.running, self.thread = store.fact("paused") == "1", False, None, None
         self.setting = {**specs.SETTING, **json.loads(store.fact("setting") or "{}")}
+        self.followers = []                             # called after `setting` or `paused` has changed: other work under the same rules (serve/grounds)
         self._limit()
         with self.cv:
             self.queue = [self._live(ident) for ident in store.waiting()]
@@ -171,7 +161,7 @@ class Center:
         self._look()
         self.cv.notify_all()
 
-    def _closed(self) -> bool:
+    def closed(self) -> bool:
         return self.router is not None and self.router.takes_none()
 
     # -- what is shown --
@@ -193,7 +183,7 @@ class Center:
             shown = [self._state(live, live.answers[n]) for n in live.runs]
             if self.paused:
                 return "paused", "hand", None
-            if self._closed():
+            if self.closed():
                 return "running", "engine", None
             if live.held is not None or shown and all(s == ("paused", "busy") for s in shown):
                 return "running", "busy", None
@@ -203,7 +193,7 @@ class Center:
         if state == "queued":
             line = [x for x in self.queue if x is not self.running]
             place = line.index(live) + 1 if live in line else None
-            why = "hand" if self.paused else "model" if not self._mine(live) else "queue" if self.running is not None or place != 1 else "engine" if self._closed() else None
+            why = "hand" if self.paused else "model" if not self._mine(live) else "queue" if self.running is not None or place != 1 else "engine" if self.closed() else None
             return "queued", why, place
         return state, None, None
 
@@ -264,7 +254,7 @@ class Center:
             return {"paused": self.paused, "setting": self.shown_setting(), "running": self._live_row(self.running) if self.running else None, "waiting": [self._live_row(x) for x in self.queue if x is not self.running]}
 
     # -- adding --
-    def _served(self, name: str) -> str | None:
+    def served(self, name: str) -> str | None:
         v = self.svc.variants().get(name)
         return "this server has no such alias" if v is None else v.refused
 
@@ -282,7 +272,7 @@ class Center:
         files, wrong, good = [], {}, []
         for i, spec in enumerate(asked):
             try:
-                good.append(specs.checked(spec, self._served))
+                good.append(specs.checked(spec, self.served))
                 try:
                     files.append([self._file(part) for part in good[-1]["files"]])
                 except (KeyError, ValueError) as exc:
@@ -370,6 +360,7 @@ class Center:
                 call.pause(on)
             self._look()
             self.cv.notify_all()
+        self._follow()
 
     def skip(self) -> None:
         """The next one goes on in place of the one that runs, which comes behind it."""
@@ -454,8 +445,18 @@ class Center:
                     run.call.look()
             self._look()
             self.cv.notify_all()
+        self._follow()
         self._tell()            # it may wait for the engine
         return self.shown_setting()
+
+    def _follow(self) -> None:
+        for follow in self.followers:
+            follow()
+
+    def measures(self) -> bool:
+        """Whether speeds are being measured, which other work would disturb."""
+        live = self.running
+        return live is not None and live.head["asked"]["order"] == "measured" and not self.paused
 
     def stop(self, ident: str, n: int | None = None) -> None:
         """One answer, or all that are not over."""
@@ -545,7 +546,7 @@ class Center:
         if self.running is None and not self.paused:
             if (live := next((x for x in self.queue if self._mine(x)), None)) is None:
                 return None
-            if self._closed():
+            if self.closed():
                 return 1.0
             self.running = live
             self._begin(live)
@@ -559,7 +560,7 @@ class Center:
             return 0.0
         if self.paused:
             return LOOK_S if live.runs else None
-        if self._closed():
+        if self.closed():
             return LOOK_S if live.runs else 1.0
         for a in sorted(live.answers, key=lambda a: (a["try"] == 1, a["n"])):       # one that is mended goes before those not begun
             if a["n"] in live.runs or a["state"] not in ("waiting", "checking"):
@@ -599,7 +600,7 @@ class Center:
                 if wanted() and run.cancel.is_set():        # the background hub dropped it
                     self._anew(live, a, "dropped")
                 elif wanted():
-                    times = live.failed.get(a["n"], (0, 0.0))[0] + (not self._closed() and not isinstance(exc, ConnectionRefusedError))
+                    times = live.failed.get(a["n"], (0, 0.0))[0] + (not self.closed() and not isinstance(exc, ConnectionRefusedError))
                     live.failed[a["n"]] = (times, self.clock() + AGAIN_S)
                     if times < ATTEMPTS:
                         self._anew(live, a, "dropped")
@@ -662,7 +663,7 @@ class Center:
 
     def _ask(self, live: Live, a: dict, run: Run, wanted) -> None:
         column = live.head["columns"][a["column"]]
-        if why := self._served(column["model"]):
+        if why := self.served(column["model"]):
             raise Refused(f"{column['model']}: {why}")
         changed, spent = self._changed(column), {k: n or 0 for k, n in a["figures"].items()}         # a patch that did not do counts too
         while not self._asked(live, a, run, wanted, changed, spent):
@@ -684,7 +685,7 @@ class Center:
                 self._save(live, a)
                 body = self._body(live, a)
                 run.began, run.first = time.monotonic(), None
-            finish, usage, timings = self._stream(body, call.id, live, a, run, wanted)
+            finish, usage, timings = stream(self.host, self.port, self.key(), body, call.id, run.cancel, lambda thinking, text: self._add(live, a, run, wanted, thinking, text))
         with self.cv:
             if not wanted():
                 return True
@@ -731,51 +732,6 @@ class Center:
         if got is not None:
             a.update(text=checks.fenced(got[0], kind), places=got[1], left_out=got[2])
         return got is not None
-
-    def _stream(self, body: dict, ident: str, live: Live, a: dict, run: Run, wanted) -> tuple[str, dict, dict]:
-        """(finish, usage, timings) once the whole answer has come; its text is added to `a` meanwhile."""
-        conn, done = http.client.HTTPConnection(self.host, self.port, timeout=1800 + HELD_S), threading.Event()
-
-        def hang_up():
-            while not done.is_set():
-                if run.cancel.wait(0.2):
-                    with contextlib.suppress(OSError, AttributeError):
-                        conn.sock.shutdown(socket.SHUT_RDWR)
-                    return
-        try:
-            conn.connect()
-            threading.Thread(target=hang_up, daemon=True).start()
-            key = self.key()
-            conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json", HEADER: ident, **({"Authorization": f"Bearer {key}"} if key else {})})
-            reply = conn.getresponse()
-            if reply.status != 200:
-                data = reply.read()
-                try:
-                    said = json.loads(data)["error"]["message"]
-                except (ValueError, KeyError, TypeError):
-                    said = data[:200].decode(errors="replace")
-                raise (Refused if reply.status in (400, 404, 413, 422) else Trouble)(str(said)[:500])
-            finish = usage = None
-            timings: dict = {}
-            for line in reply:
-                if not line.startswith(b"data: ") or line.startswith(b"data: [DONE]"):
-                    continue
-                part = json.loads(line[6:])
-                if "error" in part:
-                    raise Trouble(str((part["error"] or {}).get("message", part["error"]))[:500])
-                usage, timings = part.get("usage") or usage, part.get("timings") or timings
-                for choice in part.get("choices") or ():
-                    finish = choice.get("finish_reason") or finish
-                    delta = choice.get("delta") or {}
-                    thinking, text = delta.get("reasoning_content") or "", delta.get("content") or ""
-                    if thinking or text:
-                        self._add(live, a, run, wanted, thinking, text)
-            if finish is None or usage is None:
-                raise Trouble("the answer broke off")
-            return finish, usage, timings
-        finally:
-            done.set()
-            conn.close()
 
     def _add(self, live: Live, a: dict, run: Run, wanted, thinking: str, text: str) -> None:
         with self.cv:

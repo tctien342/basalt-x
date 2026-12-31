@@ -46,25 +46,43 @@ NOT_CLAUDE = "Claude's output must not train another model: take another model"
 
 class Work(NamedTuple):
     key: str
-    label: str
+    label: str                      # "Area: what", grouped by the area on the page
     does: str
+    outside: bool = True            # whether the helper can do it, or only an alias of this server
+    own: tuple = ()                 # what the job says itself also to an alias that was chosen, of OURS: all else is the alias's
+    quick: bool = False             # one token (serve/api/systemone.py): an alias gives its adapters and experts, nothing else of it has a part
+    plain: str = ""                 # who does it when nobody was chosen and the default has no name
 
 
+OURS = ("effort", "temperature", "max_tokens")
+EXACT = ("temperature",)            # it judges, or keeps to a text: low
+WAITED = OURS                       # a reply waits for it: no thinking, and a short answer
 JOBS = (
-    Work("knowledge-reader", "Knowledge: reader", "Reads a source and lists its facts. This engine sorts them afterwards."),
+    Work("knowledge-reader", "Knowledge: reader", "Reads a source and lists its facts. This engine sorts them afterwards.", own=EXACT),
     Work("knowledge-writer", "Knowledge: writer", "Writes the sentences and questions that a fact is taught with."),
-    Work("knowledge-checker", "Knowledge: checker", "Compares every fact with its page and answers the questions."),
-    Work("data-script", "Scripts: ask()", "Answers what a script that prepares rows asks."),
+    Work("knowledge-checker", "Knowledge: checker", "Compares every fact with its page and answers the questions.", own=EXACT),
+    Work("knowledge-rank", "Knowledge: best passage", "Puts what a search of the sources found in order.", False, quick=True),
+    Work("data-script", "Scripts: ask()", "Answers what a script that prepares rows asks.", own=EXACT),
     Work("train-rows", "Training: example rows", "Writes training examples when a job asks for them."),
-    Work("train-prompts", "Training: test questions", "Writes the questions a trained adapter is tested with. The judging stays with this engine."),
+    Work("train-prompts", "Training: test questions", "Writes the questions a trained adapter is tested with."),
+    Work("train-judge", "Training: judge", "Compares the answers of a trained adapter, or of a new list of experts, with those of the base.", False, EXACT),
     Work("train-advisor", "Training: advisor", "Reviews the settings and data of a training job or knowledge pack when you or the chat ask it. It changes nothing."),
     Work("lora-about", "Adapters: descriptions", "Sums up an adapter's model card in one or two sentences."),
     Work("lora-alias", "Aliases: auto generate", "Designs an alias from your description."),
+    Work("lora-tests", "Aliases: test prompts", "Suggests questions to try an alias with.", False),
     Work("notes-curator", "Notes: curator", "Checks each new note before it is kept."),
     Work("notes-dream", "Notes: nightly dream", "Tidies the notes at night."),
-    Work("web-guard", "Web pages: guard", "Looks for orders to AI in the pages that aliases read with the web tool and in what the chat reads. This engine judges what it finds and cuts it out."),
-    Work("notes-search", "Notes: search in plain words", "Finds notes for a question. While somebody is chosen, a thinking chat can ask it too."),
+    Work("notes-facts", "Notes: facts", "Takes short facts out of the notes for the aliases that use them, and reads each one against its note again.", False, EXACT),
+    Work("notes-search", "Notes: search in plain words", "Finds notes for a question. While somebody is chosen, a thinking chat can ask it too.", own=WAITED),
+    Work("web-guard", "Web pages: guard", "Looks for orders to AI in the pages that aliases read with the web tool and in what the chat reads. This engine judges what it finds and cuts it out.", own=WAITED),
+    Work("web-check", "Web pages: check", "Judges each passage of such a page, and each address that an alias wants to open. Its limits were measured with the built-in one.", False, quick=True),
+    Work("agent-check", "Chat: changes by the agent", "Judges what the chat's agent wants to change when you let it act without asking. Its limits were measured with the built-in one.", False, quick=True),
+    Work("thinking-pick", "Chat: thinking on Auto", "Picks how much, and by which template, an alias on Auto thinks about a message. Its limits were measured with the built-in one.", False, quick=True),
+    Work("chat-folds", "Chat: Infinity", "Writes the notes that stand for the old part of a long chat. An alias reads that part anew, and one with less context than the chat's own is passed over.", False, WAITED,
+         plain="the alias of the chat"),
+    Work("compare-backgrounds", "Comparison: backgrounds", "Writes, changes and mends the backgrounds of the shared picture. A background may name another alias.", False),
 )
+WORKS = {w.key: w for w in JOBS}
 
 
 class Away(RuntimeError):
@@ -281,6 +299,22 @@ class Job:
     def __init__(self, helper: "Helper", key: str, default):
         self.helper, self.key, self.default = helper, key, default
 
+    def choice(self) -> str | None:
+        """Whom the owner chose, None for nobody."""
+        return self.helper.choice(self.key)
+
+    def choose(self, who: str | None) -> None:
+        """As the Engine page does it; Invalid by the job's key."""
+        self.helper.save({"jobs": {self.key: who}})
+
+    def own(self, alias: str | None, says: dict) -> dict:
+        """What a call of `alias` says itself, of `says` (OURS): all of it to who did it before anybody chose; None, the alias's own, where an alias was chosen and the job can do without."""
+        return says if alias != self.choice() else {**says, **{k: None for k in OURS if k not in WORKS[self.key].own}}
+
+    def through(self, call):
+        """`call`, a `serve.train.evaluate.Caller`, for this job."""
+        return lambda alias, messages, cancel, **says: call(alias, messages, cancel, **self.own(alias, says))
+
     def endpoint(self) -> Endpoint | None:
         """The helper or the advisor when it was chosen for this job, away or not."""
         return self.helper.endpoint(who) if (who := self.helper.choice(self.key)) in SAVED else None
@@ -352,6 +386,11 @@ class Helper:
     def aliases(self) -> list[str]:
         return list(dict.fromkeys(name for svc in list(self.services) for name, v in svc.variants().items() if v.refused is None))
 
+    def deciders(self) -> list[str]:
+        """Those of `aliases` that a quick decision may name."""
+        can = {name for svc in list(self.services) for name in svc.decision_aliases()}
+        return [name for name in self.aliases() if name in can]
+
     def endpoint(self, who: str = HELPER) -> Endpoint | None:
         got = self.saved.get(SAVED[who])
         if not got:
@@ -370,7 +409,7 @@ class Helper:
         for w in (names[k] for k in names if k in self.jobs):
             job = self.jobs[w.key]
             rows.append({**w._asdict(), "choice": self.choice(w.key), "default": job.default(), "now": self.choice(w.key) if job.outside() else job.alias(), "trouble": self.trouble.get(w.key), "last": self.last.get(w.key)})
-        return {**ends, "away": bool(ends["helper"] and ends["helper"]["away"]), "jobs": rows, "aliases": self.aliases()}
+        return {**ends, "away": bool(ends["helper"] and ends["helper"]["away"]), "jobs": rows, "aliases": self.aliases(), "deciders": self.deciders()}
 
     def _endpoint(self, spec, errors: dict) -> Endpoint | None:
         """`spec` {"url", "model"?, ...}: a key that is left out is the one saved for the same address."""
@@ -454,10 +493,14 @@ class Helper:
                     errors[key] = "no such job on this server"
                 elif who == ADVISOR and key != ADVISES:
                     errors[key] = "the advisor only reviews what is to be trained"
+                elif who in SAVED and not WORKS[key].outside:
+                    errors[key] = "an alias of this server"
                 elif who in SAVED and not new[SAVED[who]]:
                     errors[key] = f"set up {'a helper' if who == HELPER else 'an advisor'} first"
                 elif who is not None and who not in SAVED and who not in self.aliases():
                     errors[key] = "no such alias on this server"
+                elif who is not None and WORKS[key].quick and who not in self.deciders():
+                    errors[key] = "this alias makes no quick decisions"
                 new["jobs"][key] = who
             if errors:
                 raise Invalid(errors)

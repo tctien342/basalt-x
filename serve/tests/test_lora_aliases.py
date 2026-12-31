@@ -8,9 +8,11 @@ import threading
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 from serve.api import lora as lora_api
 from serve.engine import lora, lora_library as ll
+from serve.helper import Helper
 
 
 def registry() -> dict:
@@ -414,6 +416,16 @@ class Prompts(Base):
         self.assertIn("prose tests", prompt)
         self.assertIn("multilingual fix about", prompt)
         self.assertGreaterEqual(max_tokens, 256)
+
+    def test_prompts_by_the_alias_chosen_for_them(self):
+        said, helper = [], Helper()
+        self.lib._ask = lambda model, prompt, max_tokens, own: said.append((model, own(model, {"temperature": 0, "max_tokens": max_tokens, "effort": "none"}))) or '["One?", "Two?"]'
+        self.lib.tests_by = helper.job("lora-tests", lambda: "fam-base")
+        for who, model, says in ((None, "fam-base", {"temperature": 0, "max_tokens": 256, "effort": "none"}), ("fam-multi", "fam-multi", dict.fromkeys(("temperature", "max_tokens", "effort")))):
+            helper.saved = {"jobs": {"lora-tests": who}}
+            helper.services = [SimpleNamespace(variants=lambda: {"fam-multi": SimpleNamespace(refused=None)}, decision_aliases=dict)]
+            self.assertEqual(self.lib.test_prompts({"name": "fam-multi"}, 2)["prompts"], ["One?", "Two?"])
+            self.assertEqual(said[-1], (model, says))                       # all of the chosen alias holds
 
     def test_prompts_draft_adapters_and_line_fallback(self):
         self.answer = "```\n1. First prompt?\n2. Second prompt?\n- Third prompt?\n```"

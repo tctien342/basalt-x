@@ -2,6 +2,7 @@ import { useId } from "react"
 import { cn } from "cn"
 
 import { Switch } from "@/components/ui/fields"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { Segmented } from "@/components/ui/segmented"
 import { ClientSetup } from "./ClientSetup"
 import { BASES, cellsName, contextWords, sizeName, SIZES, stretchOf, whyNot, type Context, type ContextChoices, type Size } from "./context"
@@ -44,6 +45,7 @@ export function ContextSize({ model, value, can, onChange }: { model: string; va
           <Segmented label="Read at a time" value={String(value.base ?? BASES[0])} onChange={(b) => onChange({ size: "infinity", base: Number(b) })}
             options={BASES.filter((b) => b === value.base || !whyNot({ size: "infinity", base: b }, can)).map((b) => ({ value: String(b), label: cellsName(b) }))} />
           <p className="text-sm text-pretty text-fg-3">{whyNot({ size: "infinity", base: BASES[1] }, can) || "512K keeps about twice as much word for word."}</p>
+          <WhoDoes jobs={["chat-folds"]} />
         </div>
       ) : null}
       {stretch ? (

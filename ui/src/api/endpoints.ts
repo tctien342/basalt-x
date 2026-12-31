@@ -253,6 +253,14 @@ export const url = {
     answer: (id: string, n: number, verb: "stop" | "again") => `/v1/comparisons/${encodeURIComponent(id)}/answers/${n}/${verb}`,
   },
 
+  /** Backgrounds for the shared picture that a model writes (serve/grounds). */
+  grounds: {
+    list: () => "/v1/grounds",
+    setting: () => "/v1/grounds/setting",
+    one: (id: string, verb?: "change" | "mend" | "save" | "back" | "seen" | "stop" | "delete") => `/v1/grounds/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`,
+    version: (id: string, n: number) => `/v1/grounds/${encodeURIComponent(id)}/versions/${n}`,
+  },
+
   chat: {
     completions: () => "/v1/chat/completions",
     /** A message for a reply that runs. */

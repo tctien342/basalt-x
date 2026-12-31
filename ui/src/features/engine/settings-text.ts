@@ -82,7 +82,7 @@ const WORDS: Record<string, SettingText> = {
     when: "Performance suits sorting, filtering and routing. Choose Quality where the same question must get the same answer. A request can ask for either one. It holds for every alias that decides; an alias's own mode is not asked. With an expert list only the experts of the list that are on a card are used.",
   },
   "decision-alias": {
-    group: "speed", label: "Who makes quick decisions", line: "The alias that makes one-word decisions when a request names none. The checks of web pages and of the agent's changes always use the built-in one.",
+    group: "speed", label: "Who makes quick decisions", line: "The alias that makes one-word decisions when a request names none. The checks of web pages and of the agent's changes, and thinking on Auto, have a choice of their own under Helper model and jobs.",
     choices: {
       "built-in": ["Built in", "The one in the server's config, with its calibration if it has one."],
       "an alias": ["An alias", "Decides with its adapters and its expert list. Its instructions, notes, tools, own mode and automatic expert count (auto-384) are left out, and its chances are not calibrated."],
@@ -506,7 +506,7 @@ export const GROUPS: { id: GroupId; title: string; line: string; words?: string;
     return all && kept ? (all > kept ? `best ${kept} of ${all} compared` : `the first ${all} found, not compared`).replace(/^./, (c) => c.toUpperCase()) : ""
   } },
   { id: "guard", title: "Device guard", line: "Holds every device just below the heat at which it slows itself down, by letting the engine rest a little. The answers do not change.", words: "temperature heat throttle throttling cooling fan ram cpu gpu card ssd limit alarm rest" },
-  { id: "helper", title: "Helper model and jobs", line: "A second model, and who does which small job.", words: "helper model second jobs curator gate datasets questions alias token address" },
+  { id: "helper", title: "Helper model and jobs", line: "A second model, and who does which small job.", words: "helper model second jobs curator gate datasets questions alias token address judge facts infinity backgrounds guard decisions" },
   { id: "access", title: "Access", line: "The tokens for downloads from Hugging Face and GitHub, the web search of the chat, and the storage for files a model gives.", words: "s3 minio bucket file storage links web search internet address source router hugging face github token hf gated private download secret limit" },
   { id: "cards", title: "Model and cards", line: "What runs, on which hardware. All of it is fixed at the start.", words: "version commit driver address processor pcie quantisation hardware disk" },
 ]

@@ -951,7 +951,9 @@ class ServicePrompt:
         return bool(skills_mod.normalize_attached(meta.get("skills"))) and self._skills_library() is not None and self.system_tools.has("skills", meta)
 
     def alias_skill_runs(self) -> list[dict]:
-        """The alias's attached skills whose scripts can be run here: the owner's own, set to run, where that kind can run."""
+        """The alias's attached skills whose scripts can be run here: the owner's own, set to run, where that kind can run. None for a call of the server's own."""
+        if getattr(self.request_ctx, "background", None) is not None:
+            return []
         lib = self._skills_library()
         if lib is None:
             return []
@@ -995,7 +997,7 @@ class ServicePrompt:
         slow = [t["name"] for t in chosen.own if t.get("async")] + [f"{mini_batch.RUN_SKILL} with {e['name']}" for e in runs if e.get("async")]
         if slow and self.dialect.late_system and self.dialect.system_turn:
             chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, {"name": tool_prompt.JOB, "of": slow}))
-        if self.folds_chats():
+        if self.folds_chats() and getattr(self.request_ctx, "keep", True):
             chosen = got["mini_tools"] = chosen._replace(own=(*chosen.own, *({"name": name} for name in tool_prompt.PAST)))
         text, tool = tool_prompt.helper(chosen, got["mini_python"], notes, ctx, skills, got["mini_search"])
         return (text, tool, got) if tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"] else None
@@ -1050,6 +1052,8 @@ class ServicePrompt:
             except Exception as exc:                # noqa: BLE001 - never fails a request
                 print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
         meta = meta if isinstance(meta, dict) else {"instructions": "", "skills": [], "notes": True}
+        if (call := getattr(self.request_ctx, "background", None)) is not None:     # the server's own: what acts or remembers is the owner's
+            meta = self.system_tools.only(meta, call.tools)
         asked = getattr(self.request_ctx, "knowledge", None)
         return meta if asked is None else {**meta, "knowledge": asked}
 
@@ -1137,7 +1141,7 @@ class ServicePrompt:
         self.request_ctx.__dict__.pop("prepared", None)
         self.request_ctx.template_now = self._asked_template()
         tmp = self.system_tools.scratch
-        place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm and not look else None
+        place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm and not look and getattr(self.request_ctx, "keep", True) else None
         said = messages                                    # as the client sent them
         if not warm and not look:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)
@@ -1160,7 +1164,7 @@ class ServicePrompt:
         prepared, client = {"reasoning_effort": effort, **({"script_calls": waiting} if waiting else {}), **({"scratch": place} if place else {}), "sent_as": said}, None
         if mode.ran is not None:
             prepared.update(thinking_mode=mode.ran, thinking_switcher=mode.switcher)
-        switch = self._thinking_switch(messages, effective, mode.auto, mode.hints, keep=not look) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None
+        switch = self._thinking_switch(messages, effective, mode.auto, mode.hints, keep=not look and getattr(self.request_ctx, "keep", True)) if (mini or prefs or mode.auto) and not warm and self.switches_thinking() else None
         # with it the own part stays in the prompt of a reply that does not think, for the replies that do
         batch = self.batch_tool(mini == "python", self.request_context()) if mini and (switch or self.thinking_on(effective)) else None
         if batch:
@@ -1180,7 +1184,7 @@ class ServicePrompt:
                 own = "\n\n".join([instructions, *([ALIAS_FIRST, alias] if alias else []), *([preferences] if preferences else [])]).strip()
                 messages = [{"role": "system", "content": own, "own_part": True}, *messages]
                 tools = [*tool_prompt.private(tool, offers["mini_tools"]), *(tools or ())]
-                if self.warm is not None and not warm and not look and getattr(self.request_ctx, "template_asked", None) is None:     # (a try is no client's habit)
+                if self.warm is not None and not warm and not look and getattr(self.request_ctx, "template_asked", None) is None and getattr(self.request_ctx, "keep", True):     # (a try is no client's habit)
                     client = self.warm.used(self.request_model, (switch[0] or None) if switch else effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
             else:
                 # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request

@@ -185,8 +185,8 @@ def _decision_row(svc) -> dict:
     names = [n for n, v in svc.decision_aliases().items() if not v.hidden and v.refused is None]
     return _row(DECISION_KEY, "cpu", "Who makes quick decisions",
                 "The alias that makes the decisions that name none, with its adapters and its list of experts; not with its instructions, "
-                f"notes or tools. {BUILT_IN} is the config's own; it always makes the checks of web pages and of the agent's changes, "
-                "whose limits were measured with it.",
+                f"notes or tools. {BUILT_IN} is the config's own. The checks of web pages and of the agent's changes, and thinking on Auto, are jobs of the "
+                "helper's list, each with a choice of its own.",
                 name or BUILT_IN, BUILT_IN, type="choice", source="bridge",
                 choices=list(dict.fromkeys([BUILT_IN, *arms, *names, *([name] if name else [])])),
                 note=f"{name} cannot decide now ({why}): the built-in one does" if why else "")

@@ -4,6 +4,7 @@ import { IconChevronRight, IconUpload } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/fields"
@@ -205,6 +206,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
           {source === "none" ? (
             <form onSubmit={prepare} className="flex flex-col gap-4">
               <p className="text-sm text-pretty text-fg-3">For when you have no examples. The model writes them while the engine is idle; real examples of your own are better.</p>
+              <WhoDoes jobs={["train-rows"]} />
               {sizes}
               <div className="flex justify-end"><Button type="submit" variant={prepared ? "secondary" : "primary"} disabled={!!busy || preparing || !(Number(write) >= 1) || !(share_ > 0 && share_ <= 0.5)}>Write the data</Button></div>
             </form>
