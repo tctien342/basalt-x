@@ -204,6 +204,12 @@ export const url = {
   },
 
   /** LoRA training on this machine (serve/train). */
+  comparisons: {
+    list: (query: { ids?: string; q?: string; before?: string; limit?: number } = {}) => withQuery("/v1/comparisons", query),
+    one: (id: string) => `/v1/comparisons/${encodeURIComponent(id)}`,
+    act: (id: string, action: string) => `/v1/comparisons/${encodeURIComponent(id)}/${action}`,
+    queue: (action?: string) => `/v1/comparisons/queue${action ? `/${action}` : ""}`,
+  },
   train: {
     overview: () => "/v1/train",
     defaults: () => "/v1/train/defaults",

@@ -155,9 +155,9 @@ export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
 }
 
 /** Where a conversation lives: `start` what it begins with, `save` where it is kept, `status` who shows what it does. Without them it is the browser's one. */
-export interface Seat { start: Kept; /** `start` has only the end of the messages: so many come before them. */ before?: number | null; save(kept: Kept): void; status: { set(patch: Partial<Status>): void } }
+export interface Seat { start: Kept; /** `start` has only the end of the messages: so many come before them. */ before?: number | null; /** Its name on the server, which may change. */ id?(): string; save(kept: Kept): void; status: { set(patch: Partial<Status>): void } }
 
-export function createChat({ start = kept(), before = null, save: keep = setChat, status = chatStatus }: Partial<Seat> = {}) {
+export function createChat({ start = kept(), before = null, id, save: keep = setChat, status = chatStatus }: Partial<Seat> = {}) {
   let state: State = { ...start, waiting: start.waiting ?? [], before, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [], files: [], reading: 0 }
   let ctl: AbortController | null = null
   let answer: ((yes: ReadonlySet<string>) => void) | null = null, replied: ((answers: Answer[] | null) => void) | null = null
@@ -501,7 +501,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
             if (name === "tool_write") openPage()?.tool?.arriving?.(null)
             return load
           }
-          const got = await runTool(name, args, { signal: mine.signal, approve: yes, ask, tries, said, trust })
+          const got = await runTool(name, args, { signal: mine.signal, approve: yes, ask, tries, said, trust, chat: id?.() })
           if (!trust || !STRANGERS.has(name) || (isObj(got) && ("error" in got || got.declined)) || mine.signal.aborted) return got
           const found = await screen(toolContent(got, name), mine.signal)
           // what a tool has already changed is told whatever the text says

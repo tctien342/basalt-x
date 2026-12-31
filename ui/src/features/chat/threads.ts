@@ -74,6 +74,7 @@ export function createThreads() {
     t.chat = createChat({
       start,
       before,
+      id: () => t.id,
       save(k) {
         const said = k.messages !== t.last.messages, first = !t.last.messages.length
         // the start of a chat that grew too long was cut off

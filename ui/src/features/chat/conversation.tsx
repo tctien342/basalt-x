@@ -3,10 +3,7 @@
 import "./chat.css"
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { flushSync } from "react-dom"
-import {
-  IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconCheck,
-  IconChartBar, IconChevronRight, IconCode, IconCopy, IconCpu, IconFileText, IconGitFork, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconSitemap, IconStack2, IconTool, IconWorld,
-} from "@tabler/icons-react"
+import { IconActivity, IconAdjustmentsHorizontal, IconAlertTriangle, IconArrowDown, IconBan, IconBrain, IconChartBar, IconCheck, IconChevronRight, IconCode, IconColumns3, IconCopy, IconCpu, IconFileText, IconGitFork, IconNotebook, IconPencil, IconPlayerPause, IconRefresh, IconSearch, IconSitemap, IconStack2, IconTool, IconWorld } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
@@ -38,6 +35,7 @@ import { closedIn, partsOf } from "./stretches"
 import { INVERSE, isObj, type Obj } from "./tools"
 import { running, waiting } from "./waiting"
 import { SKILLS } from "./skills"
+import { COMPARED, comparedIds, Comparisons } from "./comparisons"
 import { changedSomething, parse, toolLine } from "./words"
 
 const QUESTIONS: [typeof IconActivity, string][] = [
@@ -347,6 +345,7 @@ function Thinking({ text, seconds, running = false }: { text: string; seconds?: 
 }
 
 function toolIcon(name: string) {
+  if (name.includes("comparison")) return <IconColumns3 />
   if (name.startsWith("web_")) return <IconWorld />
   if (name === "search_knowledge") return <IconSearch />
   if (name.includes("note")) return <IconNotebook />
@@ -428,6 +427,7 @@ const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message
       {message?.meta?.by && line.tone !== "failed" ? <p className="pl-6 text-sm text-fg-3">{message.meta.by === "auto" ? (name === "web_fetch" ? "Read without asking: the address fits your question." : "Ran without asking: you had asked for it.") : "Ran without asking: approvals are off."}</p> : null}
       {message?.meta?.screened === "unsure" ? <p className="pl-6 text-sm text-fg-3">This text may hold orders to the assistant. You are asked before it changes anything.</p> : null}
       <Pages name={name} result={result} />
+      {COMPARED.has(name) && line.tone === "ok" ? <Comparisons ids={comparedIds(result)} /> : null}
       {undone ? <p role="status" className="flex items-center gap-2 pl-6 text-sm text-fg-3"><IconCheck aria-hidden="true" className="size-4" />{undone}</p> : null}
       <Fold open={open} className="pl-6">
         <div className="mt-1.5 grid gap-2">

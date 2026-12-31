@@ -3,11 +3,13 @@
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `slow=2000`: every answer takes so many ms; `broken`: a try fails until the
  * assistant has repaired the tool; `try=8000`: a try takes so long; `away`: the engine has no model; `nosystem`: no System tools; `noq2`: an engine without 2-bit copies.
  * `skills=150`: so many made-up skills, at #/skills.
+ * In the chat, a question that begins with "Compare" adds one comparison, with "Add these" ten, and "How did" reads them (comparisons-server.ts).
  * The assistant runs too, with a script instead of a model (`SAYS`), written out bit by bit as a model would.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
+import { comparisonsServer } from "./comparisons-server"
 import { world } from "./engine"
 import { toolsServer } from "./tools-server"
 import "../src/index.css"
@@ -53,6 +55,14 @@ const SAYS: Record<"write" | "repair" | "other", Say[]> = {
   other: [["tool_read", {}], ["tool_write", { old: "timeout=10", new: "timeout=20", description: "The closing prices of a share, newest first. Use it when the user asks what a share cost." }], ["tool_try", { args: { symbol: "NVDA", days: 7 } }], ["tool_save", {}], "The tool now waits longer for the server, and it is saved."],
 }
 
+const PEERS = [{ name: "m-base" }, { name: "Trader" }, { name: "m-writer" }], LOAD: Say = ["load_skill", { names: ["comparisons"] }]
+const comparisons = comparisonsServer((model, repeat, kind) => (kind === "html" && model !== "m-base" ? { try: 2, ...(model === "m-writer" ? { state: "failed", why: "faulty", check: { sound: false, browser: true, errors: [], notes: [] }, error: "Still faulty after 2 retries: Uncaught TypeError: ring is null" } : {}) } : model === "m-writer" && repeat === 2 ? { state: "failed", finish: null, figures: {}, error: "The alias m-writer is gone." } : { text: `The sky scatters blue light more than red, says ${model}.` }))
+setInterval(() => comparisons.step(), 1500)
+/** The agent's calls for a question about comparisons; the lines of "Add these" are a test each. */
+const compares = (asked: string): Say[] | null =>
+  asked.startsWith("Compare") ? [LOAD, ["add_comparisons", { tests: [{ title: "Why the sky is blue", from: "message", starts: asked.split("\n").slice(1).join(" ").slice(0, 30) }], aliases: PEERS, repeats: 2 }], "Added. Each of the three aliases answers your text twice; you see how far they are under the call."]
+  : asked.startsWith("Add these") ? [LOAD, ["add_comparisons", { tests: asked.split("\n").slice(1).map((l) => ({ title: l.replace(/^\d+\. /, "").split(" ").slice(0, 4).join(" "), from: "message", starts: l, ends: l })), aliases: PEERS, when_busy: "pause", kind: "html" }], "All ten are in the queue and run one after another. Good night."]
+  : asked.startsWith("How did") ? [["list_comparisons", {}], ["read_comparison", { id: comparisons.all[0]?.id }], "The first one is done. **m-base** is the clearest: it names the cause at once. One answer of m-writer failed, as the alias is gone."] : null
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname: path, search } = new URL(input instanceof Request ? input.url : String(input), location.href), method = init?.method ?? "GET", body = typeof init?.body === "string" ? JSON.parse(init.body) : {}
@@ -68,6 +78,8 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path === "/api/state/stream") { const { frame } = world("idle", "run", 0); return flow([query.has("away") ? { ...frame, live: { ...frame.live, state: "unloaded" } } : frame], 0, true) }
   if (slow) await new Promise((r) => setTimeout(r, slow))
   if (path === "/v1/tools/try" && query.has("try")) await new Promise((r, no) => { setTimeout(r, Number(query.get("try"))); init?.signal?.addEventListener("abort", () => no(new DOMException("stopped", "AbortError"))) })
+  const compared = comparisons.ask(method, path + search, body)
+  if (compared) return json(compared.data, compared.status)
   if (path.startsWith("/v1/tools")) {
     const got = server.answer(method, path + search, body)
     if (query.has("nosystem") && path === "/v1/tools") Object.assign(got.body as object, { system: { ready: false, why: "the user basalt-tools is missing: run serve/tools_user.sh on the machine", user: "basalt-tools" } })
@@ -81,8 +93,8 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.startsWith("/v1/lora/aliases/") && method === "POST") { const row = ALIASES.find((a) => a.name === decodeURIComponent(path.split("/").pop()!))!; Object.assign(row, body); server.aliases[row.name] = body.tools ?? {}; return json({ alias: row }) }
   if (path === "/v1/models") return json({ data: ALIASES.map((a) => ({ id: a.name, ...(a.protected ? {} : { adapters: a.adapters }) })) })
   if (path === "/v1/chat/completions") {
-    const messages = body.messages as { role: string; content: string }[], at = messages.findLastIndex((m) => m.role === "user"), asked = messages[at].content
-    const nth = messages.slice(at).filter((m) => m.role === "assistant").length, says = SAYS[asked.startsWith("Write this tool") ? "write" : asked.startsWith("The last try failed") ? "repair" : "other"], next = says[Math.min(nth, says.length - 1)]
+    const messages = body.messages as { role: string; content: string }[], at = messages.findLastIndex((m) => m.role === "user"), content = messages[at].content as string | { type: string; text?: string }[], asked = typeof content === "string" ? content : content.at(-1)?.text ?? ""
+    const nth = messages.slice(at).filter((m) => m.role === "assistant").length, says = compares(asked) ?? SAYS[asked.startsWith("Write this tool") ? "write" : asked.startsWith("The last try failed") ? "repair" : "other"], next = says[Math.min(nth, says.length - 1)]
     const bits = (text: string) => text.match(/[\s\S]{1,6}/g) ?? []
     if (typeof next === "string") return flow([...bits(next).map((content) => ({ choices: [{ delta: { content } }] })), { choices: [{ delta: {}, finish_reason: "stop" }] }], 15)
     return flow([...Array.from({ length: 12 }, () => ({ choices: [{ delta: { reasoning_content: "Which address answers this? " } }] })), { choices: [{ delta: { tool_calls: [{ index: 0, id: `c${at} ${nth}`, function: { name: next[0], arguments: "" } }] } }] },

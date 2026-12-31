@@ -1,7 +1,9 @@
 // Which addresses the agent reads without asking. Any public one, until a stranger's text stands in the conversation: such a text could
 // talk the model into an address that carries notes or secrets out of the house. From then on: those that the owner wrote, a search found
 // or a page shows, the owner's sites, and the front page of a site; for any other one the owner is asked.
-export interface Said { role: string; content: string; meta?: { screened?: string; steps?: { user?: string[] }[]; /** The agent's skills whose text went with it (skills.ts). */ skills?: string[] }; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string }
+import type { Attachment } from "./attach"
+
+export interface Said { role: string; content: string; meta?: { screened?: string; steps?: { user?: string[] }[]; /** The agent's skills whose text went with it (skills.ts). */ skills?: string[] }; tool_calls?: { id: string; function: { name: string } }[]; tool_call_id?: string; files?: Attachment[] }
 
 export const NOT_READ = "This page was not read: do not name it as a page you read. If you use a search's excerpt of it, say that it is the excerpt."
 
@@ -38,8 +40,8 @@ export function written(text: string, loose = false): string[] {
   })
 }
 
-/** Tools whose results hold what strangers wrote: search results, pages, model cards, the rows of a dataset, the passages of a documentation site. */
-export const STRANGERS: ReadonlySet<string> = new Set(["web_search", "web_fetch", "find_library", "ask_advisor", "search_loras", "inspect_lora", "search_datasets", "inspect_dataset", "create_training_set", "read_training_job", "search_skills", "add_skill", "search_knowledge", "script_read", "script_try", "tool_read", "tool_try", "skill_read", "skill_try"])
+/** Tools whose results hold what strangers wrote: search results, pages, model cards, the rows of a dataset, the passages of a documentation site, the answers of a comparison. */
+export const STRANGERS: ReadonlySet<string> = new Set(["web_search", "web_fetch", "find_library", "ask_advisor", "search_loras", "inspect_lora", "search_datasets", "inspect_dataset", "create_training_set", "read_training_job", "search_skills", "add_skill", "search_knowledge", "script_read", "script_try", "tool_read", "tool_try", "skill_read", "skill_try", "read_comparison"])
 
 /** The server's or the page's own refusal (tools.ts, NOT_READ): nothing of the site is in it. */
 const unread = (content: string) => { try { const got = JSON.parse(content); return typeof got?.error === "string" && got.note === NOT_READ } catch { return false } }

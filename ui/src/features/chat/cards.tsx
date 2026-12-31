@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
 import { answered, type Answer, type Question } from "./ask"
+import { Files } from "./files"
 import { Orb } from "./orb"
 import type { Card } from "./store"
 import { chat, useChat } from "./threads"
@@ -40,6 +41,7 @@ function Parts({ change, doubt }: Pick<Card, "change" | "doubt">) {
       {doubt ? <p className="mt-1 text-sm text-fg-3">{doubt}</p> : null}
       {change.details?.length ? <ul className="mt-2 divide-y divide-line text-sm text-fg-2">{change.details.map((d, i) => <li key={i} className="py-1.5 [overflow-wrap:anywhere]">{d}</li>)}</ul> : null}
       {change.code?.map((c, i) => <div key={i} className="mt-2"><Code label={c.label} text={c.text} /></div>)}
+      {change.files?.length ? <Files files={change.files} className="mt-2" /> : null}
       <Exact change={change} />
     </>
   )

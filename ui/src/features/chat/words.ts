@@ -125,6 +125,16 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     }
     case "script_try": return ["Trying the blocks on some rows", "try the blocks", `Tried the blocks: ${String(r.counts ?? r.error ?? "")}`]
     case "load_skill": return ["Loading a skill", "load a skill", "Loaded"]
+    case "add_comparisons": {
+      const n = Array.isArray(a.tests) ? a.tests.length : 1, all = n === 1 ? "a comparison" : `${n} comparisons`
+      return [`Waiting to add ${all}`, `add ${all}`, `Added ${all}`]
+    }
+    case "list_comparisons": return ["Looking up comparisons", "look up comparisons", `Looked up ${count(r.comparisons, "comparison")}`]
+    case "read_comparison": return ["Reading a comparison", "read the comparison", isObj(r.answer) ? `Read the answer of ${String(r.answer.alias)} in ${String(r.title)}` : `Read the comparison ${String(r.title)}`]
+    case "control_comparison": {
+      const [asked, done] = ({ pause: ["pause", "Paused"], resume: ["resume", "Resumed"], stop: ["stop", "Stopped"], delete: ["delete", "Deleted"] } as Record<string, string[]>)[String(a.action)] ?? ["change", "Changed"], what = a.id ? `the comparison${r.title ? ` ${String(r.title)}` : ""}` : "the queue of comparisons"
+      return [`Waiting to ${asked} ${what}`, `${asked} ${what}`, `${done} ${what}`]
+    }
     case "thinking_list": return ["Looking up thinking templates", "look up thinking templates", `Looked up ${count(r.templates, "thinking template")}`]
     case "thinking_read": return ["Reading a thinking template", "read the thinking template", `Read the thinking template${r.name ? ` ${String(r.name)}` : ""}`]
     case "thinking_save": return ["Waiting to save a thinking template", `save the thinking template ${who}`, `Saved the thinking template ${who}`]
