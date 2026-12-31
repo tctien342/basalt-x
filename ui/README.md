@@ -62,6 +62,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
   (`…/new`, `?new=1`) is not kept. A page that finds what its address names gone puts `<OrTheList />` into what it says: whom the menu led there gets the list instead, whom a link led there reads that it is gone.
 - `src/app/kept.tsx`: pages that stay while another one is open, with React's `<Activity>`. `kept: true` at a view in `AREAS` is all it takes; at most five stay, with the open one. Coming back, the page is there as it was left (typed words, folds, scroll place)
   and its feeds are read once at once. For a page to be kept:
+  - its filters belong in the address: the link of its tab leads there with them, and a click on the open tab takes them off.
   - it must ask for nothing while hidden. Effects end when it is hidden and begin again when it is shown, so `usePoll` and streams opened in an effect are silent by themselves; a loop begun by a click is not. `useEngine` and the address stand still.
   - its effects must be safe to begin again: one that scrolls, focuses or resets "at the start" does so at every return (`useFollow` in `chat/conversation.tsx` looks whether the question is a new one).
   - what the rest of the app looks for in the document (`data-stage`) must be put there by a layout effect and taken away by its end: a hidden page is still in the document.

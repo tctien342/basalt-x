@@ -108,6 +108,16 @@ test("the menu leads back to where one was in an area, and from within it to its
   await act(async () => { await router.navigate(-1) }); expect(at()).toBe("/tools/runs?name=web")
   await act(async () => { await router.navigate("/tools/shared") }); expect(at()).toBe("/tools/shared")
 })
+test("a tab whose page was kept leads back to its filter; a click on the open tab takes it off", async () => {
+  const { at } = await open("/tools/runs?name=web")
+  const tab = (name: RegExp) => within(screen.getByRole("navigation", { name: "Tools views" })).getByRole("link", { name })
+  fireEvent.click(tab(/Shared state/)); await settle()
+  expect(at()).toBe("/tools/shared")
+  fireEvent.click(tab(/Runs/)); await settle()
+  expect(at()).toBe("/tools/runs?name=web")
+  fireEvent.click(tab(/Runs/)); await settle()
+  expect(at()).toBe("/tools/runs")
+})
 test("it is still known after a reload; what was only begun, or stands under no entry any more, is not", async () => {
   sessionStorage.setItem("basalt.places", JSON.stringify({ "/engine": "/engine/log?show=err", "/models": "/nowhere/else", "/notes": 7 }))
   const { router } = await open("/skills/new")
