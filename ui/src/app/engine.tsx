@@ -56,6 +56,13 @@ export function EngineProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
 
+/** For a page that is hidden: while `held`, what is in it sees the engine as it was, and is not drawn with every frame. */
+export function EngineHeld({ held, children }: { held: boolean; children: ReactNode }) {
+  const now = useContext(Context), [was, setWas] = useState<EngineValue | null>(null)
+  if (held !== (was !== null)) { if (!held) setWas(null); else if (now) setWas(now) }
+  return <Context.Provider value={held ? was ?? now : now}>{children}</Context.Provider>
+}
+
 export function useEngine(): EngineValue {
   const v = useContext(Context)
   if (!v) throw new Error("useEngine needs <EngineProvider>")

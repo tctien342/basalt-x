@@ -8,6 +8,9 @@ described in [the API](api.md) and [the metrics](metrics.md).
 
 The menu has the Overview and three areas: **Use** (Chat, Comparison), **Build** (Models, Prompting, Tools, Knowledge) and **Run** (Requests, Engine). It folds; on a phone it is a bar with four pages and *More*. The views of a page stand beside its title, each with an address of its own. Older addresses still lead to the same place.
 
+The menu leads back to where you were: leave *Engine* at *Cache*, and *Engine* opens *Cache* again, with its filters or the item that was open. A click on the area you are in goes to its first view. It is remembered per tab of the browser, also over a reload; a link or bookmark that names a view always wins.
+Lists, the Engine's figures and the open chat are as you left them when you come back, with their scroll place and the words you typed. While another page is open they ask the server for nothing. The five pages used last are kept so.
+
 `Ctrl K` goes anywhere: pages and their views (by their old names too), recent requests, notes and aliases. Dark, light or the system's theme.
 
 Every list that can grow has a search. `/` goes there and Esc empties it. It looks at what a row is for, where it comes from and who uses it, not only at its name; capitals and accents make no difference. It is still there when you open a row and come back.

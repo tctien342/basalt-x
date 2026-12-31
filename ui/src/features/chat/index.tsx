@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useLayoutEffect, useRef } from "react"
 import { useNavigate, useParams, useSearchParams } from "react-router"
 
 import { Page } from "@/app/page"
@@ -37,10 +37,12 @@ export default function ChatPage() {
   const current = useThreads((t) => t.current), busy = useChat((s) => s.busy)
   const wide = useMediaQuery("(min-width: 80rem)"), widest = useMediaQuery("(min-width: 100rem)")
   useAddress()
+  // nothing moves behind the text: the 3D picture is away on this page, the flat one stands in the panel at the right. Only while it is shown: the page stays in the document
+  const plain = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { const box = plain.current!; box.dataset.stage = "off"; return () => { delete box.dataset.stage } }, [])
   return (
     <Page title="Chat" fill actions={<>{widest ? null : <ThreadsButton />}<NewChat /></>}>
-      {/* nothing moves behind the text: the 3D picture is away on this page, the flat one stands in the panel at the right */}
-      <div data-stage="off" className="flex h-full min-h-0 gap-6">
+      <div ref={plain} className="flex h-full min-h-0 gap-6">
         {widest ? <ThreadColumn /> : null}
         <div key={current} className="relative flex min-w-0 flex-1 flex-col">
           <Conversation />

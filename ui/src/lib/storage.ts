@@ -11,6 +11,7 @@ export const STORAGE_KEYS = {
   profile: "basalt.profile",
   errorsRead: "basalt.errors.read",
   asSource: "basalt.requests.source",
+  places: "basalt.places",
 } as const
 
 export type ThemeChoice = "auto" | "light" | "dark"
@@ -139,4 +140,17 @@ export function getErrorsRead(): number {
 }
 export function setErrorsRead(t: number): void {
   write(local(), STORAGE_KEYS.errorsRead, String(t))
+}
+
+/* basalt.places: where one was last in each entry of the menu, for this tab of the browser. */
+export function getPlaces(): Record<string, string> {
+  try {
+    const kept: unknown = JSON.parse(read(session(), STORAGE_KEYS.places) ?? "{}")
+    return kept && typeof kept === "object" ? Object.fromEntries(Object.entries(kept).filter((e): e is [string, string] => typeof e[1] === "string")) : {}
+  } catch {
+    return {}
+  }
+}
+export function setPlaces(places: Readonly<Record<string, string>>): void {
+  write(session(), STORAGE_KEYS.places, JSON.stringify(places))
 }

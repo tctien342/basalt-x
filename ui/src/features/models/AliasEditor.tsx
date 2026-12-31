@@ -4,6 +4,7 @@ import { IconArrowDown, IconArrowLeft, IconArrowUp, IconArrowsHorizontal, IconAr
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import { OrTheList } from "@/app/last"
 import { Page } from "@/app/page"
 import { Avatar } from "@/components/avatar"
 import { Outcome, Progress, Rows, Swap } from "@/components/motion"
@@ -73,7 +74,7 @@ export function AliasEditor({ name, data, adapters, skills, tools: all, onSaved,
     return <Form key={`new ${from?.name} ${adapter}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : adapter ? draftWith(adapter, data, adapters) : draftOf()} isNew canGenerate={canGenerate} data={data} adapters={adapters} skills={skills} tools={tools} onSaved={onSaved} />
   }
   if (!row) {
-    return <Page title={name} note={toList}><Panel><Empty title="There is no alias with this name" action={<Link to="/models" className="underline underline-offset-3">Back to the list</Link>}>It may have been deleted or renamed.</Empty></Panel></Page>
+    return <Page title={name} note={toList}><Panel><Empty title="There is no alias with this name" action={<Link to="/models" className="underline underline-offset-3">Back to the list</Link>}><OrTheList />It may have been deleted or renamed.</Empty></Panel></Page>
   }
   if (row.protected) return <ReadOnly row={row} data={data} tools={tools} />
   return <Form key={name} row={row} saved={draftOf(row)} data={data} adapters={adapters} skills={skills} tools={tools} onSaved={(saved) => { if (saved) setJust({ row: saved, before: stamp }); onSaved() }} />

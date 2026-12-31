@@ -7,6 +7,7 @@ import { IconChevronRight, IconHistory, IconListDetails, IconMessageCircle, Icon
 import { cn } from "cn"
 
 import { ApiError, api } from "@/api/client"
+import { OrTheList } from "@/app/last"
 import { Page } from "@/app/page"
 import { Outcome, Progress } from "@/components/motion"
 import { Button } from "@/components/ui/button"
@@ -48,7 +49,7 @@ export function ToolEditor({ name, data, put }: { name: string; data: ToolsData;
 function Gone({ name, put }: { name: string; put: Put }) {
   return (
     <Page title={name} note={toTools}>
-      <Panel title="There is no tool with this name"><p className="mb-3 text-fg-2">If it was deleted, a version of it can be brought back.</p><Versions name={name} put={put} /></Panel>
+      <Panel title="There is no tool with this name"><OrTheList /><p className="mb-3 text-fg-2">If it was deleted, a version of it can be brought back.</p><Versions name={name} put={put} /></Panel>
     </Page>
   )
 }
