@@ -7,7 +7,7 @@ import { Button, IconButton } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/segmented"
 import { copy, download } from "./copy"
 import { fixOf, isAsked, patches, pathOf, type Broken, type Kind } from "./fix"
-import { createCode, languages } from "./highlight"
+import { createCode, inTurn, languages } from "./highlight"
 import { isPage } from "./preview"
 import { SendWhile } from "./send-while"
 import type { Mode } from "./steer"
@@ -36,10 +36,16 @@ const SHOWN: Record<Kind, string> = { diagram: "Diagram", chart: "Chart", page: 
 /** Read as this language. */
 const READ: Record<string, string> = { chart: "json", chartjs: "json", "chart.js": "json", svg: "xml", htm: "xml" }
 
-export function Code({ lang, text, settled }: { lang: string; text: string; settled: boolean }) {
+/** `calm`: several long ones come at once. They stand there plain, and get their colours one after another. */
+export function Code({ lang, text, settled, calm = false }: { lang: string; text: string; settled: boolean; calm?: boolean }) {
   const box = useRef<HTMLElement>(null), view = useRef<ReturnType<typeof createCode>>(null), [ready, setReady] = useState(() => !languages())
   useEffect(() => { let on = true; void languages()?.then(() => { if (on) setReady(true) }); return () => { on = false } }, [])
-  useLayoutEffect(() => { (view.current ??= createCode(box.current!)).draw(READ[lang] ?? lang, text, settled) }, [lang, text, settled, ready])
+  useLayoutEffect(() => {
+    const mine = view.current ??= createCode(box.current!), as = READ[lang] ?? lang
+    if (!calm || !settled) return mine.draw(as, text, settled)
+    mine.draw("", text, true)
+    return inTurn(() => mine.draw(as, text, true))
+  }, [lang, text, settled, calm, ready])
   return <pre tabIndex={0}><code ref={box} /></pre>
 }
 

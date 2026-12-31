@@ -31,6 +31,8 @@
 - Words of errors come from the model's page and are shown as text only.
 - Pages and drawings run only in the shut frames of `features/chat` (`live-view.tsx`; `still.ts` for the picture).
 - Every page has the same window, whatever the size of its card (`WINDOWS`: 1280 x 800 or 390 x 844), so that they can be compared and one picture serves all places. Only the large view gives a running page more room.
+- The pace belongs to the page and not to a card. What comes from the server is shown for all columns together, four times a second for pages and drawings and ten times for text (`DRAW_MS` in `store.ts`), and a column without news is not drawn. The drawings share one line (`frames.ts` of the chat). Measured at the end of 2026 with games that never stand still, on a processor made four times slower: 6 cards 60 frames a second and no preview older than 6 s; 18 cards 56 and about 9 s.
+- The code of finished answers stands there plain at once and gets its colours one column after another (`calm` of `Code` in the chat): six in one go held the page for half a second on a slow machine.
 - A finished page is a picture. It is drawn once, in a hidden frame that is then taken away, and kept by the hash of its code, its kind and its width: in memory, and in IndexedDB (`basalt.compare`, at most 400 or 150 MB, the one not used for longest goes first). The theme is no part of it: a page always stands on a light ground. Change `DRAWN` when they are drawn in another way. The server does not know them, so another browser draws its own.
 - "Run" puts the page itself over its picture. One runs at a time; it ends when it leaves the view, when another one runs and when the tab is hidden. One that moves shows its play mark always.
 - The whole console has no 3D ground while answers are shown (`useNoGround`).
@@ -41,7 +43,7 @@
 For one who looks at it and was not there, in this order: what came out, whose it is, how it went, what was asked, what made it.
 
 - The answers begin at the top, from edge to edge, as large as their number allows; `gridOf` tries every arrangement and `plan` takes the lowest picture in which they are as large as they can be (wide: up to 5:4, tall: up to 3:5). Pages are pictured down to their end, so a high card shows more.
-- Under an answer: name, what this alias was set to and others were not, what the check found, and the figures from the right, at the same place in every card (`wayOf` picks one way to say them for all). "Fewest tokens" and "highest" stand only where they are a fact (`only` in `said.ts`), and never at an answer that was cut or is faulty.
+- Under an answer: name, what this alias was set to and others were not, what the check found, and the figures from the right, at the same place in every card (`wayOf` picks one way to say them for all). "Fewest tokens" and "highest" stand only where they are a fact (`only` in `said.ts`): one alone has it, and all are known. An answer that was cut or is faulty never has the fewest tokens; its speed counts like any other.
 - The prompt is small (15 to 17 units of 1600, about 12 % of the picture at most), straight on the ground, in the free place of the grid if there is one. A long one is cut at a word and says how many are missing. It is no headline; only a title that somebody gave is one. Names and figures stay in the frame of their answer: tried on the ground, they could be read, but nothing was left of it.
 - `u` makes letters larger on the tall shape, which is for phones.
 

@@ -13,7 +13,7 @@ import { after, toldOf, type Event, type Order, type Queue, type Row, type Setti
 
 /** What the server takes with one prompt. */
 export const FILES_MOST = 8
-const FILES_LONG = 28_000_000, DRAW_MS = 60, PAGE = 30, KEY = "basalt.compare", VIEWS = "basalt.compare.views", VIEWS_KEPT = 50
+const FILES_LONG = 28_000_000, DRAW_MS = { text: 100, html: 250, svg: 250 }, PAGE = 30, KEY = "basalt.compare", VIEWS = "basalt.compare.views", VIEWS_KEPT = 50
 
 /** `kept`: it lies with an older comparison, from where the server takes it. */
 export interface Chosen extends Attachment { kept?: { from: string; file: number } }
@@ -72,7 +72,8 @@ export function createCompare({ client = api, random = Math.random, again = 500 
   /** Goes on until `signal`: a connection that is lost is made again, and begins with all there is. */
   async function follow(id: string, signal: AbortSignal) {
     let now: Omit<Run, keyof View> | null = state.run, wait = again
-    const drawn = paced(() => { if (now && !signal.aborted) set({ run: shown(now), link: "" }) }, DRAW_MS)
+    const draw = () => { if (now && !signal.aborted) set({ run: shown(now), link: "" }) }
+    let drawn = paced(draw, DRAW_MS.text)
     while (!signal.aborted) {
       try {
         const stream = await calls.events(id, signal)
@@ -81,8 +82,7 @@ export function createCompare({ client = api, random = Math.random, again = 500 
             if (signal.aborted) return
             if (event === "gone") { set({ run: null, link: "missing" }); return }
             now = after(now, { event, data: JSON.parse(data) } as Event)
-            drawn.ask()
-            if (event === "snapshot") { wait = again; drawn.flush() }
+            if (event === "snapshot") { wait = again; drawn.stop(); drawn = paced(draw, DRAW_MS[now!.kind]); draw() } else drawn.ask()
           }
         } finally { stream.close() }
       } catch (e) {

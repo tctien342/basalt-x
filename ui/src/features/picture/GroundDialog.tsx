@@ -1,6 +1,6 @@
 // One background that a model writes: first the wish, then the picture beside its code, changes by words or by hand, and its versions.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
-import { IconArrowBackUp, IconDeviceFloppy, IconPlayerStopFilled, IconSparkles, IconTool, IconTrash } from "@tabler/icons-react"
+import { IconArrowBackUp, IconDeviceFloppy, IconPlayerStopFilled, IconReload, IconSparkles, IconTool, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
@@ -58,6 +58,8 @@ function By({ mine, tries, row, onChange, disabled }: { mine: string | null; tri
   )
 }
 
+/** Faults that leave nothing to see. */
+const NOTHING = /^(?:script|time|empty|none|cut)$/
 const BY = { model: "", hand: "By hand", back: "" } as const
 const about = (v: Version): string => BY[v.by] || v.asked || "Written"
 function One({ whole: w, onUse, onClose }: { whole: Whole; onUse(): void; onClose(): void }) {
@@ -69,19 +71,19 @@ function One({ whole: w, onUse, onClose }: { whole: Whole; onUse(): void; onClos
   const save = () => own.save(w.id, { ...(changed ? { code: typed } : {}), ...(named ? { name: name!.trim() } : {}) })
   const saved = () => { setDraft(null); setName(null) }
   const ask = () => act(own.change(w.id, wish.trim(), changed ? typed : undefined), () => { setWish(""); setDraft(null); setOld(null) })
-  const shown = w.versions.find((v) => v.number === (old?.number ?? w.version)), kept: readonly Fault[] = changed && !old ? [] : shown?.faults ?? [], faults = picture.faults.length ? picture.faults : kept
+  const shown = w.versions.find((v) => v.number === (old?.number ?? w.version)), kept: readonly Fault[] = changed && !old ? [] : shown?.faults ?? [], faults = picture.faults.length ? picture.faults : kept, blank = faults.some((f) => NOTHING.test(f.kind))
   return (
     <Modal open onOpenChange={() => { if (changed || named) setSure("close"); else onClose() }} title={w.name || w.prompt} description={w.name ? w.prompt : undefined} size="full" tall
       footer={<>
         <Button variant="ghost" className="mr-auto" onClick={() => setSure("delete")}><IconTrash />Delete</Button>
         <Button disabled={acting || busy || !!old || !(changed || named)} onClick={() => act(save(), saved)}><IconDeviceFloppy />Save</Button>
-        <Button variant="primary" disabled={acting || !!old || (!w.version && !changed) || (busy && changed)} onClick={() => { if (changed || named) act(save(), () => { saved(); onUse() }); else onUse() }}>Use it</Button>
+        <Button variant="primary" disabled={acting || !!old || blank || (!w.version && !changed) || (busy && changed)} onClick={() => { if (changed || named) act(save(), () => { saved(); onUse() }); else onUse() }}>Use it</Button>
       </>}>
       <div className="grid gap-4 lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,11fr)_minmax(0,10fr)] lg:grid-rows-1">
         <div className="flex min-w-0 flex-col gap-3 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
           <div data-still className="relative aspect-[16/10] w-full shrink-0 overflow-hidden rounded-md border border-line bg-raised">
             <canvas ref={picture.ref} role="img" aria-label="The background with sample cards" className={cn("size-full transition-opacity duration-200", !picture.drawn && "opacity-0", picture.stale && "opacity-50")} />
-            {picture.drawn ? null : <p role="status" className="absolute inset-0 grid place-items-center p-6 text-center text-fg-3">{busy ? "The picture comes when the program is whole" : code ? picture.faults.length ? "There is no picture yet" : "It is drawn" : "There is no program yet"}</p>}
+            {picture.drawn ? null : <p role="status" className="absolute inset-0 grid place-items-center p-6 text-center text-fg-3">{busy ? "The picture comes when the program is whole" : !code ? "There is no program yet" : blank ? "No picture: the program has a fault" : "It is being drawn"}</p>}
           </div>
           <How w={w} onStop={() => act(own.stop(w.id))} onMend={() => act(own.mend(w.id))} />
           {faults.length ? <ul className="flex flex-col gap-1 text-sm" aria-label="Faults">{faults.map((f, i) => <li key={i} className="text-pretty text-warn">{f.text}</li>)}</ul> : null}
@@ -97,7 +99,7 @@ function One({ whole: w, onUse, onClose }: { whole: Whole; onUse(): void; onClos
               {shown ? <span className="min-w-0 basis-full truncate text-fg-3">{about(shown)}</span> : null}
             </div>
           ) : null}
-          <Field label={w.version ? "Ask for a change" : "Ask again"}>{(c) => <Textarea {...c} rows={3} maxLength={4000} value={wish} placeholder={w.version ? "Larger boats, and the lights warmer" : w.prompt} onChange={(e) => setWish(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && wish.trim() && !busy && !acting && !old) ask() }} />}</Field>
+          <Field label={w.version ? "Ask for a change" : "Ask in other words"}>{(c) => <Textarea {...c} rows={3} maxLength={4000} value={wish} placeholder={w.version ? "Larger boats, and the lights warmer" : w.prompt} onChange={(e) => setWish(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && wish.trim() && !busy && !acting && !old) ask() }} />}</Field>
           <div className="flex gap-3 max-sm:flex-col sm:items-start">
             <By mine={w.alias} tries={w.tries} row={w} disabled={acting} onChange={(c) => act(own.save(w.id, c))} />
             <Button className="sm:ml-auto" disabled={busy || acting || !!old || !wish.trim()} onClick={ask}><IconSparkles />{w.version ? "Change it" : "Write it"}</Button>
@@ -119,14 +121,15 @@ const AROUND = { files: [], run: "none" } as const
 
 /** How the writing goes. */
 function How({ w, onStop, onMend }: { w: Whole; onStop(): void; onMend(): void }) {
+  const away = useSyncExternalStore(own.subscribe, () => !!own.get().fault)
   // the picture can be used all the same; whether it is worth more tries is for the reader to say
-  const busy = moves(w), said = saidOf(w), much = w.written || w.thought, mends = !busy && w.versions.some((v) => v.number === w.version && (v.sound === false || v.faults.length))
+  const busy = moves(w), said = saidOf(w), much = w.written || w.thought, mends = !busy && w.versions.some((v) => v.number === w.version && (v.sound === false || v.faults.length)), broke = w.state === "stopped" || w.state === "failed"
   if (!said && !mends) return null
   return (
     <div className="flex min-h-8 items-center gap-2 text-sm">
       {busy ? <span aria-hidden="true" className="size-1.5 shrink-0 animate-pulse rounded-full bg-ember motion-reduce:animate-none" /> : null}
-      <p role="status" className={cn("min-w-0 flex-1", w.state === "failed" ? "text-err" : "text-fg-2")}>{w.state === "failed" && w.error ? w.error : said}{busy && much && !w.why ? <span className="num text-fg-3">, {int(much)} characters{w.written ? "" : " of thinking"}</span> : null}</p>
-      {busy ? <Button size="sm" onClick={onStop}><IconPlayerStopFilled />Stop</Button> : mends ? <Button size="sm" onClick={onMend}><IconTool />{w.mended ? "Go on mending" : "Let it be mended"}</Button> : null}
+      <p role="status" className={cn("min-w-0 flex-1", w.state === "failed" ? "text-err" : "text-fg-2")}>{away && busy ? "The server does not answer. It goes on when it is back." : w.state === "failed" && w.error ? w.error : said}{busy && much && !w.why && !away ? <span className="num text-fg-3">, {int(much)} characters{w.written ? "" : " of thinking"}</span> : null}</p>
+      {busy ? <Button size="sm" onClick={onStop}><IconPlayerStopFilled />Stop</Button> : mends ? <Button size="sm" onClick={onMend}><IconTool />{w.mended ? "Go on mending" : "Let it be mended"}</Button> : broke ? <Button size="sm" onClick={onMend}><IconReload />Try again</Button> : null}
     </div>
   )
 }
@@ -151,5 +154,5 @@ function usePicture(code: string) {
     }, 400)
     return () => { clearTimeout(timer); stop.abort(new Error("closed")) }
   }, [code])
-  return { ref, faults: seen.code === code ? seen.faults : [], drawn: seen.drawn, stale: seen.code !== code || seen.faults.some((f) => f.kind === "script" || f.kind === "time" || f.kind === "empty") }
+  return { ref, faults: seen.code === code ? seen.faults : [], drawn: seen.drawn, stale: seen.code !== code || seen.faults.some((f) => NOTHING.test(f.kind)) }
 }

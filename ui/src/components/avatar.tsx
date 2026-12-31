@@ -3,22 +3,27 @@ import type { MountedAvatar } from "open-bot-avatar/dom"
 import { cn } from "cn"
 
 import { COLOURS, partsOf, type Look } from "@/lib/avatar"
+import { kept } from "@/lib/kept"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 
 const kit = () => import("open-bot-avatar")
 
-const drawn = new Map<Look, string>()
+/** Kept by the version of the package: another one may draw them in another way. */
+const drawn = new Map<Look, string>(), store = kept("basalt.avatars", "drawings"), keyOf = (look: Look) => `0.5.2 ${look}`
+const addressOf = (look: Look, file: Blob): string => { const src = drawn.get(look) ?? URL.createObjectURL(file); drawn.set(look, src); return src }
 let last: Promise<unknown> = Promise.resolve()
-/** The look as a picture's address. One after another, each in a task of its own: the first of a shape takes some 30 ms. */
-export function draw(look: Look): Promise<string> {
+/** The look as a picture's address. Those of an earlier visit are there at once; the others one after another, each in a task of its own: the first of a shape takes some 30 ms. */
+export async function draw(look: Look): Promise<string> {
+  const had = drawn.get(look), file = had ? undefined : await store.get(keyOf(look))
+  if (had || file) return had ?? addressOf(look, file!)
   const next = last.then(async () => {
     const had = drawn.get(look)
     if (had) return had
     const { getExample, renderAvatarSvg } = await kit(), [shape, colour] = partsOf(look)
     await new Promise((r) => setTimeout(r))
-    const src = URL.createObjectURL(new Blob([renderAvatarSvg(getExample(shape)!, { color: COLOURS[colour], reducedMotion: true })], { type: "image/svg+xml" }))
-    drawn.set(look, src)
-    return src
+    const made = new Blob([renderAvatarSvg(getExample(shape)!, { color: COLOURS[colour], reducedMotion: true })], { type: "image/svg+xml" })
+    void store.put(keyOf(look), made)
+    return addressOf(look, made)
   })
   last = next.catch(() => {})
   return next

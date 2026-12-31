@@ -20,6 +20,7 @@ A picture made in the browser, on a background, in three shapes. The Comparison 
 - Whether the words are light or dark is read from the pixels under them, never told by the ground. The colours of the cards follow from that (`styleOf`).
 - A program by a model is a stranger's: its frame has no origin and no network, it finds none of the names of the page, it is ended after 5 seconds, and only pixels and one colour come out. The server wraps it the same way, so the lines of faults agree: change `script()` in both or in none.
 - The page looks at each new version once, in two shapes, and tells the server what it saw (`seen`). The kinds are in `Fault`; each text is a sentence that a model can act on. The limits are loose on purpose, as every fault costs a run of the model.
+- A new version is looked at in the page as well, in both shapes, and what only pixels show goes back to the server (`see` in `own.ts`); one that the server found faulty itself is not looked at again. After Stop, or when the engine did not answer, *Try again* asks the same once more. A program that draws nothing cannot be used.
 - Who writes them and how often a fault is mended is one setting on the server, the same as on the Engine page; one ground may have its own.
 
 ## A picture of your own

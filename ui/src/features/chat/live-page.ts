@@ -6,10 +6,12 @@ import { growingDoc, hosts, wholeDoc } from "./preview"
 export const WINDOWS = { desktop: { w: 1280, h: 800 }, phone: { w: 390, h: 844 } }
 export type Width = keyof typeof WINDOWS
 
-/** The shortest time between two drawings of a page that is written, ms, and so many times as long as the last one took. A drawing shows little until something is there: then sooner. */
-const PACE = { page: 2200, picture: 600, first: 500 }, REST = 8, SLOWEST = 12_000
+/** The shortest time between two drawings of one page that is written, ms, and so many times as long as the last one took; with several the line of frames.ts makes it longer. A drawing shows little until something is there: then sooner. One that takes longer than `HOLDS` lets the others go on. */
+const PACE = { page: 2200, picture: 600, first: 500 }, REST = 8, SLOWEST = 12_000, HOLDS = 1500
 /** A whole page that never says it is loaded is shown after so long. */
 const LONGEST = 3000
+
+const drawnAgain = () => new Promise<void>((go) => { if (typeof requestAnimationFrame === "undefined") go(); else requestAnimationFrame(() => requestAnimationFrame(() => go())) })
 
 export function frameOf(doc: string, title: string): HTMLIFrameElement {
   const f = document.createElement("iframe")
@@ -40,21 +42,25 @@ export function growingPage(host: HTMLElement, { picture, title, onSeen }: { pic
     if (now) { clearTimeout(now.timer); now.port?.close(); now.frame.remove(); now = null }
     eye.rest()
   }
-  /** The next piece, when the last one was drawn, it is another frame's turn no more, and somebody can see it. */
+  /** The next piece, when the last one was drawn, its turn has come, and somebody can see it. */
   async function push() {
     const g = now
     if (!g || g.busy || !g.port || !near || off || g.sent >= source.length) return
     g.busy = true
-    const free = await eye.turn(), at = performance.now()
-    if (g !== now || !g.port) return free()
+    const free = await eye.turn({ first: !seen, el: host }), at = performance.now()
+    if (g !== now || !g.port) return free(false)
+    if (!near || off) { g.busy = false; return free(false) }
     const piece = source.slice(g.sent)
     g.sent = source.length
+    const slow = setTimeout(free, HOLDS)
     await new Promise<void>((took) => { g.then = () => took(); g.port!.postMessage({ piece }) })
     g.then = null
-    free()
+    const cost = performance.now() - at
+    // its turn ends when this page has drawn again: one that is behind makes the rest after it longer
+    void drawnAgain().then(() => { clearTimeout(slow); free() })
     if (g !== now) return
     const least = !seen ? PACE.first : picture ? PACE.picture : PACE.page
-    g.timer = setTimeout(() => { g.busy = false; void push() }, writing ? Math.min(SLOWEST, Math.max(least, (performance.now() - at) * REST)) : 0)
+    g.timer = setTimeout(() => { g.busy = false; void push() }, writing ? Math.min(SLOWEST, Math.max(least, cost * REST)) : 0)
   }
   /** The page in the frame asks for its port: at the start, and when it loaded itself again. */
   function hello(g: NonNullable<typeof now>) {
@@ -131,7 +137,8 @@ export function livePage(host: HTMLElement, source: string, { picture, title, ne
   function clear() { clearTimeout(later); whole?.frame.remove(); whole = null; eye.rest() }
   async function run() {
     const free = await eye.turn()
-    if (gone || whole) return free()
+    if (gone || whole) return free(false)
+    eye.runs(true)
     const w = whole = { frame: frameOf(wholeDoc(source, net, picture), title), hellos: 0, loaded() {} }
     const loaded = new Promise<void>((done) => { const t = setTimeout(done, LONGEST); w.loaded = () => { clearTimeout(t); done() } })
     set({ error: "", wants: net ? [] : hosts(source) })
