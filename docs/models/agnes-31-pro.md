@@ -16,7 +16,7 @@ python3 tools/convert/convert.py --gguf Agnes-3.1-Pro-Q4_K_M-00001-of-00004.gguf
 ```
 
 - Of a pack with another layer count only the drafter is taken, so the vision tower is this model's own `--mmproj` (or `--no-vision`). How many of
-  Flash-Next's drafts this model accepts is not measured; a drafter changes the speed, not the text. Without `--sections-from` there is none: `--spec 0`.
+  Flash-Next's drafts this model accepts is not measured; a drafter changes the speed, not the text. A pack made without `--sections-from` has none and runs with `--spec 0`.
 - `--ngram-from-base` takes the n-gram table from that pack too (samples of the two models' tables were the same). A table in the GGUF is compared with it
   first, by SHA-256 or, when the types differ, by the values of 4,096 rows; another table is refused. The shard that holds only the table need not be there.
 - A GGUF under another architecture name is read as `qwen4exp` when its keys have exactly Flash-Next's widths, else refused.
@@ -30,7 +30,7 @@ server learn its own from there:
 
 ```sh
 python3 tools/agnes_profile.py data/profiles/qwen4exp-48x512.prof agnes-56x512.prof
-basalt serve Agnes-3.1-Pro-Q4_K_M.basalt --spec 0 --kv int8 --expert-profile agnes-56x512.prof --expert-profile-save agnes-learned-56x512.prof
+basalt serve Agnes-3.1-Pro-Q4_K_M.basalt --kv int8 --expert-profile agnes-56x512.prof --expert-profile-save agnes-learned-56x512.prof
 ```
 
 ## Architecture
@@ -52,6 +52,6 @@ into every system turn. The server keeps it, in the first lines of the original 
 ## Files made for Flash-Next
 
 Adapters, expert profiles, expert lists, 2-bit copies and the loop file of Flash-Next are for 48 layers and are refused. The features work with files
-made for this model, except the loop, which exists for Flash-Next's layers only, and training here: the trainer knows the plain RoPE
+made for this model (2-bit copies: a GGUF of all 56 layers with Q2_0 experts, as `--q2-experts`), except the loop, which exists for Flash-Next's layers only, and training here: the trainer knows the plain RoPE
 only and refuses this pack. Adapters trained elsewhere on this model load. An adapter is told by the base model it names: one that names none, or
 names something else, is not recognised as Flash-Next's. PLE packs change the n-gram table, which is the same in both models.
