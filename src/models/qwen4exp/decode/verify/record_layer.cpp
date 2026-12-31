@@ -443,20 +443,20 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             route_tail_skip(v_.ids_, v_.w_, held, n * (int) K, (int) K, v_.route_tail_skip_, (int) g.n_expert,
                             v_.dm_->route_counts, cs);
     }
-    if (dm && v_.trim_win_) {   // adaptive K: what each row does without
+    if (dm && v_.trim_win_) {   // adaptive K, as needed or fast: what each row does without
         PdlScope pt(false);
         try {
             route_trim(v_.logits_, v_.trim_rows_d_, l >= v_.wide_from_, kTrimRules, v_.ids_, v_.w_, n, (int) k_at(l), g.norm_topk, cs);
         } catch (const std::exception& e) { err = "verify adaptive K: " + std::string(e.what()); return false; }
     }
-    if (dm && v_.mode_win_ && !wide_at(l)) {   // the rows' quality modes: what each leaves out of its picks
+    if (dm && v_.mode_win_) {   // the light picks of the rows that go without them
         ResidentTabs held;
         held.add(v_.dm_->res0 + l * g.n_expert);
         if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
         for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
         PdlScope pt(false);
         try {
-            route_mode(held, v_.mode_rows_d_, kRouteRules, v_.ids_, v_.w_, n, cs);
+            route_mode(held, v_.mode_rows_d_, kRouteRules, v_.ids_, v_.w_, n, (int) k_at(l), cs);
         } catch (const std::exception& e) {
             err = "verify quality mode: " + std::string(e.what());
             v_.mode_refused_ = v_.lb_ == 0;   // (a later stage's window comes after the first one ran: an error)

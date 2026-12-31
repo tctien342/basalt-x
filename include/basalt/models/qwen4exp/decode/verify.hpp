@@ -168,9 +168,9 @@ public:
     /// Max thinking through the device-planned tail (experts in host RAM): windows of thinking rows only, at most this many
     /// rows (0: the stage widens per row, or max thinking is off)
     int wide_rows_cap() const;
-    /// The last window was refused before anything ran, for the quality mode of its rows, and `s` has one, or for want of device
+    /// The last window was refused before anything ran, for the light experts of its rows, and `s` asks for that, or for want of device
     /// memory for its graphs: the request ends, the engine serves on.
-    bool mode_refused(const SessionState& s) const { return room_refused_ || (mode_refused_ && s.quality != 0); }
+    bool mode_refused(const SessionState& s) const { return room_refused_ || (mode_refused_ && (s.quality != 0 || s.adapt != 0)); }
     bool mode_refused() const { return room_refused_ || mode_refused_; }
     /// Whether its windows can hold rows of a lossy quality mode (route_mode.hpp): 512 experts planned on the device.
     bool has_modes() const { return dm_ != nullptr && g_ != nullptr && g_->n_expert == 512; }
@@ -949,9 +949,9 @@ private:
     uint8_t* ucen_rows_h_ = nullptr;
     uint8_t* wide_rows_h_ = nullptr;   // per row: its slot thinks (set_wide), mapped
     uint8_t* wide_rows_d_ = nullptr;
-    /// Quality modes (kernels/route_mode.hpp): the window has a row whose slot asks for less than the model's routing (SessionState::
-    /// quality). Its graphs are their own variants, with one launch a layer after the router; a wide layer never has it (max
-    /// thinking is a mechanism of its own, its rows are of mode 0), nor does a looped piece or a window outside the device-planned tail.
+    /// Rows without their light experts (kernels/route_mode.hpp): the window has a row whose slot asks for a quality mode or for adaptive K's faster (SessionState::quality,
+    /// adapt). Its graphs are their own variants, with one launch a layer after the router, the wide layers too. Not in a looped piece or a window outside the
+    /// device-planned tail.
     bool mode_win_ = false;
     uint8_t* mode_rows_h_ = nullptr;   // per row: its slot's mode, mapped
     bool pick_weights_ = false;        // (set_pick_weights)
@@ -963,12 +963,13 @@ private:
     bool set_win_ = false;
     uint8_t* set_rows_h_ = nullptr;   // per row: its slot's set, mapped
     uint8_t* set_rows_d_ = nullptr;
-    /// Adaptive K (kernels/route_trim.hpp): the window has a row whose slot asks for it (SessionState::adapt); one launch a layer after the router, before
+    /// Adaptive K as needed or fast (kernels/route_trim.hpp): the window has a row whose slot asks for it (SessionState::adapt); one launch a layer after the router, before
     /// the quality modes'. Not in a looped piece or outside the device-planned tail: those rows keep the router's number.
     bool trim_win_ = false;
     uint16_t* trim_rows_h_ = nullptr;   // per row: trim_word of its slot, mapped
     uint16_t* trim_rows_d_ = nullptr;
     void pick_trim_window(int rows, bool any, bool batch);
+    bool can_pick(int rows, bool batch) const;
     void note_left_out(SessionState& s, bool alone, bool looped) const;   ///< after the picks above: what the window does not do of what `s` asks (SessionState::left_out)
     bool mode_refused_ = false;   // the window's quality mode could not be recorded: nothing ran
     bool room_refused_ = false;   // the card had no memory for the window's graphs (room_after): nothing ran

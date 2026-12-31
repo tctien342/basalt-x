@@ -51,7 +51,7 @@ int main() {
         const float wide = 0.5f + (float) (rng() % 30) / 10.0f;
         for (auto& v : l) v = std::normal_distribution<float>(0.0f, wide)(rng);
         if (it % 5 == 0) for (int e = 40; e < NE; ++e) l[e] = -INFINITY;   // a small set's row
-        for (int t = 0; t < n; ++t) rows[t] = rng() % 4 == 0 ? (uint16_t) 0 : trim_word((int) (rng() % SLOTS), 10 + (int) (rng() % 7) + 32 * (int) (rng() % kTrimLevels));
+        for (int t = 0; t < n; ++t) rows[t] = rng() % 4 == 0 ? (uint16_t) 0 : trim_word((int) (rng() % SLOTS), 10 + (int) (rng() % 7) + 32 * (int) (rng() % 2), rng() % 3 == 0 ? 2 : 0);
         cudaMemcpy(d_l, l.data(), l.size() * 4, cudaMemcpyHostToDevice);
         if (K == 10) native_router_multi(d_l, d_i, d_w, n, NE, K, st, true);
         else native_router_wide(d_l, d_i, d_w, n, NE, 10, K, all_wide, st, true);
@@ -68,7 +68,7 @@ int main() {
             std::sort(v.begin(), v.end(), std::greater<float>());
             double sum = 0, before = 0, kept = 0;
             for (int k = 0; k < 16; ++k) sum += std::exp((double) v[k] - v[0]);
-            const TrimRule rule = kTrimRules.of[(rows[t] >> 5) & 3];
+            const TrimRule rule = kTrimRules.of[(rows[t] >> 5) & 1];
             const int most = std::min(late ? rows[t] & 31 : 10, K);
             int stay = 0;
             bool edge = false;   // a cut within the rounding of the sums
@@ -78,8 +78,10 @@ int main() {
                 if (k < rule.fewest || (k < most && before < rule.share)) { ++stay; kept += q; }
                 before += q;
             }
-            picks[rows[t] >> 8] += stay; ++seen[rows[t] >> 8]; ++checked;
-            if (edge) { ++near; int m = 0; for (int k = 0; k < K; ++k) m += b[k] >= 0; picks[rows[t] >> 8] += m - stay; continue; }
+            const bool counted = !(rows[t] & kTrimUncounted);   // (a quality mode's kernel counts the others)
+            if (counted) { picks[rows[t] >> 8] += stay; ++seen[rows[t] >> 8]; }
+            ++checked;
+            if (edge) { ++near; int m = 0; for (int k = 0; k < K; ++k) m += b[k] >= 0; if (counted) picks[rows[t] >> 8] += m - stay; continue; }
             for (int k = 0; k < K; ++k) {
                 const double q = std::exp((double) v[k] - v[0]) / sum;
                 bad += k < stay ? b[k] != a[k] || std::fabs(y[k] - q / kept) > 1e-5 : b[k] != -1 || y[k] != 0.0f;

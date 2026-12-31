@@ -29,7 +29,7 @@ void Runtime::experts_step(int b, basalt::model::ModelSession& s, int64_t pos) {
     if (const int left = s.settings_left_out(); left >= 0) {
         std::printf("INFO left_slot%d=%d\n", std::max(b, 0), left);
         if ((left & ~16) != 0)   // (no copies alone or looped is the rule, not a fault)
-            basalt::log::warn("basalt serve", "slot %d: its windows leave out what it asks for:%s%s%s%s%s", std::max(b, 0), left & 1 ? " adaptive K" : "", left & 2 ? " quality mode" : "", left & 4 ? " wide count" : "", left & 8 ? " quality mode in the last layers" : "", left & 16 ? " 2-bit copies" : "");
+            basalt::log::warn("basalt serve", "slot %d: its windows leave out what it asks for:%s%s%s%s", std::max(b, 0), left & 1 ? " adaptive K" : "", left & 2 ? " quality mode" : "", left & 4 ? " wide count" : "", left & 16 ? " 2-bit copies" : "");
     }
 }
 

@@ -72,7 +72,7 @@ int Session::settings_left_out() {
 
 bool Session::can_adapt_k(int ask) const {
     const int ceiling = basalt::kernels::trim_ceiling(ask);
-    return ask == 0 || (ask > 0 && ask < 32 * basalt::kernels::kTrimLevels && e_.ver.has_modes() && e_.g.n_expert_used == basalt::kernels::kTrimOwn && b_ < basalt::kernels::kTrimSlots && ceiling >= basalt::kernels::kTrimOwn &&
+    return ask == 0 || (ask > 0 && ask < basalt::kernels::kAskEnd && e_.ver.has_modes() && e_.g.n_expert_used == basalt::kernels::kTrimOwn && b_ < basalt::kernels::kTrimSlots && ceiling >= basalt::kernels::kTrimOwn &&
                             ceiling <= std::max<int64_t>(basalt::kernels::kTrimOwn, e_.o.target_k_thinking_num));
 }
 
@@ -130,7 +130,7 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
         use_expert_place(reply);
         reply = 0;
     }
-    const bool trims = e_.stage_state(0, b_).adapt != 0;
+    const bool trims = e_.stage_state(0, b_).adapt != 0 || e_.stage_state(0, b_).quality != 0;
     if (!list_.on() && !trims && (reply_kept_ == 0 || looked_ >= 0)) {   // (a number that stays is told once)
         if (looked_ >= 0 || k_told_ == 0) return false;
         k_told_ = 0;   // the reply before in this slot left a number, and this one has none yet: max thinking trims nothing

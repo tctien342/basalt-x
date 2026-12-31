@@ -135,7 +135,7 @@ bool Verifier::dm_init(std::string& err) {
     }
     DecMoe* d = new DecMoe;
     dm_ = d;
-    // adaptive K's counts (pick_trim_window), now: a full card has no room for them later
+    // the counts of the kernels that leave out light experts (can_pick), now: a full card has no room for them later
     if (has_modes() && ss_->k == kTrimOwn && !route_trim_ready(err)) return false;
     // the tail holds every row of the windows this verifier takes (max_t_), up to its own cap; a window of more rows
     // than the tail holds stays host-planned (stage_batch), and the mixer split stays whole on CUDA0 instead of

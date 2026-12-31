@@ -27,7 +27,7 @@ __global__ void route_trim_kernel(const float* logits, const uint16_t* rows, int
     const int row = blockIdx.x, lane = threadIdx.x;
     const unsigned word = rows[row];
     if (word == 0) return;
-    const TrimRule rule = rules.of[(word >> 5) & 3u];
+    const TrimRule rule = rules.of[(word >> 5) & 1u];
     ids += (int64_t) row * stride; w += (int64_t) row * stride;
     const int e = lane < stride ? ids[lane] : -1;
     const float x = e >= 0 ? w[lane] : 0.0f;
@@ -73,7 +73,7 @@ __global__ void route_trim_kernel(const float* logits, const uint16_t* rows, int
         else if (norm && kept > 0.0f) w[lane] = x / kept;
     }
     const unsigned n = __popc(__ballot_sync(0xffffffffu, stay));
-    if (lane == 0) { atomicAdd(&count[2 * (word >> 8)], n); atomicAdd(&count[2 * (word >> 8) + 1], 1u); }
+    if (lane == 0 && !(word & kTrimUncounted)) { atomicAdd(&count[2 * (word >> 8)], n); atomicAdd(&count[2 * (word >> 8) + 1], 1u); }
 }
 
 }  // namespace
@@ -99,6 +99,11 @@ void route_trim(const float* logits, const uint16_t* rows, bool late, const Trim
         throw std::invalid_argument("route_trim: needs its rows, 10 to 32 picks a row and this card's counts");
     route_trim_kernel<<<(unsigned) n_tok, 32, 0, (cudaStream_t) stream>>>(logits, rows, late, rules, ids, weights, stride, norm, counts()[d].at);
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
+}
+
+uint32_t* route_count_table() {
+    int d = 0;
+    return cudaGetDevice(&d) == cudaSuccess && counts().count(d) != 0 ? counts()[d].at : nullptr;
 }
 
 void route_trim_counts(int slot, uint64_t& picks, uint64_t& rows) {

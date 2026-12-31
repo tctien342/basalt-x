@@ -55,13 +55,13 @@ struct SessionState {
     /// The request's quality mode: 0 the model's own routing, 1 balance, 2 performance (kernels/route_mode.hpp).
     uint8_t quality = 0;
     /// What the last window did not do of what the slot asks (Verifier::note_left_out).
-    static constexpr uint8_t kLeftAdapt = 1, kLeftMode = 2, kLeftWide = 4, kLeftModeLate = 8, kLeftCopies = 16;   ///< Late: the mode in the last layers only
+    static constexpr uint8_t kLeftAdapt = 1, kLeftMode = 2, kLeftWide = 4, kLeftCopies = 16;
     uint8_t left_out = 0;
     /// `left_out` of a window that does (or not) adaptive K, quality modes and the wide count (`can_widen`: this stage has layers for it).
-    /// A wide window, a neighbour's too, runs no quality mode in the layers where it is wide. `no_copies`: the reply asks for Q2_0 copies and the window uses none.
-    static constexpr uint8_t left_out_of(int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide, bool can_widen, bool no_copies) {
-        return (uint8_t) ((adapt != 0 && !trims ? kLeftAdapt : 0) | (quality != 0 && !modes ? kLeftMode : 0) | (wants_wide && can_widen && !wide ? kLeftWide : 0) |
-                          (quality != 0 && modes && wide ? kLeftModeLate : 0) | (no_copies ? kLeftCopies : 0));
+    /// `light`: adaptive K's faster, which goes with the modes. `no_copies`: the reply asks for Q2_0 copies and the window uses none.
+    static constexpr uint8_t left_out_of(int adapt, bool light, int quality, bool wants_wide, bool trims, bool modes, bool wide, bool can_widen, bool no_copies) {
+        return (uint8_t) ((adapt != 0 && !(light ? modes : trims) ? kLeftAdapt : 0) | (quality != 0 && !modes ? kLeftMode : 0) | (wants_wide && can_widen && !wide ? kLeftWide : 0) |
+                          (no_copies ? kLeftCopies : 0));
     }
     /// Missed experts that weigh little may come from their Q2_0 copies (core::Q2Experts): 0 no, 1 in the rows of drafted tokens, 2 in every decode row;
     /// 3: a short prompt's rows, every missed expert.

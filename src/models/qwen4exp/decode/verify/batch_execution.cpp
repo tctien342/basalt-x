@@ -6,6 +6,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/models/qwen4exp/kernels/route_mode.hpp"
 #include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -63,10 +64,10 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         }
         pick_wide_window(R, any_wide && pc == nullptr, !all_wide, true);
         bool any_mode = false;
-        for (int s = 0; s < S; ++s) any_mode = any_mode || slots_[(size_t) fs[s]]->quality != 0;
+        for (int s = 0; s < S; ++s) any_mode = any_mode || basalt::kernels::route_mode_word(0, slots_[(size_t) fs[s]]->quality, slots_[(size_t) fs[s]]->adapt) != 0;
         pick_mode_window(R, any_mode && pc == nullptr, true);
         bool any_trim = false;
-        for (int s = 0; s < S; ++s) any_trim = any_trim || slots_[(size_t) fs[s]]->adapt != 0;
+        for (int s = 0; s < S; ++s) any_trim = any_trim || basalt::kernels::trim_word(0, slots_[(size_t) fs[s]]->adapt, 0) != 0;
         pick_trim_window(R, any_trim && pc == nullptr, true);
         set_win_ = false;
         for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
@@ -174,8 +175,8 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (lora_rows_h_) lora_rows_h_[t] = sf.lora | piece_bits;
             if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) fs[sg];
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide || basalt::kernels::trim_ceiling(sf.adapt) > kTrimOwn;
-            trim_rows_h_[t] = trim_word(fs[sg], sf.adapt);
-            mode_rows_h_[t] = sf.quality;
+            trim_rows_h_[t] = trim_word(fs[sg], sf.adapt, sf.quality);
+            mode_rows_h_[t] = route_mode_word(fs[sg], sf.quality, sf.adapt);
             q2_rows_[(size_t) t] = pc != nullptr ? 0 : sf.copies_of(j > 0, false);
             set_rows_h_[t] = sf.experts;
             if (adapted_) h_ad_[t] = adapter_of(slots[sg]);

@@ -1,6 +1,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/diag.hpp"
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/route_mode.hpp"
 #include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "expert_plan.hpp"
@@ -76,19 +77,20 @@ void Verifier::pick_wide_window(int rows, bool any, bool mixed, bool batch) {
 
 void Verifier::note_left_out(SessionState& s, bool alone, bool looped) const {
     const bool wide = s.wide || basalt::kernels::trim_ceiling(s.adapt) > basalt::kernels::kTrimOwn;
-    s.left_out = SessionState::left_out_of(s.adapt, s.quality, wide, trim_win_, mode_win_, wide_win_, dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_, s.copies_left(alone, looped));
+    s.left_out = SessionState::left_out_of(s.adapt, basalt::kernels::ask_light(s.adapt), s.quality, wide, trim_win_, mode_win_, wide_win_, dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_, s.copies_left(alone, looped));
 }
 
-// Whether the window about to be recorded or run applies its rows' quality modes (see mode_win_). `any`: some row has one.
+// Whether the window about to be recorded or run can have a launch over the router's picks: the device-planned tail holds it.
+bool Verifier::can_pick(int rows, bool batch) const { return has_modes() && ss_->k == basalt::kernels::kTrimOwn && rows <= dm_rows_ && (!batch || batch_dm_); }
+
+// Rows without their light experts (mode_win_). `any`: some row's slot asks for it.
 void Verifier::pick_mode_window(int rows, bool any, bool batch) {
     mode_refused_ = room_refused_ = false;
-    mode_win_ = any && has_modes() && ss_->k == 10 && rows <= dm_rows_ && (!batch || batch_dm_);
+    mode_win_ = any && can_pick(rows, batch);
 }
 
-// Whether the window about to be recorded or run lets rows use fewer or more experts as they need (trim_win_). `any`: some row does.
-void Verifier::pick_trim_window(int rows, bool any, bool batch) {
-    trim_win_ = any && has_modes() && ss_->k == basalt::kernels::kTrimOwn && rows <= dm_rows_ && (!batch || batch_dm_);
-}
+// Rows with as many experts as they need (trim_win_). `any`: some row's slot asks for it.
+void Verifier::pick_trim_window(int rows, bool any, bool batch) { trim_win_ = any && can_pick(rows, batch); }
 
 // Persistent single-thread async collector for ple_early: overlaps layer 1 direct PLE gather_batch
 // with Layer 0's GPU + 19-thread CPU expert execution (disjoint resources; joined in run_end / error / dtor).
@@ -183,8 +185,8 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
         if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) solo_slot_;
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || basalt::kernels::trim_ceiling(ss_->adapt) > basalt::kernels::kTrimOwn;
-        trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt);
-        mode_rows_h_[t] = ss_->quality;
+        trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt, ss_->quality);
+        mode_rows_h_[t] = basalt::kernels::route_mode_word(solo_slot_, ss_->quality, ss_->adapt);
         q2_rows_[(size_t) t] = ss_->copies_of(t > 0, true);
         set_rows_h_[t] = ss_->experts;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
@@ -325,9 +327,9 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (!refresh_ar(err)) return false;
     lora_win_ = lora_classes(ss.lora & lora_layers_);   // the slot's adapters change this stage's layers: their graphs
     pick_wide_window(T, ss.wide || basalt::kernels::trim_ceiling(ss.adapt) > kTrimOwn, false, false);
-    pick_mode_window(T, ss.quality != 0, false);
+    pick_mode_window(T, basalt::kernels::route_mode_word(0, ss.quality, ss.adapt) != 0, false);
     set_win_ = ss.experts != 0;
-    pick_trim_window(T, ss.adapt != 0, false);
+    pick_trim_window(T, basalt::kernels::trim_word(0, ss.adapt, ss.quality) != 0, false);
     note_left_out(ss, true, false);
     if (!capture(T, err) || !capture_commit(T, err)) return false;
     room_refused_ = false;   // (whatever it took: from here on a failure is the window's own)

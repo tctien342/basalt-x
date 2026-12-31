@@ -23,7 +23,7 @@ AUTO = {"auto-384": 384, "auto-256": 256, "auto-192": 192}
 MOVING = re.compile(r"auto-(\d{3})-(\d{3})")
 LEAST, MOST, STEP, START = 128, 512, 32, 256     # the bounds a moving number may have; where it starts, if they let it
 ADAPT_K = range(10, 17)                          # `adaptive_k`: the most experts a token may use in the last layers (the engine's wide count is 16)
-ADAPT = {"fast": (32 + 10, 2), "faster": (64 + 10, 1)}    # `adaptive_k` by name -> the engine's adaptk= (its rule x 32 + 10, kernels/route_trim.hpp), the fewest experts
+ADAPT = {"fast": (32 + 10, 2), "faster": (64 + 10, 1)}    # `adaptive_k` by name -> the engine's adaptk= (kernels/route_trim.hpp), the fewest experts
 PREDICTOR = "predictor.keep"
 READS = ("list", "full")                  # `expert_reads`: what the prompt is read with under a list; `full` holds only the reply to it
 KEEP = "keep"                             # before the number in what `digest` gives for one of AUTO
@@ -118,7 +118,7 @@ def shown(mode: str | None, k: int | str | None = None, now: str | None = None) 
     return out
 
 
-LEFT = ((1, "adaptive_k"), (2, "quality_mode"), (4, "wide"), (8, "quality_mode_late"), (16, "missed_q2"))     # the engine's left_slot bits: settings that a reply's windows did not follow
+LEFT = ((1, "adaptive_k"), (2, "quality_mode"), (4, "wide"), (16, "missed_q2"))     # the engine's left_slot bits: settings that a reply's windows did not follow
 
 
 def left_out(bits) -> list[str]:
