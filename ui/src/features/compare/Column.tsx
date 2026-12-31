@@ -103,7 +103,9 @@ export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind;
   const over = sides.every((s) => isOver(s.state))
   // read out of the replies only when it is asked for: this is drawn with every piece that comes
   const all = () => sides.map((s) => (kind === "text" ? s.text : codeOf(s.text, kind, !isOver(s.state)) || s.text).trim()).filter(Boolean).join("\n\n")
-  const tokens = spread(sides.map((s) => s.figures.tokens)), thought = spread(sides.map((s) => s.figures.thought)), answer = spread(sides.map((s) => s.figures.answer)), more = spread(sides.map((s) => s.figures.more ?? (s.figures.tokens === undefined ? undefined : 0))), sound = tallyOf(sides), counted = sides.filter((s) => s.figures.tokens !== undefined).length, cut = sides.filter((s) => s.cut).length
+  // all figures come from the same answers: one that is being mended has those of its first try, but no sum yet
+  const known = sides.filter((s) => s.figures.tokens !== undefined), mean = (of: (s: Side) => number | undefined) => spread(known.map(of))
+  const tokens = mean((s) => s.figures.tokens), thought = mean((s) => s.figures.thought), answer = mean((s) => s.figures.answer), more = mean((s) => s.figures.more ?? 0), sound = tallyOf(sides), cut = known.filter((s) => s.cut).length
   return (
     <div className="flex min-w-0 flex-col hud hud-solid">
       <div className="flex h-11 items-center gap-2 pr-1.5 pl-3">
@@ -119,7 +121,7 @@ export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind;
           <Bar scale={scale} thought={thought?.mean} answer={answer?.mean} more={more?.mean} />
           <p className="num mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs text-fg-2">
             {tokens ? <><span className="font-medium text-fg">{sides.length > 1 ? "mean " : ""}{int(tokens.mean)} tokens{tokens.low === tokens.high ? null : <span className="font-normal text-fg-3"> ({int(tokens.low)} to {int(tokens.high)})</span>}</span><Split thought={thought?.mean} answer={answer?.mean} more={more?.mean} /></> : <span className="text-fg-3">{over ? "No token counts" : "Tokens are counted at the end"}</span>}
-            {tokens && counted < sides.length ? <span className="text-fg-3">of {counted} of {sides.length} answers</span> : null}{cut ? <span className="text-warn">{cut} cut at the limit</span> : null}
+            {tokens && known.length < sides.length ? <span className="text-fg-3">of {known.length} of {sides.length} answers</span> : null}{cut ? <span className="text-warn">{cut} cut at the limit</span> : null}
           </p>
         </div>
       )}
