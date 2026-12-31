@@ -1,6 +1,6 @@
 // One conversation: its messages, the streaming and the tool loop (port of serve/web/chat.js turn/stream). Several run side by side, each a store of its own (threads.ts).
 // Messages are kept and saved in the engine's own wire shape, so basalt.chat.v1 stays what the earlier console wrote.
-import type { ContextFold, LoopGuarded, PrivateStep } from "@/api/types"
+import type { ContextFold, LoopGuarded, ModelEntry, PrivateStep } from "@/api/types"
 import { api, ApiError } from "@/api/client"
 import { url } from "@/api/endpoints"
 import { changed, openPage } from "@/features/script/open"
@@ -63,6 +63,10 @@ export type Guarded = { did: Exclude<LoopGuarded, "call">; text: number }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
 export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean }
+/** A row of the models list as the pickers need it. */
+export const modelOf = (m: ModelEntry): Model => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true })
+/** The family's base: named "-base", or the model the others' names extend. Aliases go by what follows its name (`aliasName`). */
+export const baseOf = (models: readonly Model[]): string | undefined => (models.find((m) => m.id.endsWith("-base")) ?? models.find((m) => models.some((o) => o.id.startsWith(`${m.id}-`))))?.id
 /** The avatars of the model list: the served model, its aliases, then any other models, as on the Models page (`inListOrder`). */
 export const modelLooks = (models: readonly Model[]) => looksOf([...models.slice(0, 1), ...models.slice(1).filter((m) => m.alias), ...models.slice(1).filter((m) => !m.alias)].map((m) => ({ name: m.id, avatar: m.avatar })))
 /** What the composer offers for a model. Without modes of its own `max` is there too, which the model's list does not name: it is the server's. */
@@ -236,7 +240,7 @@ export function createChat({ start = kept(), before = null, save: keep = setChat
       const rows = (r.data ?? r.models ?? []).filter((m) => typeof m?.id === "string")
       if (!rows.length) return
       listed = true
-      const models = rows.map((m) => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true }))
+      const models = rows.map(modelOf)
       // the first row is the served model's own alias: used when none is chosen or this one is gone
       const kept = models.some((m) => m.id === state.model)
       set({ models, model: kept ? state.model : models[0].id })

@@ -10,7 +10,7 @@ const kit = () => import("open-bot-avatar")
 const drawn = new Map<Look, string>()
 let last: Promise<unknown> = Promise.resolve()
 /** The look as a picture's address. One after another, each in a task of its own: the first of a shape takes some 30 ms. */
-function draw(look: Look): Promise<string> {
+export function draw(look: Look): Promise<string> {
   const next = last.then(async () => {
     const had = drawn.get(look)
     if (had) return had
