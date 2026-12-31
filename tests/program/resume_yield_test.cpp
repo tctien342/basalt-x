@@ -372,6 +372,7 @@ void test_request_backs_before_copy_without_parking_solo_slot_0() {
     h.rt->bs[1].ids = {40, 41};
     h.rt->live = {1, 2, 3, 4, 60};
     h.rt->live_ok = true;
+    h.rt->cvec_cached = 1;   // the profile the request wants
     h.rt->solo_idle_busy = h.rt->busy_now();
     ConvCheckpoint c;
     c.ids = {1, 2, 3, 4};
@@ -385,22 +386,23 @@ void test_request_backs_before_copy_without_parking_solo_slot_0() {
     CHECK(h.rt->active_slot() == 0 && h.rt->park_keep == -1);
 }
 
-void test_request_backs_after_copy_and_then_may_park_source() {
-    {   // batch slot 0 copy source may park once the copy has completed
+void test_request_to_an_empty_slot_backs_before_copy_and_keeps_its_source() {
+    {   // batch slot 0 is the copy source: the bystander parks, though one is enough
         Harness h(3);
         source_and_bystander(h);
         h.sh->room_parks = 1;
-        CHECK(h.request(1, 16) == Flow::error);   // slot 1 is empty: copy runs first, then park_keep clears
-        CHECK(h.sh->events.starts_with("copy0 park0 back1 "));
-        CHECK(!h.rt->bs[0].cached);
+        CHECK(h.request(1, 16) == Flow::error);   // slot 1 is empty: its room is made before the copy too
+        CHECK(h.sh->events == "park2 back1 ");
+        CHECK(h.rt->bs[0].cached && !h.rt->bs[2].cached);
         CHECK(h.rt->park_keep == -1);
     }
-    {   // solo slot 0 copy source: copy runs cleanly before deferred back
+    {   // the solo session is the copy source
         Harness h(3);
         h.recent(2);
         h.rt->bs[2].ids = {50, 51};
         h.rt->live = {1, 2, 3, 4, 60};
         h.rt->live_ok = true;
+        h.rt->cvec_cached = 1;   // the profile the request wants
         h.rt->solo_idle_busy = h.rt->busy_now();
         ConvCheckpoint c;
         c.ids = {1, 2, 3, 4};
@@ -408,8 +410,8 @@ void test_request_backs_after_copy_and_then_may_park_source() {
         h.sh->copies = true;
         h.sh->chunk = 8;
         h.sh->room_parks = 1;
-        CHECK(h.request(1, 16) == Flow::error);   // slot 1 is empty: copy runs first, bystander parks on deferred back
-        CHECK(h.sh->events.starts_with("copy0 park2 back1 "));
+        CHECK(h.request(1, 16) == Flow::error);
+        CHECK(h.sh->events == "park2 back1 ");
         CHECK(!h.rt->bs[2].cached);
         CHECK(h.rt->park_keep == -1);
     }
@@ -440,7 +442,7 @@ int main() {
     test_copy_source_protected_in_pool_yield_and_read();
     test_request_backs_before_copy_without_parking_source();
     test_request_backs_before_copy_without_parking_solo_slot_0();
-    test_request_backs_after_copy_and_then_may_park_source();
+    test_request_to_an_empty_slot_backs_before_copy_and_keeps_its_source();
     test_request_counts_only_cold_tokens_for_preemption();
     if (g_fail) return 1;
     std::printf("resume_yield_test: ok\n");
