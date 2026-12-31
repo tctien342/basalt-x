@@ -54,6 +54,18 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 const part = async (name: string) => click(await screen.findByRole("tab", { name: new RegExp(`^${name}`) }))
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
 
+it("a question to both sides of the comparison saves nothing of the alias", async () => {
+  const rest = globalThis.fetch
+  globalThis.fetch = (async (path: string, init?: RequestInit) => (path === "/v1/alias-check" ? json({ available: true, running: null, failed: null, results: {} }) : rest(path, init))) as typeof fetch
+  open("/models/aliases/m-mix")
+  await type(await screen.findByLabelText("Purpose"), "Half a sent")
+  await part("Model")
+  const ask = await screen.findByLabelText("Prompt for both")
+  type(ask, "Say hello")
+  await act(async () => { fireEvent.submit(ask.closest("form")!) })
+  expect(writes.filter((w) => w.path.startsWith("/v1/lora/aliases"))).toEqual([])
+})
+
 describe("the loop guard of an alias", () => {
   const row0 = ALIASES.aliases[1], data = ALIASES as { loop_guard?: string }
   afterEach(() => { ALIASES.aliases[1] = row0; delete data.loop_guard })

@@ -65,7 +65,7 @@ export function SideBySide({ name, speed, disabled, onBusy }: { name: string; sp
         <h4 className="font-medium">Try a prompt on both</h4>
         <p className="text-sm text-pretty text-fg-3">The full model answers first, then these settings. Always the likeliest word, thinking and tools off.</p>
       </div>
-      <form className="grid gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); void start(input) }}>
+      <form className="grid gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); e.stopPropagation(); /* it stands in the form of the alias */ void start(input) }}>
         <Textarea aria-label="Prompt for both" placeholder="Write a Python function that…" rows={2} className="min-h-16" value={input} disabled={!!disabled} onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void start(input) } }} />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
