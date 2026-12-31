@@ -183,6 +183,19 @@ def inference_kv(ck: Checkpoint) -> dict:
     return kv
 
 
+def rope_scaling_kv(rope: dict, a: str) -> dict:
+    """The rope.scaling keys of a config whose RoPE is stretched at every position (Agnes-3.1-Pro: YaRN x4 over 262144); none for
+    the plain one. What the engine's keys cannot say is refused: the pack would turn its positions by other angles."""
+    kind = rope.get("rope_type", rope.get("type", "default"))
+    if kind in ("default", None):
+        return {}
+    betas = float(rope.get("beta_fast") or 32), float(rope.get("beta_slow") or 1)
+    if kind != "yarn" or betas != (32, 1) or rope.get("attention_factor") is not None:
+        raise S.ConvertError(f"config.json: rope_parameters {json.dumps(rope)}: only yarn with beta 32 and 1 and its own attention factor is converted")
+    return {a + "rope.scaling.type": "yarn", a + "rope.scaling.factor": f32(rope["factor"]),
+            a + "rope.scaling.original_context_length": int(rope["original_max_position_embeddings"])}
+
+
 def model_kv(ck: Checkpoint, file_type: int, name: str | None) -> dict:
     """The GGUF metadata the engine reads, from config.json, generation_config.json and the model card."""
     tc = ck.text
@@ -234,6 +247,7 @@ def model_kv(ck: Checkpoint, file_type: int, name: str | None) -> dict:
         A + "attention.head_count_kv": ik[A + "attention.head_count_kv"],
         A + "rope.dimension_sections": ik[A + "rope.dimension_sections"],
         A + "rope.freq_base": ik[A + "rope.freq_base"],
+        **rope_scaling_kv(tc.get("rope_parameters") or {}, A),
         A + "attention.layer_norm_rms_epsilon": ik[A + "attention.layer_norm_rms_epsilon"],
         A + "attention.key_length": ik[A + "attention.key_length"],
         A + "attention.value_length": ik[A + "attention.value_length"],

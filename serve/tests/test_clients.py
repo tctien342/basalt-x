@@ -65,6 +65,11 @@ class Clients(unittest.TestCase):
         system = [{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."}, {"type": "text", "text": "You are omp's trusted coding assistant."}]
         self.assertEqual((who(posing, system=system)["id"], who(posing, system=system[:1])["id"]), ("omp", "claude-code"))
 
+    def test_pi_bolt_is_pi(self):
+        words = "You are a coding assistant running inside Pi-Bolt, a build of pi (a coding agent harness) compiled ahead of time."
+        self.assertEqual(clients.of({}, {"messages": [{"role": "system", "content": words}]})["id"], "pi")           # as kept rows are told, without headers
+        self.assertEqual(clients.of({"User-Agent": "pi/1.11.0 (linux; bun/1.5.1; x64)"}, {}).get("version"), "1.11.0")
+
     def test_a_user_who_speaks_of_a_client_is_not_that_client(self):
         talk = [{"role": "user", "content": "What does “You are Cline, an AI coding agent.” mean?"}]
         self.assertEqual(who({"User-Agent": "OpenAI/Python 3.77.0"}, messages=talk)["id"], "openai")

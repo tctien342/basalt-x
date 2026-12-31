@@ -1,10 +1,10 @@
 // Finished pages and drawings as pictures: each is drawn once, in a window of one size, and kept in this browser (memory, IndexedDB). No React.
-import { pageStill, type Drawn } from "@/features/chat/still"
+import { NotDrawn, pageStill, type Drawn } from "@/features/chat/still"
 import { WINDOWS, type Width } from "@/features/chat/live-page"
 import type { Kind } from "./kinds"
 
 /** `url`: of the small one. `fault`: why there is none. */
-export type Pic = (Drawn & { url: string; fault?: undefined }) | { fault: string; url?: undefined }
+export type Pic = (Drawn & { url: string; fault?: undefined }) | { fault: string; /** It is tried again when somebody asks. */ again?: boolean; url?: undefined }
 /** So much is kept for the next visit, and so many are at hand. The oldest go. */
 const MOST = 400, LONG = 150e6, AT_HAND = 60
 
@@ -36,11 +36,35 @@ function keepAtHand(key: string, pic: Pic): Pic {
   return pic
 }
 
+/** A drawing is a picture by itself: its own text as the file, as large as it is drawn in a window of this size. Null when it would not open as one. */
+export function asFile(svg: string, width: number, height: number): Drawn | null {
+  const root = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement
+  if (root.localName !== "svg" || root.namespaceURI !== "http://www.w3.org/2000/svg" || root.querySelector("parsererror")) return null
+  const box = (root.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number), [bw, bh] = box.length === 4 && box[2] > 0 && box[3] > 0 ? box.slice(2) : [parseFloat(root.getAttribute("width") ?? ""), parseFloat(root.getAttribute("height") ?? "")]
+  if (!(bw > 0 && bh > 0)) return null
+  const k = Math.min(width / bw, height / bh), w = bw * k, h = bh * k
+  if (box.length !== 4) root.setAttribute("viewBox", `0 0 ${bw} ${bh}`)
+  root.setAttribute("width", String(w)); root.setAttribute("height", String(h))
+  const file = new Blob([new XMLSerializer().serializeToString(root)], { type: "image/svg+xml" })
+  return { small: file, fine: file, thumb: file, w, h, moves: /<animate|@keyframes/.test(svg), error: "" }
+}
+/** Drawn in a frame, a second time when that gave nothing; a drawing is then taken as it is. */
+async function draw(code: string, svg: boolean, width: number, height: number, whole: boolean, signal: AbortSignal): Promise<Drawn> {
+  const once = () => pageStill(code, { picture: svg, width, height, whole }, signal)
+  try {
+    return await once().catch((e) => { if (e instanceof NotDrawn && !signal.aborted) return once(); throw e })
+  } catch (e) {
+    const file = svg && !signal.aborted ? asFile(code, width, height) : null
+    if (file) return file
+    throw e
+  }
+}
+
 const jobs = new Map<string, { pic: Promise<Pic>; users: number; stop: AbortController }>()
 /** The picture of one: from memory, from the last visit, or drawn now. When nobody waits for it any more it is not drawn. Never rejects but for `signal`. */
 export async function picture(code: string, kind: Kind, width: Width, signal: AbortSignal, whole = false): Promise<Pic> {
   const key = keyOf(code, kind, width, whole), there = hand.get(key)
-  if (there) return there
+  if (there && !(there.url === undefined && there.again)) return there
   let job = jobs.get(key)
   if (!job) {
     const stop = new AbortController()
@@ -48,12 +72,12 @@ export async function picture(code: string, kind: Kind, width: Width, signal: Ab
       const kept = await read(key)
       if (kept) return keepAtHand(key, { ...kept, url: URL.createObjectURL(kept.small) })
       try {
-        const { w, h } = WINDOWS[kind === "svg" ? "desktop" : width], d = await pageStill(code, { picture: kind === "svg", width: w, height: h, whole }, stop.signal)
+        const { w, h } = WINDOWS[kind === "svg" ? "desktop" : width], d = await draw(code, kind === "svg", w, h, whole, stop.signal)
         void write(key, d)
         return keepAtHand(key, { ...d, url: URL.createObjectURL(d.small) })
       } catch (e) {
         if (stop.signal.aborted) throw e
-        return keepAtHand(key, { fault: e instanceof Error ? e.message : String(e) })
+        return keepAtHand(key, { fault: e instanceof Error ? e.message : String(e), again: e instanceof NotDrawn })
       }
     }
     job = { pic: make().finally(() => { if (jobs.get(key) === job) jobs.delete(key) }), users: 0, stop }

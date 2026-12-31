@@ -34,6 +34,14 @@ FORM = {
 }
 # PLE key encodings the engine reads natively; other quantized keys need --compat-bf16
 NATIVE_PLE_KEY = {"Q2_0", "Q8_0"}
+NGRAM = "per_layer_token_embd.weight"
+# Flash-Next's widths, by which a GGUF of this architecture under another name is known (Agnes-3.1-Pro has the same with 56 layers)
+FLASH_KEYS = {"embedding_length": 2560, "attention.head_count": 24, "attention.head_count_kv": 2, "attention.key_length": 256, "expert_count": 512,
+              "expert_used_count": 10, "expert_feed_forward_length": 640, "ssm.state_size": 128, "ssm.group_count": 16, "ssm.time_step_rank": 48,
+              "hyper_connection.count": 4, "hyper_connection.low_rank": 320, "attention.indexer.head_count": 4, "attention.indexer.key_length": 128}
+AGNES_LAYERS = 56
+# rope.scaling.* beside type, factor and original_context_length: the values that say what the engine does anyway
+ROPE_KNOBS = {"yarn_beta_fast": (32,), "yarn_beta_slow": (1,), "yarn_ext_factor": (1, -1), "attn_factor": (1, 0), "yarn_attn_factor": (1, -1, 0)}
 
 
 class Qwen4Exp(Arch):
@@ -53,7 +61,8 @@ class Qwen4Exp(Arch):
         checkpoint is not pre-quantized: `attn_qkv_gate`, `ssm_beta_alpha`, `hc_attn_down_inject`, `hc_ffn_down_inject`. The pack
         keeps them apart as Flash-Next's GGUFs did: each half is the rows of the merged tensor, a view of the same bytes.
         A GGUF that carries the model's next-n (MTP) layers as its last blocks has them left out first (drop_nextn)."""
-        kv = self.drop_nextn(model, kv)
+        kv = self.drop_nextn(model, self.known_name(model, kv))
+        self.check_rope(kv)
         S = int(kv.get("qwen4exp.ssm.state_size", 0))
         k_heads, v_heads = int(kv.get("qwen4exp.ssm.group_count", 0)), int(kv.get("qwen4exp.ssm.time_step_rank", 0))
         lowrank, hc = int(kv.get("qwen4exp.hyper_connection.low_rank", 0)), int(kv.get("qwen4exp.hyper_connection.count", 0))
@@ -81,6 +90,47 @@ class Qwen4Exp(Arch):
                 at += n
         model.where.clear()
         model.where.update(where)
+
+    @staticmethod
+    def known_name(model, kv):
+        """A GGUF that calls the architecture otherwise (a converter's own name for Agnes-3.1-Pro): with exactly Flash-Next's widths its keys are
+        read, and stored, as qwen4exp's; one with other widths is refused. A name without hyper-connection keys is none of this family."""
+        said = kv.get("general.architecture")
+        if said in (None, "qwen4exp") or ("agnes" not in str(said).lower() and f"{said}.hyper_connection.count" not in kv):
+            return kv
+        wrong = [f"{k} {kv.get(f'{said}.{k}', 'missing')} (not {v})" for k, v in FLASH_KEYS.items() if kv.get(f"{said}.{k}") != v]
+        if wrong or not kv.get(f"{said}.block_count"):
+            from model_sections import ConvertError
+            raise ConvertError(f"general.architecture {said!r} is not known, and it is not Flash-Next under another name: "
+                               + (", ".join(wrong) or "no block_count"))
+
+        def renamed(md):
+            out = {"qwen4exp" + k[len(said):] if k.startswith(said + ".") else k: v for k, v in md.items()}
+            return {**out, "general.architecture": "qwen4exp"} if "general.architecture" in out else out
+        for g in model.files:
+            new = renamed(g.metadata)
+            g.metadata.clear()
+            g.metadata.update(new)
+        print(f"note: architecture {said!r} has Flash-Next's widths: read as qwen4exp, {kv[f'{said}.block_count']} layers", flush=True)
+        return renamed(kv)
+
+    @staticmethod
+    def check_rope(kv):
+        """The pack's RoPE keys are type, factor and original_context_length: whatever else a GGUF says about a stretched RoPE is refused, not lost.
+        Agnes-3.1-Pro's is YaRN x4 at every position; a file of its shape that does not say so was written by a converter that dropped it."""
+        from model_sections import ConvertError
+        pre = "qwen4exp.rope.scaling."
+        kind = kv.get(pre + "type", "none")
+        for k, v in kv.items():
+            if not k.startswith(pre) or k[len(pre):] in ("type", "factor", "original_context_length", "finetuned"):
+                continue
+            if v not in ROPE_KNOBS.get(k[len(pre):], ()):
+                raise ConvertError(f"{k} {v}: the engine reads no such key from a pack, its RoPE would be another one")
+        if kind != "none" and (kind not in ("linear", "yarn") or not kv.get(pre + "factor") or not kv.get(pre + "original_context_length")):
+            raise ConvertError(f"{pre}type {kind!r}: linear or yarn, with factor and original_context_length, is what the engine reads")
+        if kind == "none" and kv.get("qwen4exp.block_count") == AGNES_LAYERS and kv.get("qwen4exp.embedding_length") == FLASH_KEYS["embedding_length"]:
+            raise ConvertError(f"{AGNES_LAYERS} layers are Agnes-3.1-Pro's, whose RoPE is YaRN x4 over 262144 positions, and the GGUF has no {pre}type: "
+                               "give --rope-yarn 4:262144")
 
     @staticmethod
     def drop_nextn(model, kv):
@@ -143,6 +193,8 @@ class Qwen4Exp(Arch):
         return lic
 
     def default_name(self, first_gguf, kv, sections_from=False):
+        if m := re.search(r"agnes-3[.-]1-pro(?:[-.](.+))?$", gguf_stem(first_gguf), re.I):
+            return "Agnes-3.1-Pro" + (f" {m[1]}" if m[1] else "")
         tag = re.search(r"flash-next[-.](.+)$", gguf_stem(first_gguf), re.I)
         # the quant comes from the file name; without a tag the name carries none rather than a guessed one
         return f"Qwen3.8-Flash-Next {tag.group(1)}" if tag else "Qwen3.8-Flash-Next"

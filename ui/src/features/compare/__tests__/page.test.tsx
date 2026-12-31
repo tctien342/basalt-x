@@ -82,6 +82,7 @@ test("its address opens it as it is, still going on; paused by hand, by a reques
   s.say(at, 0, "So far")
   const { c } = await open({ s, at: `/compare/${at}` })
   within(screen.getByRole("region", { name: "base" })).getByText("So far")
+  expect(screen.getByRole("link", { name: "All comparisons" }).getAttribute("href")).toBe("/compare")
   fireEvent.click(screen.getByRole("button", { name: "Pause" }))
   await shows("Paused by you.", "Paused. 0 of 2 done")
   screen.getByText("Paused. 0 of 2 done")

@@ -233,11 +233,12 @@ def _verify(pack: str, first_gguf, workers: int, max_ram: int | None, m, meta) -
         problems.append(msg)
         print("  FAIL", msg, flush=True)
 
+    table_elsewhere = "ngram_table" in meta.get("sections_from", {})        # --ngram-from-base: the table is not the source's
     if isinstance(first_gguf, (str, Path)):
-        paths = S.expand_shards(Path(first_gguf))
+        paths = S.expand_shards(Path(first_gguf), table_elsewhere)
     else:
         ggufs = [Path(p) for p in first_gguf]
-        paths = S.expand_shards(ggufs[0]) if len(ggufs) == 1 else ggufs
+        paths = S.expand_shards(ggufs[0], table_elsewhere) if len(ggufs) == 1 else ggufs
     # The arch read from the first shard's own metadata ahead of the SourceModel: the own-section row geometry below
     # sizes its tensors, so this cannot wait for src.
     arch = A.for_architecture(S.GGUFFile(paths[0]).metadata.get("general.architecture"))
@@ -247,9 +248,18 @@ def _verify(pack: str, first_gguf, workers: int, max_ram: int | None, m, meta) -
     # own section is truncation.
     copied = frozenset(meta.get("sections_from", {}).get("copied", ()))
     own = frozenset(name for name, section in arch.own_sections.items() if section in copied)
-    src = S.SourceModel(paths, own, size_of=lambda name, t: arch.own_section_bytes(name, t))
+    src = S.SourceModel(paths, own, size_of=lambda name, t: arch.own_section_bytes(name, t), table_elsewhere=table_elsewhere)
     # The pack names tensors as the converter saw them, after the arch split any the GGUF writes fused.
+    head = src.files[0].metadata
+    if f"{head.get('general.architecture')}.rope.scaling.type" not in head:      # --rope-yarn: the pack states what the GGUF left out
+        added = {k: v for k, v in meta.get("gguf_kv", {}).items() if k.startswith("qwen4exp.rope.scaling.")}
+        if added:
+            print(f"  note: stated by the pack, not by the source: {added}")
+            head.update(added)
     arch.split_source(src, {k: v for g in src.files for k, v in g.metadata.items()})
+    if table_elsewhere:
+        print(f"  note: {S.NGRAM} is not the source's but the --sections-from pack's ({meta['sections_from']['ngram_table']}): only its section's checksum is checked")
+        src.where.pop(S.NGRAM, None)
     conv = meta.get("conversions") or {}
     compat_bf16 = bool(conv.get("compat_bf16", False))
     converted = {r["name"]: r for r in conv.get("tensors", []) if isinstance(r, dict) and "name" in r}
@@ -325,6 +335,8 @@ def _verify(pack: str, first_gguf, workers: int, max_ram: int | None, m, meta) -
                     continue           # served from `gguf`; meta.tensors places it
                 place(name, (pre + "dense", int(r[3]), int(r[4]), r[2]))
     for name, e in meta["tensors"].items():
+        if table_elsewhere and name == S.NGRAM:
+            continue
         place(name, (e.get("section", "gguf"), e["offset"], e["bytes"], e))
     missing = [n for n in src.where if n not in where]
     if missing:

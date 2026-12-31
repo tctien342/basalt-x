@@ -1,10 +1,14 @@
 """The checks and hints of a chat template (serve/template_check.py, template_hints.py): each with a template that has exactly its fault; the original has none."""
 import re
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from serve import chat_templates, template_check, template_hints, template_view, template_words
 from serve.api import chat_templates as api
+from serve.models.qwen import IDENTITY, Qwen
 from serve.template_env import environment
+from serve.tests import test_chat_templates
 from serve.tests.test_chat_templates import ORIGINAL, WORDED, Base
 
 
@@ -58,6 +62,28 @@ class Looks(Base):
     def look(self, source):
         got = template_check.check(self.svc.chat_templates, source)
         return got, {c["id"]: c for c in got["checks"] if c["level"] != "ok"}
+
+
+class ModelsOwnWords(Looks):
+    """Agnes-3.1-Pro: the text about the model stands in the original; an alias goes without it by a template of its own."""
+
+    def setUp(self):
+        own = Path(__file__).with_name("fixtures").joinpath("agnes_chat_template.jinja").read_text(encoding="utf-8")
+        self.original = Qwen().template(own).source
+        self.enterContext(mock.patch.object(test_chat_templates, "ORIGINAL", self.original))
+        super().setUp()
+
+    def test_the_original_and_one_without_the_words_pass(self):
+        without = IDENTITY.sub('{%- set forced_system = "" %}', self.original)
+        self.assertNotEqual(without, self.original)
+        for source in (self.original, without):
+            got, found = self.look(source)
+            self.assertEqual((got["ok"], got["error"], found), (True, None, {}))
+        self.assertIn("You are Agnes", self.prompt(self.svc))
+        self.save(self.svc, "plain", without)
+        self.aliases(self.svc, quiet="plain", m=None)
+        self.assertNotIn("Agnes", self.prompt(self.svc, "quiet"))
+        self.assertIn("You are Agnes", self.prompt(self.svc, "m"))
 
 
 class Checks(Looks):

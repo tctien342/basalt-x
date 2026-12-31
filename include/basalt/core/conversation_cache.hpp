@@ -30,14 +30,19 @@
 
 namespace basalt::core {
 
-/// The top two bits of a conversation's weight tag: the lowest quality mode any of its cells was written in (0 quality,
-/// 1 balance, 2 performance), so tags of plain quality conversations stay what they were. The bit below them: short parts of its prompt
+/// The top two bits of a conversation's weight tag: the lowest mode any of its cells was written in (`written_mode`: 0 quality,
+/// 1 balance, 2 performance, 3 further), so tags of plain quality conversations stay what they were. The bit below them: short parts of its prompt
 /// may have been read from Q2_0 copies (`copies`, the prompt's performance mode).
 inline constexpr int kTagModeShift = 30;
 inline constexpr uint32_t kTagCopies = 1u << (kTagModeShift - 1);
 inline uint32_t mode_tag(uint32_t wtag, int mode, bool copies = false) {
     const uint32_t kept = wtag & (kTagCopies - 1);
     return (wtag != 0 && kept == 0 ? 1u : kept) | (copies ? kTagCopies : 0u) | (uint32_t) mode << kTagModeShift;
+}
+/// The `mode` of a request's tag: its quality mode, or how far adaptive K (`adaptk`: its rule x 32 + a ceiling, 0: not) goes from the whole
+/// model, 1 to 3 as the rule goes, whichever is further.
+inline int written_mode(int qmode, int adaptk) {
+    return std::min(3, std::max(qmode, adaptk > 0 ? (adaptk >> 5) + 1 : 0));
 }
 /// What `experts_tag` takes for a request: its set's digest, another name of the set when only the reply is held to it (`reads` false), or
 /// one for "chosen from the prompt, `keep` a layer".

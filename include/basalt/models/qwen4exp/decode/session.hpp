@@ -55,8 +55,14 @@ struct SessionState {
     /// The request's quality mode: 0 the model's own routing, 1 balance, 2 performance (kernels/route_mode.hpp).
     uint8_t quality = 0;
     /// What the last window did not do of what the slot asks (Verifier::note_left_out).
-    static constexpr uint8_t kLeftAdapt = 1, kLeftMode = 2, kLeftWide = 4;
+    static constexpr uint8_t kLeftAdapt = 1, kLeftMode = 2, kLeftWide = 4, kLeftModeLate = 8;   ///< Late: the mode in the last layers only
     uint8_t left_out = 0;
+    /// `left_out` of a window that does (or not) adaptive K, quality modes and the wide count (`can_widen`: this stage has layers for it).
+    /// A wide window, a neighbour's too, runs no quality mode in the layers where it is wide.
+    static constexpr uint8_t left_out_of(int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide, bool can_widen) {
+        return (uint8_t) ((adapt != 0 && !trims ? kLeftAdapt : 0) | (quality != 0 && !modes ? kLeftMode : 0) | (wants_wide && can_widen && !wide ? kLeftWide : 0) |
+                          (quality != 0 && modes && wide ? kLeftModeLate : 0));
+    }
     /// Missed experts that weigh little may come from their Q2_0 copies (core::Q2Experts): 0 no, 1 in the rows of drafted tokens, 2 in every decode row.
     uint8_t q2miss = 0;
     /// The request's expert set: 0 all experts, else the router picks among those of kernels/expert_set.hpp's place. For the slot's next rows, prompt rows too.
@@ -121,6 +127,21 @@ struct SessionState {
     /// `ready()` is false is skipped, which is the behaviour without the PLE.
     PleRun ple;
     int adapter = -1;               ///< the adapter its solo windows run with (an index into the bank), -1: the base model
+
+    /// What the request of slot session `r` asks of its rows, whole: for the slot's solo view and its loop sessions, which start from another
+    /// session (slot 0's own on one card) and must keep none of that one's.
+    void take_request(const SessionState& r) {
+        ucen = r.ucen;
+        lora = r.lora;
+        lora_w = r.lora_w;
+        wide = r.wide;
+        adapt = r.adapt;
+        quality = r.quality;
+        q2miss = r.q2miss;
+        experts = r.experts;
+        rope_prof = r.rope_prof;
+        ple.packs = r.ple.packs;
+    }
 };
 
 /// Bytes for a whole session at `max_cells` of context.  Every layer's state is sized at once, because the token path

@@ -76,8 +76,7 @@ void Verifier::pick_wide_window(int rows, bool any, bool mixed, bool batch) {
 
 void Verifier::note_left_out(SessionState& s) const {
     const bool wide = s.wide || basalt::kernels::trim_ceiling(s.adapt) > basalt::kernels::kTrimOwn;
-    s.left_out = (uint8_t) ((s.adapt != 0 && !trim_win_ ? SessionState::kLeftAdapt : 0) | (s.quality != 0 && !mode_win_ ? SessionState::kLeftMode : 0) |
-                            (wide && dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_ && !wide_win_ ? SessionState::kLeftWide : 0));
+    s.left_out = SessionState::left_out_of(s.adapt, s.quality, wide, trim_win_, mode_win_, wide_win_, dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_);
 }
 
 // Whether the window about to be recorded or run applies its rows' quality modes (see mode_win_). `any`: some row has one.

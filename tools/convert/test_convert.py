@@ -649,6 +649,7 @@ class Qwen4ExpDefaultNameTest(unittest.TestCase):
 
     def test_sections_from_single_file_quant(self):
         self.assertEqual(self.name("Qwen3.8-Flash-Next-Q8_0.gguf", sections_from=True), "Qwen3.8-Flash-Next Q8_0")
+        self.assertEqual(self.name("Agnes-3.1-Pro-UD-Q4_K_XL-00001-of-00004.gguf"), "Agnes-3.1-Pro UD-Q4_K_XL")
 
     def test_dot_separated_tag(self):
         self.assertEqual(self.name("Qwen3.8-Flash-Next.Q4_K_M.gguf"), "Qwen3.8-Flash-Next Q4_K_M")

@@ -169,7 +169,7 @@ uint64_t Runtime::match_adapter(const std::string& words) {
 bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag, std::string& why) {
     bool ucen = false, loop = false, pmode = false;
     int rope = 0;
-    int qmode = default_qmode;
+    int qmode = default_qmode, adaptk = 0;
     uint32_t lora = 0;
     basalt::model::LoraWeights lweights;
     std::vector<basalt::model::PlePackUse> packs;
@@ -202,6 +202,7 @@ bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag,
         else if (std::strncmp(k, "expreads=0", 10) == 0) expreads = false;
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
         else if (std::strncmp(k, "qmode=", 6) == 0) qmode = std::clamp(std::atoi(k + 6), 0, 2);
+        else if (std::strncmp(k, "adaptk=", 7) == 0) adaptk = std::atoi(k + 7);
         else if (std::strncmp(k, "pmode=1", 7) == 0) pmode = true;
         else if (std::strncmp(k, "rope_profile=", 13) == 0) {
             const char* v = k + 13;
@@ -215,7 +216,7 @@ bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag,
         return false;
     }
     if (!slot_session(0).has_quality_modes()) qmode = 0;
-    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expreads, expkeep.name())), qmode, pmode);
+    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expreads, expkeep.name())), basalt::core::written_mode(qmode, adaptk), pmode);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) | rope_profile_bits(rope);
     const int64_t own = slot_session(0).has_ucen() ? (int64_t) ((ucen ? 1u : 0u) | kv | lp)

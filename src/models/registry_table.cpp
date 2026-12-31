@@ -18,6 +18,7 @@ using program::ModelShape;
 const ModelShape kShapes[] = {
     {"Qwen4-35B-A3B", "qwen4exp", "qwen4exp", 40, 2048, 256, "", nullptr},
     {"Qwen3.8-Flash-Next", "qwen4exp", "qwen4exp", 48, 2560, 512, "", nullptr},
+    {"Agnes-3.1-Pro", "qwen4exp", "qwen4exp", 56, 2560, 512, "", nullptr},
     {"Qwen3.6-35B-A3B", "qwen35moe", "qwen35moe", 40, 2048, 256, "", nullptr},
     {"Qwen3.8-27B", "qwen35", "qwen35", 64, 5120, 0, "", nullptr},
     {"Gemma-4-26B-A4B", "gemma4", "gemma4", 30, 2816, 128, "", nullptr},

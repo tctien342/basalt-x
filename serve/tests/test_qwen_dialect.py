@@ -9,7 +9,7 @@ from pathlib import Path
 from serve import frontend
 from serve.engine.mock import MockEngine
 from serve.handler import serve
-from serve.models.qwen import BUNDLED, Qwen
+from serve.models.qwen import BUNDLED, IDENTITY, Qwen
 from serve.service import Service
 from serve.util.text import ByteTokenizer
 
@@ -65,6 +65,42 @@ class PackTemplateTest(unittest.TestCase):
         self.assertEqual(Qwen().template(original).source, ours)
         for kept in (ours, "{{ messages[0].content }}"):        # one that takes them, and that of another model
             self.assertEqual(Qwen().template(kept).source, kept)
+
+
+class AgnesTemplateTest(unittest.TestCase):
+    """Agnes-3.1-Pro's own template (fixtures/agnes_chat_template.jinja) puts a text about the model into every system turn."""
+    OWN = (Path(__file__).parent / "fixtures/agnes_chat_template.jinja").read_text(encoding="utf-8")
+
+    def setUp(self):
+        self.dialect = Qwen()
+        self.ours, self.theirs = self.dialect.template(self.OWN), frontend.ChatTemplate(self.OWN)
+
+    def test_the_prompts_are_those_of_its_own_template(self):
+        tools = [{"type": "function", "function": WEATHER_FN}]
+        call = {"role": "assistant", "content": "Let me look.", "reasoning_content": "A call.", "tool_calls": [{"function": {"name": "get_weather", "arguments": {"city": "Huế"}}}]}
+        ask, system = {"role": "user", "content": "Weather in Huế?"}, {"role": "system", "content": "Be brief."}
+        talks = [[ask], [system, ask], [system, ask, call, {"role": "tool", "content": "31 °C"}], [ask, {"role": "assistant", "content": "31 °C"}, ask]]
+        settings = [{}, *({"reasoning_effort": e} for e in ("low", "medium", "xhigh")), {"enable_thinking": False}, {"preserve_thinking": False}]
+        for talk in talks:
+            for given in (None, tools):
+                for kw in settings:
+                    with self.subTest(roles=[m["role"] for m in talk], tools=bool(given), **kw):
+                        self.assertEqual(self.ours.render(talk, tools=given, **kw), self.theirs.render(talk, tools=given, **kw))
+
+    def test_it_takes_what_this_server_sends(self):
+        self.assertTrue(self.dialect.late_system)
+        got = self.ours.render([{"role": "system", "content": "One."}, {"role": "system", "content": "Two."}, {"role": "user", "content": "Hi"}], reasoning_effort="high")
+        self.assertTrue(got.startswith("<|im_start|>system\nYou are Agnes 3.1 Pro"))
+        self.assertIn("\n\nOne.\nTwo.<|im_end|>\n<|im_start|>user\nHi", got)
+
+    def test_an_empty_text_makes_the_prompts_of_flash_next(self):
+        own, bundled = IDENTITY.sub('{%- set forced_system = "" %}', self.ours.source), Qwen().template(SOURCE)
+        self.assertNotEqual(own, self.ours.source)
+        without, talk = frontend.ChatTemplate(own), [{"role": "user", "content": "Hi"}]
+        for messages in (talk, [{"role": "system", "content": "Be brief."}, *talk]):
+            for tools in (None, [{"type": "function", "function": WEATHER_FN}]):
+                for kw in ({}, {"reasoning_effort": "medium"}, {"enable_thinking": False}):
+                    self.assertEqual(without.render(messages, tools=tools, **kw), bundled.render(messages, tools=tools, **kw))
 
 
 class QwenHttpBoundaryTest(unittest.TestCase):

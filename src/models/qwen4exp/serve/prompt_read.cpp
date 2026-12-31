@@ -1092,16 +1092,10 @@ void PromptRead::make_loop_view(basalt::core::SessionState& v, size_t stage, int
     const basalt::core::SessionState& t = rt_.stage_state(stage, rt_.loop_index(loop_slot_, pass));
     const basalt::core::SessionState& real = stage == 0 ? *view : rt_.sviews[stage - 1][(size_t) loop_slot_];
     v = stage == 0 ? rt_.ss : rt_.stages[stage - 1]->ss;
-    v.ucen = real.ucen;
-    v.lora = real.lora;
-    v.lora_w = real.lora_w;
+    v.take_request(real);
     // Looped FN: the pass's rows carry the loop adapter of the pass (hidden: never in a request's mask, and so never in the conversation's key)
     if (rt_.o.loop_version == 2)
         if (const int bit = lora_bit_of(loop_lora_name(pass)); bit >= 0) v.lora |= 1u << bit;
-    v.wide = real.wide;
-    v.quality = real.quality;
-    v.experts = real.experts;
-    v.ple.packs = real.ple.packs;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
     v.gdn_ord0 = t.gdn_ord0;

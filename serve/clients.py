@@ -60,7 +60,7 @@ _LIBRARIES = [(who, "user-agent", re.compile(rule, re.I)) for who, rule in (
 # what a system prompt says near its beginning
 _WORDS = (
     ("qwen", "You are Qwen Code, an interactive CLI agent"),
-    ("pi", "operating inside pi, a coding agent harness"), ("pi", "running inside pi, a coding agent harness"), ("omp", "You are omp's trusted coding assistant."),
+    ("pi", "operating inside pi, a coding agent harness"), ("pi", "running inside pi, a coding agent harness"), ("pi", "running inside Pi-Bolt, a build of pi"), ("omp", "You are omp's trusted coding assistant."),
     ("claude-code", "x-anthropic-billing-header: cc_version="), ("claude-code", "You are Claude Code, Anthropic's official CLI for Claude."), ("claude-agent-sdk", "You are a Claude agent, built on Anthropic's Claude Agent SDK."),
     ("codex", "You are Codex, an agent based on"), ("codex", "You are a coding agent running in the Codex CLI"),
     ("kilo", "You are Kilo, "), ("opencode", "You are OpenCode, the best coding agent"), ("opencode", "You are opencode, an interactive CLI tool"), ("opencode", "You are an AI agent running in OpenCode,"),

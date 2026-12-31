@@ -11,6 +11,8 @@ let items: Toast[] = [], next = 1
 const subs = new Set<() => void>()
 const set = (v: Toast[]) => { items = v; for (const f of subs) f() }
 const drop = (id: number) => set(items.filter((t) => t.id !== id))
+/** For the tests: what one of them said is not there in the next (`src/test-setup.ts`). */
+export const clearToasts = () => set([])
 
 /** Says what just happened, with an optional way back ("Undo"). Errors stay until closed. */
 export function toast(text: string, options: { tone?: "neutral" | "err"; action?: Toast["action"] } = {}): void {

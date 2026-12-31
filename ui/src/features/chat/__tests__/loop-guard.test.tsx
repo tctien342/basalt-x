@@ -6,10 +6,10 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { Conversation } from "../conversation"
 import { createChat, kept, type Message } from "../store"
 import { closedIn, partsOf } from "../stretches"
-import { chat } from "../threads"
+import { chat, threads } from "../threads"
 
 const realFetch = globalThis.fetch
-afterEach(() => { cleanup(); globalThis.fetch = realFetch })
+afterEach(() => { cleanup(); threads.fresh(); globalThis.fetch = realFetch })
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } })
 const think = (t: string) => ({ choices: [{ delta: { reasoning_content: t } }] }), say = (t: string) => ({ choices: [{ delta: { content: t } }] }), END = { choices: [{ delta: {}, finish_reason: "stop" }] }
 

@@ -1,6 +1,7 @@
 // tests/models/qwen4exp/meta_test.cpp - the geometry a pack's metadata states: the built shapes, what is refused, and the
 // router, GDN gate and per-layer-embedding knobs (host only, no pack file).
 #include "models/qwen4exp/meta.hpp"
+#include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 
 #include <cstdio>
@@ -83,6 +84,13 @@ int main() {
     check(g.n_expert_used == 10 && g.hc_lr == 320, "a pack that names no top-k or hc rank is Flash-Next's (10, 320)");
     check(g.n_embd == 2560 && g.ssm_conv_channels == 10240 && g.ssm_value_dim == 6144, "Flash-Next's derived widths");
     check(g.norm_topk && !g.gdn_gate_silu && g.ple_layer == 1 && g.ple_dim == 160, "a pack that names no knob is Flash-Next's");
+
+    Meta agnes = flash();
+    agnes.u("qwen4exp.block_count", 56);
+    r = geometry_from_meta(agnes, g);
+    check(r.empty() && shape_of(g) == kFlashShape && g.n_layers == 56 && g.n_gdn_layers() == 42 && is_qsa_layer(g, 55),
+          "Agnes-3.1-Pro is the flash shape with 56 layers, 42 GDN and 14 QSA");
+    check(g.n_layers - g.n_gdn_layers() <= kernels::kQsaCommitMaxLayers, "one commit takes all its QSA layers");
 
     r = geometry_from_meta(moe(), g);
     check(r.empty() && shape_of(g) == kMoeShape, "Qwen4-MoE's widths are the moe shape");

@@ -4,6 +4,7 @@
 #include "program/serve/prompt_window.hpp"
 #include "program/serve/quality_rows.hpp"
 #include "basalt/model/prefill_yield.hpp"
+#include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/kernels/sampler.hpp"
 
 #include <algorithm>
@@ -854,6 +855,15 @@ int run_batch_plan_test() {
         none.read(open, 6);
         none.wrote(-1);
         check(none.rows(false, false, false) == 2 && !none.opens_call(drafts, 3), "a model without call tokens has no such rows");
+    }
+    {   // what a window leaves out of a slot's settings is said (SessionState::left_out)
+        using S = basalt::core::SessionState;
+        const auto left = [](int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide) { return (int) S::left_out_of(adapt, quality, wants_wide, trims, modes, wide, true); };
+        check(left(42, 2, false, true, true, false) == 0, "a window that does all of it leaves nothing out");
+        check(left(16, 2, true, true, true, true) == S::kLeftModeLate, "a reply that may use up to 16 experts: no performance in the last layers, and it is said");
+        check(left(0, 2, false, false, true, true) == S::kLeftModeLate, "... nor beside a neighbour that thinks at max");
+        check(left(16, 0, true, true, true, true) == 0 && left(0, 0, false, false, false, true) == 0, "without a quality mode a wide window leaves nothing out");
+        check(left(16, 2, true, false, false, false) == (S::kLeftAdapt | S::kLeftMode | S::kLeftWide), "a window too wide for the settings leaves out all of them");
     }
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");

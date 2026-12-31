@@ -1,8 +1,8 @@
 // Comparison: one prompt, several aliases, their outputs beside each other.
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
-import { IconEye, IconEyeOff, IconHistory, IconPhotoShare, IconPlus } from "@tabler/icons-react"
+import { IconArrowLeft, IconEye, IconEyeOff, IconHistory, IconPhotoShare, IconPlus } from "@tabler/icons-react"
 import { cn } from "cn"
-import { useNavigate, useParams } from "react-router"
+import { Link, useNavigate, useParams } from "react-router"
 
 import { Page } from "@/app/page"
 import { Avatar } from "@/components/avatar"
@@ -32,6 +32,8 @@ import { useNoGround } from "@/scene/away"
 
 const READS_MS = 4000
 
+const BACK = <Link to="/compare" className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline"><IconArrowLeft aria-hidden="true" className="size-4" />All comparisons</Link>
+
 export default function ComparePage() {
   const { id = "" } = useParams(), go = useNavigate(), run = useCompare((s) => (s.run?.id === id ? s.run : null)), link = useCompare((s) => s.link), [list, setList] = useState<"top" | "setting" | null>(null), [asks, setAsks] = useState("")
   const open = useCompare((s) => (s.queue ? (s.queue.running ? 1 : 0) + s.queue.waiting.length : 0))
@@ -45,7 +47,7 @@ export default function ComparePage() {
   }, [])
   const show = (to: string) => void go(`/compare/${to}`), form = !id || asks === id
   return (
-    <Page fill title="Comparison" note={id ? run && !run.prompt.startsWith(run.title.replace(/\s*…$/, "")) ? run.title : null : "One prompt, several aliases, side by side"} className="flex flex-col gap-3"
+    <Page fill title="Comparison" note={id ? <span className="flex min-w-0 flex-wrap items-center gap-x-3">{BACK}{run && !run.prompt.startsWith(run.title.replace(/\s*…$/, "")) ? <span className="min-w-0 truncate">{run.title}</span> : null}</span> : "One prompt, several aliases, side by side"} className="flex flex-col gap-3"
       actions={<>{id ? <Button variant="ghost" onClick={() => void go("/compare")}><IconPlus /><span className="max-sm:sr-only">New</span></Button> : null}<Button variant="ghost" onClick={() => setList("top")}><IconHistory /><span className="max-sm:sr-only">Queue and history</span>{open ? <span className="num rounded-full bg-raised px-1.5 text-sm text-fg-2">{open}</span> : null}</Button></>}>
       {run && !form ? <Strip run={run} onOpen={() => { compare.reuse(run); setAsks(id) }} onRepeat={() => tried(compare.repeat().then((to) => { if (to) show(to) }))} /> : form ? <Composer small={!!id} onSetting={() => setList("setting")} onRun={(to) => { setAsks(""); show(to) }} /> : null}
       {!id ? <Welcome onAll={() => setList("top")} /> : run ? <Results key={id} run={run} onSetting={() => setList("setting")} /> : link === "missing"

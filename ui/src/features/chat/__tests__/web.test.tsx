@@ -5,7 +5,7 @@ import { cleanup, render, screen } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Conversation } from "../conversation"
 import { createChat } from "../store"
-import { chat as open } from "../threads"
+import { chat as open, threads } from "../threads"
 import { runTool, webTools } from "../tools"
 import { known, NOT_READ, reading, same, written, type Said } from "../web"
 import { changedSomething, toolLine } from "../words"
@@ -18,7 +18,7 @@ const serve = (net: (r: Sent) => Response | Promise<Response>) => {
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => { const r = { url, body: init.body ? JSON.parse(init.body as string) : null }; seen.push(r); return net(r) }) as typeof fetch
 }
 beforeEach(() => { seen = []; localStorage.clear() })
-afterEach(() => { cleanup(); globalThis.fetch = real })
+afterEach(() => { cleanup(); threads.fresh(); globalThis.fetch = real })
 
 const user = (content: string): Said => ({ role: "user", content })
 const answered = (name: string, result: unknown, id = "c1"): Said[] => [{ role: "assistant", content: "", tool_calls: [{ id, function: { name } }] }, { role: "tool", tool_call_id: id, content: JSON.stringify(result) }]

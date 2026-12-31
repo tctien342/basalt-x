@@ -40,6 +40,11 @@ class DefaultsTest(unittest.TestCase):
         tc = dict(TEXT, ple_layer_ids=[1], layer_types=["linear_attention", "full_attention"] * 20)
         self.assertEqual(Q.Spec.from_text_config(tc).kinds[1], Q.QSA)
 
+    def test_agnes_names(self):
+        kinds = ["agnes_delta_attention"] * 3 + ["agnes_global_attention"]
+        s = Q.Spec.from_text_config(dict(TEXT, model_type="agnes_pro_text", num_hidden_layers=56, layer_types=kinds * 14))
+        self.assertEqual((s.layers, s.arch, s.kinds), (56, "qwen4exp", (Q.LINEAR, Q.LINEAR, Q.LINEAR, Q.QSA) * 14))
+
     def test_ple_layers_are_zero_based(self):
         self.assertEqual(self.s.ple_layers, (1,))
 

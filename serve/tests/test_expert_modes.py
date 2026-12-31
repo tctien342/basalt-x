@@ -69,7 +69,7 @@ class ExpertModes(unittest.TestCase):
             lora.alias_defaults("a", {"adaptive_k": 9})
         self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
         self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
-        self.assertEqual([expert_modes.left_out(b) for b in (None, "0", "1", "6")], [[], [], ["adaptive_k"], ["quality_mode", "wide"]])      # the engine's left_slot
+        self.assertEqual([expert_modes.left_out(b) for b in (None, "0", "1", "6", "8")], [[], [], ["adaptive_k"], ["quality_mode", "wide"], ["quality_mode_late"]])      # the engine's left_slot
         self.assertEqual([flags.experts_key({"adaptive_k": k}) for k in ("fast", "faster")], [" adaptk=42", " adaptk=74"])
         self.assertEqual(lora.alias_defaults("a", {"adaptive_k": "fast"}), (("adaptive_k", "fast"),))
 

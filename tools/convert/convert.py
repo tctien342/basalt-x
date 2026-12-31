@@ -27,7 +27,12 @@ Inputs
                      (BASE's vocabulary must be the GGUF's; an unused id may be [PADn] in one and <|reserved_token_n|> in
                      the other); replaces --mmproj, --mtp-*, --draft-vocab and --dspark. A tensor with a section of its own
                      (the Engram table) whose shard stops after its header is copied from BASE's section of the same
-                     tensor. An MTP layer whose hyper-connection matrices only BASE's hc_fp8 holds is left out
+                     tensor. An MTP layer whose hyper-connection matrices only BASE's hc_fp8 holds is left out.
+                     A BASE with another layer count is another model (Flash-Next's for Agnes-3.1-Pro): only its mtp/
+                     sections are copied, the vocabulary must have the same length, and --mmproj or --no-vision is needed
+  --ngram-from-base  with --gguf and --sections-from: the n-gram table is BASE's, compared with the GGUF's when that has one;
+                     the shard that held only the table may be missing
+  --rope-yarn FACTOR:CONTEXT  the YaRN keys of a qwen4exp GGUF whose writer dropped them; a 56-layer one without is refused
   --mmproj FILE      the vision projector GGUF (required unless --no-vision)
   --hf-dir DIR       Hy4 checkpoint for metadata and any omitted BF16 expert and Engram tensors. Hy4.1-flash defaults
                      to Q6_K and Q5_K routed experts, Q8_0 projections and E4M3 Engram tables. --dfly FILE adds the drafter.
@@ -247,15 +252,26 @@ def source_tensors(model: S.SourceModel, own_sections=()):
     return kv, tensors
 
 
-def source_paths(given) -> list[Path]:
+def source_paths(given, table_elsewhere=False) -> list[Path]:
     paths = [Path(p) for p in given]
     for p in paths:
         if not p.is_file():
             die(f"missing input: {p}")
     try:
-        return S.expand_shards(paths[0]) if len(paths) == 1 else paths
+        return S.expand_shards(paths[0], table_elsewhere) if len(paths) == 1 else paths
     except S.ConvertError as e:
         die(str(e))
+
+
+def state_yarn(metadata: dict, said: str) -> None:
+    """--rope-yarn FACTOR:CONTEXT into the metadata of a GGUF whose writer left the model's stretched RoPE out."""
+    arch = metadata.get("general.architecture")
+    if any(k.startswith(f"{arch}.rope.scaling.") for k in metadata):
+        raise S.ConvertError("--rope-yarn: the GGUF states its RoPE scaling itself")
+    m = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+)", said)
+    if not m or float(m[1]) <= 1 or not int(m[2]):
+        raise S.ConvertError(f"--rope-yarn {said}: FACTOR:CONTEXT, as 4:262144")
+    metadata.update({f"{arch}.rope.scaling.type": "yarn", f"{arch}.rope.scaling.factor": float(m[1]), f"{arch}.rope.scaling.original_context_length": int(m[2])})
 
 
 def same_tokens(a, b) -> bool:
@@ -272,7 +288,8 @@ def convert(a) -> None:
         die(f"{out} exists (use --force to overwrite)")
     base = None
     dry = getattr(a, "dry_run", False)
-    paths = source_paths(a.gguf)
+    ngram_from_base, rope_yarn = getattr(a, "ngram_from_base", False), getattr(a, "rope_yarn", None)
+    paths = source_paths(a.gguf, ngram_from_base)
     arch = A.for_architecture(source_architecture(paths[0]))
     if not arch.side_sections:
         given = [o for o, v in (("--mmproj", a.mmproj and not arch.mmproj_only), ("--mtp-source", a.mtp_source), ("--mtp-dense", a.mtp_dense),
@@ -299,13 +316,12 @@ def convert(a) -> None:
             die(f"{a.mmproj} is not a {arch.projector_type} projector GGUF")
     if a.sections_from:
         base = ModelFile(a.sections_from, one_file=True) if Path(a.sections_from).is_file() else die(f"missing input: {a.sections_from}")
-        if a.mtp_source or a.mtp_dense or a.draft_vocab or a.mmproj or a.no_vision or getattr(a, "dspark", None):
-            die("--sections-from supplies the drafter and vision sections; do not combine it with "
-                "--mtp-source, --mtp-dense, --draft-vocab, --mmproj, --dspark or --no-vision")
+        if a.mtp_source or a.mtp_dense or a.draft_vocab or getattr(a, "dspark", None):
+            die("--sections-from supplies the drafter; do not combine it with --mtp-source, --mtp-dense, --draft-vocab or --dspark")
         base_meta = json.loads(base.read("meta"))
     mmproj = Path(a.mmproj) if a.mmproj else None
     side = [Path(x) for x in (a.draft_vocab, a.mtp_dense) if x]
-    if vision and base is None:
+    if vision and (base is None or mmproj):
         side.append(mmproj if mmproj else Path("<--mmproj>"))
     for p in side:
         if not p.is_file():
@@ -320,10 +336,28 @@ def convert(a) -> None:
     try:
         print("reading the source GGUFs ...", flush=True)
         model = S.SourceModel(paths, frozenset(arch.own_sections) if base is not None else frozenset(),
-                              size_of=lambda name, t: arch.own_section_bytes(name, t))
+                              size_of=lambda name, t: arch.own_section_bytes(name, t), table_elsewhere=ngram_from_base)
+        if rope_yarn:
+            state_yarn(model.files[0].metadata, rope_yarn)
         arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         kv, tensors = source_tensors(model, arch.own_sections)
         own = {n: model.where[n][1] for n in arch.own_sections if n in model.where}
+        ngram_note = None
+        if ngram_from_base:
+            entry, ngram_note = S.ngram_from_base(model, kv, base, base_meta)
+            print(f"the n-gram table is {a.sections_from}'s: {ngram_note}", flush=True)
+            tensors = [x for x in tensors if x[0] != S.NGRAM] + [entry]
+        elif kv.get("qwen4exp.ple.layers") and S.NGRAM not in model.where:
+            raise S.ConvertError(f"the GGUF has no {S.NGRAM}: give --ngram-from-base with --sections-from, if that pack's model has the same table")
+        # BASE is another model of these widths (another layer count): its draft layer goes along, its vision tower does not
+        other = base is not None and base_meta.get("gguf_kv", {}).get("qwen4exp.block_count") != kv.get("qwen4exp.block_count")
+        if other and ("mtp/dense" not in base.sections or
+                      base_meta["gguf_kv"].get("qwen4exp.embedding_length") != kv.get("qwen4exp.embedding_length")):
+            raise S.ConvertError(f"{a.sections_from} is another model without a draft layer of these widths")
+        if other and not a.mmproj and not a.no_vision:
+            raise S.ConvertError(f"{a.sections_from} has another layer count: only its draft layer fits. Give this model's --mmproj, or --no-vision")
+        if base is not None and not other and (a.mmproj or a.no_vision):
+            raise S.ConvertError("--sections-from supplies the vision sections; do not combine it with --mmproj or --no-vision")
         if not arch.side_sections:
             arch.check(kv, own)
         arch.check_tensors({n: t for n, _, _, _, t in tensors})
@@ -349,7 +383,9 @@ def convert(a) -> None:
         n_vocab = len(kv.get("tokenizer.ggml.tokens") or []) or None
         draft_vocab = S.draft_vocab_bytes(a.draft_vocab, n_vocab) if a.draft_vocab else None
         if base is not None:
-            if not same_tokens(base_meta.get("gguf_kv", {}).get("tokenizer.ggml.tokens"), kv.get("tokenizer.ggml.tokens")):
+            said, ours = base_meta.get("gguf_kv", {}).get("tokenizer.ggml.tokens"), kv.get("tokenizer.ggml.tokens")
+            # the draft layer works on token ids: another model may name its special ones otherwise, not have more or fewer
+            if len(said or ()) != len(ours or ()) if other else not same_tokens(said, ours):
                 die(f"{a.sections_from}'s vocabulary differs from the GGUF's; its drafter and vision sections would not fit")
     except S.ConvertError as e:
         err = str(e)
@@ -362,7 +398,8 @@ def convert(a) -> None:
         die(err)
 
     vision_extra = []
-    if vision and base is None and not arch.mmproj_only:
+    own_vision = vision and (base is None or other)
+    if own_vision and not arch.mmproj_only:
         fn = load_vision_helper()
         if fn is None:
             print("note: pack_vision.py (vision_sections) not found; only vision/mmproj is written")
@@ -430,7 +467,7 @@ def convert(a) -> None:
                                      "bytes": size, "offset": 0, "section": section}
             mtp_lost = mtp_lost_matrices(base, base_meta) if base is not None and mtp_gguf is None else []
             if base is not None:
-                prefixes = ("vision/", "dspark/") if mtp_gguf is not None else ("mtp/", "vision/", "dspark/")
+                prefixes = ("mtp/",) if other else ("vision/", "dspark/") if mtp_gguf is not None else ("mtp/", "vision/", "dspark/")
                 if mtp_lost:
                     print(mtp_lost_note(a.sections_from), flush=True)
                 for name in base.names():
@@ -438,13 +475,13 @@ def convert(a) -> None:
                         continue
                     # the block drafters (hy4flash's DFly 2, qwen4exp's DFlash 2) read the model's own hidden states and
                     # tokens, so a pack of the same model takes them as they are
-                    if name != "vision/text_vocab" and (name in ("dfly", "dflash2") or name.startswith(prefixes)):
+                    if name != "vision/text_vocab" and (name in ("dfly", "dflash2") and not other or name.startswith(prefixes)):
                         off, size = base.section(name)
                         job.file(name, a.sections_from, off, size)
                         if not dry and w.entries[-1][3] != base.sections[name][2]:
                             die(f"section {name}: the copy's SHA-256 differs from {a.sections_from}'s")
                         copied.append(name)
-                if "vision/text_vocab" in base.sections:
+                if "vision/text_vocab" in base.sections and not other:
                     import pack_vision
                     for p in model.paths:
                         data = pack_vision.vocab_only_gguf(str(p))
@@ -477,7 +514,7 @@ def convert(a) -> None:
             if arch.side_sections:
                 job.hc8()
             written = {e[0] for e in w.entries}
-            if vision and base is None:
+            if own_vision:
                 if not any(e[0] == "vision/mmproj" for e in vision_extra):
                     job.file("vision/mmproj", mmproj)
                 for name, data, src, off, size in vision_extra:
@@ -492,7 +529,7 @@ def convert(a) -> None:
                 job.file("dspark/gguf", dspark)
                 draft_sources.append(source_record(dspark))
 
-            sources = [source_record(p) for p in model.paths + ([mmproj] if vision and base is None else [])] + draft_sources
+            sources = [source_record(p) for p in model.paths + ([mmproj] if own_vision else [])] + draft_sources
             meta = {
                 "format": "basalt", "version": 2, "name": a.name,
                 "converter": {"tool": "tools/convert/convert.py"},
@@ -508,12 +545,12 @@ def convert(a) -> None:
                                                   "expert_format": "q2_0", "draft_vocab": draft_vocab is not None,
                                                   "dense": ({"tuning": "self_distilled", "sha256": mtp.tuned_sha256}
                                                             if mtp.tuned else {"tuning": None})},
-                "vision": base_meta.get("vision") if base is not None else None if not vision else {"mmproj": "vision/mmproj", "mmproj_bytes": mmproj.stat().st_size,
+                "vision": base_meta.get("vision") if base is not None and not other else None if not vision else {"mmproj": "vision/mmproj", "mmproj_bytes": mmproj.stat().st_size,
                                                     "extra": [v[0] for v in vision_extra]},
                 **({"dspark": dspark_record(dict(job.rows)["dspark/gguf"])} if dspark else {}),
-                **({"dspark": base_meta["dspark"]} if base is not None and "dspark" in base_meta else {}),
-                **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
-                **({"dflash2": base_meta["dflash2"]} if base is not None and "dflash2" in base_meta else {}),
+                **({"dspark": base_meta["dspark"]} if base is not None and not other and "dspark" in base_meta else {}),
+                **({"dfly2": base_meta["dfly2"]} if base is not None and not other and "dfly2" in base_meta else {}),
+                **({"dflash2": base_meta["dflash2"]} if base is not None and not other and "dflash2" in base_meta else {}),
             }
             if mtp_lost:
                 meta["mtp"] = None   # the MTP layer was left out
@@ -535,7 +572,8 @@ def convert(a) -> None:
             if base is not None:
                 meta["sections_from"] = {"path": Path(a.sections_from).name, "size": Path(a.sections_from).stat().st_size,
                                          "fingerprint_sha256_first_last_64mib_and_size": fingerprint(Path(a.sections_from)),
-                                         "copied": copied, "regenerated": ["vision/text_vocab"]}
+                                         "copied": copied, "regenerated": [] if other else ["vision/text_vocab"],
+                                         **({"ngram_table": ngram_note} if ngram_note else {})}
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         w.close()
         ok = True
@@ -798,6 +836,8 @@ def main():
             ap.error("--mmproj is required unless --no-vision")
         convert_bf16(a)
         return
+    if a.rope_yarn and A.for_architecture(src_arch).name != "qwen4exp":
+        ap.error("--rope-yarn goes with a qwen4exp GGUF")
     if a.dfly or a.experts_q5k is not None:
         ap.error("--dfly requires a Hy4.1-flash BF16 GGUF or --nvfp4, --experts-q5k a Hy4.1-flash BF16 GGUF")
     if src_arch in ("inkling2_loop", "inkling2"):

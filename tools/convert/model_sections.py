@@ -27,7 +27,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import ggufq  # noqa: E402
 from arch import REGISTRY, for_architecture  # noqa: E402
-from gguf_reader import GGUFFile  # noqa: E402
+from gguf_reader import GGUFFile, TensorInfo  # noqa: E402
 from model_file import ModelWriter  # noqa: E402
 from quant_codecs import (IQ4_NL_TABLE, Q5K_BLOCK, Q5K_BYTES, Q6K_BLOCK, Q6K_BYTES, _FP8_E4M3_TABLE, _IQ4_NL_LANES,  # noqa: F401
                          _IQ4_NL_MID, _bf16_to_f32, fp8_e4m3_table, iq4_nl, q2_0, q5_k, q6_k, q8_0)
@@ -93,6 +93,8 @@ EXPERT_ANY_RE = re.compile(r"^blk\.\d+\.ffn_(gate|up|down|gate_up)_exps\.")
 STANDARD_META_PREFIXES = frozenset({"general", "tokenizer", "split", "quantize", "imatrix"})
 UNSUPPORTED_META_PREFIXES = frozenset({"macaq"})
 KIND = {"BF16": "4", "F16": "5", "F32": "2"}
+NGRAM = "per_layer_token_embd.weight"
+NGRAM_NEAR = 0.2                # two roundings of one table differ by less (a 4-bit one from its source by about 7 %), two tables by about 140 %
 QWEN = for_architecture("qwen4exp")
 
 
@@ -101,23 +103,35 @@ def form_of(name: str, arch=QWEN):
 
 
 # ------------------------------------------------------------------ the source model
-def expand_shards(first: pathlib.Path) -> list[pathlib.Path]:
-    """`<name>-00001-of-0000N.gguf` -> all N shards (a missing one is an error); any other name -> itself."""
+def expand_shards(first: pathlib.Path, table_elsewhere: bool = False) -> list[pathlib.Path]:
+    """`<name>-00001-of-0000N.gguf` -> all N shards (a missing one is an error); any other name -> itself. `table_elsewhere`: the n-gram table comes
+    from another file, so one shard after the first may be missing: check_split sees to it that the table is all it held."""
     m = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", first.name)
     if not m:
         return [first]
     total = int(m.group(2))
     paths = [first.with_name(first.name[:m.start()] + "-%05d-of-%05d.gguf" % (i, total)) for i in range(1, total + 1)]
     missing = [str(p) for p in paths if not p.is_file()]
+    if table_elsewhere and len(missing) == 1 and paths[0].is_file():
+        return [p for p in paths if p.is_file()]
     if missing:
         raise ConvertError("missing model shards: " + ", ".join(missing))
     return paths
 
 
-def check_split(files) -> None:
-    """The split keys as the engine checks them: shard 1 carries the metadata and every shard declares split.count / split.no consistently."""
+def check_split(files, table_elsewhere: bool = False) -> None:
+    """The split keys as the engine checks them: shard 1 carries the metadata and every shard declares split.count / split.no consistently.
+    `table_elsewhere`: one shard may be missing when it held one tensor, the n-gram table."""
     n = len(files)
     meta0 = files[0].metadata
+    if table_elsewhere and meta0.get("split.count") == n + 1:
+        nos = [g.metadata.get("split.no") for g in files]
+        have = [t.name for g in files for t in g.tensors]
+        if nos[0] != 0 or len(set(nos)) != n or not all(type(x) is int and 0 <= x <= n for x in nos) or any(g.metadata.get("split.count") != n + 1 for g in files):
+            raise ConvertError("inconsistent split.count / split.no")
+        if meta0.get("split.tensors.count") != len(have) + 1 or NGRAM in have:
+            raise ConvertError(f"the missing shard held more than {NGRAM}: split.tensors.count is {meta0.get('split.tensors.count')}, {len(have)} tensors are here")
+        return
     if n == 1:
         if int(meta0.get("split.count", 1)) > 1:
             raise ConvertError(f"{files[0].path.name} is shard 1 of {meta0['split.count']}, but its name has no "
@@ -166,14 +180,14 @@ def check_split(files) -> None:
 class SourceModel:
     """All shards of one model: name -> (GGUFFile, TensorInfo, shard path), in file order."""
 
-    def __init__(self, paths, described=frozenset(), size_of=None):
+    def __init__(self, paths, described=frozenset(), size_of=None, table_elsewhere=False):
         """`described`: tensors whose shard may stop after its header; their names land in `short`.
             `size_of(name, tensor)`: the bytes the tensor occupies (default: the GGUF block geometry), which for an
             Engram table of type 43 (264 bytes a 256-value row) is not what the geometry says."""
         self.paths = [pathlib.Path(p) for p in paths]
         self.files = [GGUFFile(p) for p in self.paths]
         self.sizes = [p.stat().st_size for p in self.paths]
-        check_split(self.files)
+        check_split(self.files, table_elsewhere)
         arch_name = self.files[0].metadata.get("general.architecture")
         arch = for_architecture(arch_name)
         allowed_prefixes = STANDARD_META_PREFIXES | {arch.name} | \
@@ -258,6 +272,61 @@ class SourceModel:
         """(shard path, absolute offset, size) of a tensor's bytes."""
         g, t, p = self.where[name]
         return p, g.data_start + t.offset, self.size_of(name, t)
+
+
+def ngram_from_base(model: SourceModel, kv: dict, base, base_meta: dict):
+    """The n-gram table of BASE for a model that has the same one: ((name, file, offset, bytes, TensorInfo), how it was compared). The table's keys
+    must be BASE's. A table the GGUF holds too is compared, by SHA-256 when both have one type, else by the values of 4,096 rows."""
+    theirs = base_meta.get("gguf_kv", {})
+    e = base_meta.get("tensors", {}).get(NGRAM)
+    if e is None:
+        raise ConvertError(f"{base.path}: no {NGRAM}")
+    differ = [k for k in {*kv, *theirs} if k.startswith(("qwen4exp.ple.", "qwen4exp.embedding_length_per_layer")) and k != "qwen4exp.ple.layers" and kv.get(k) != theirs.get(k)]
+    if differ:
+        raise ConvertError(f"the n-gram table of {base.path} is another one: {', '.join(sorted(differ))}")
+    info = TensorInfo(NGRAM, list(e["shape"]), e["type_id"], e["type"], 0)
+    path, at = str(base.path), base.section(e.get("section", "gguf"))[0] + e["offset"]
+    if NGRAM not in model.where:
+        return (NGRAM, path, at, e["bytes"], info), "not in the GGUF, not compared"
+    own = model.where[NGRAM][1]
+    if list(own.shape) != info.shape:
+        raise ConvertError(f"{NGRAM}: {own.shape} in the GGUF, {info.shape} in {base.path}")
+    src, off, size = model.abs_range(NGRAM)
+    if own.type_id == info.type_id and size == e["bytes"]:
+        def digest(p, o):
+            h, left = hashlib.sha256(), size
+            with open(p, "rb") as f:
+                f.seek(o)
+                while left:
+                    b = f.read(min(1 << 24, left))
+                    if not b:
+                        raise ConvertError(f"{p}: ends inside {NGRAM}")
+                    h.update(b)
+                    left -= len(b)
+            return h.hexdigest()
+        a, b = digest(src, off), digest(path, at)
+        if a != b:
+            raise ConvertError(f"{NGRAM}: the GGUF's ({a[:16]}) is not {base.path}'s ({b[:16]}), both {info.type_name}")
+        return (NGRAM, path, at, e["bytes"], info), f"the same bytes as the GGUF's, sha256 {a}"
+    n = info.shape[1]
+    rows = np.unique(np.linspace(0, n - 1, min(n, 4096)).astype(np.int64))
+
+    def values(p, o, nbytes, type_name):
+        per = nbytes // n
+        with open(p, "rb") as f:
+            raw = bytearray()
+            for r in rows:
+                f.seek(o + int(r) * per)
+                raw += f.read(per)
+        return _dequantize(np.frombuffer(bytes(raw), dtype=np.uint8), type_name)
+    try:
+        x, y = values(src, off, size, own.type_name), values(path, at, e["bytes"], info.type_name)
+    except (KeyError, NotImplementedError, ValueError) as err:
+        raise ConvertError(f"{NGRAM}: {own.type_name} in the GGUF and {info.type_name} in {base.path} cannot be compared ({err})") from None
+    off_by = float(np.linalg.norm(x - y) / max(np.linalg.norm(y), 1e-30))
+    if not off_by < NGRAM_NEAR:
+        raise ConvertError(f"{NGRAM}: the values of {len(rows)} rows are {off_by:.0%} away from {base.path}'s: another table")
+    return (NGRAM, path, at, e["bytes"], info), f"{len(rows)} rows, {own.type_name} in the GGUF, {off_by:.1%} away"
 
 
 def is_expert(name: str) -> bool:
