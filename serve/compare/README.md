@@ -1,0 +1,167 @@
+# serve/compare
+
+Comparisons: two to six aliases answer one prompt, on the server and one comparison after the other, for the console's page and its agent (`/v1/comparisons`, `serve/api/comparisons.py`). No page has to be open.
+
+- `spec.py`: the checks of what is asked for, and the parts of a message that become files.
+- `store.py`: `comparisons.sqlite` (mode 0600) and the folder `comparison-files/<id>/<k>`, both in the training pages' folder (`--train`), so outside a release. Everything stays until it is deleted; the files go with their comparison.
+- `center.py`: `Center`, the queue on one thread and each answer under way on a thread of its own. An answer is a chat request to the server's own port, marked as a background call (`serve/background.py`, `Call.share`): with `share` it runs beside requests and gives its slot up when one waits, with `pause` it stands still for every request. Its text is saved every two seconds while it comes. `events` compares what a watcher has with what there is, so there is no list of events to keep.
+- `check.py`: whether an HTML or SVG answer is sound, and what the alias is told when it is not. The text is always looked at (`html_errors`, `svg_errors`; the XML opens no entity and loads nothing). When the server has a browser, `in_browser.py` runs with it inside the sandbox (`BrowserSandbox` in `serve/sandbox.py`: no network, own user, 2 CPUs behind everything else, 1.5 GiB, 60 s, one at a time) and is ended after the check.
+- `gaps.py`, `gaps.json`: what the browser has not. An error on a page that uses such a thing is not held against the answer: it is "not fully checked".
+
+The browser is the program at `/opt/basalt-browser/lightpanda` (`tools/sandbox/browser.sh` puts it there), or at the path in `mini-tools-python`'s `browser`. It is looked for at each check, without a restart. Anything that speaks CDP will do: `chrome-headless-shell` has no gaps, needs `/etc/fonts` and about three times the disk. Without a browser, or when it fails, only the text is looked at and the answer says so.
+
+Side effects: requests to this server's own port, and the two paths above. Tests: `serve/tests/test_compare.py`, `test_compare_check.py` (with `BASALT_BROWSER=<path>` also the pages of `compare_pages.py` in that browser), `test_background_share.py`.
+
+# The API
+
+All paths need the console's key and, for a POST, the console's own page and JSON, as /v1/benchmarks. A refused call is
+`{"error": {"message": "…", "fields"?: {"aliases": "…"}}}` with 400 (bad input), 404 (no such comparison, answer or file) or 409 (cannot be done now).
+Times (`at`, `started`, `ended`) are seconds since 1970 (float), for order and history. Nothing here says how fast or how long: that depends on the server and the moment, not on an alias.
+
+### Calls
+
+    GET  /v1/comparisons?limit=30&before=<cursor>&q=<words>   the history, newest first: {"comparisons": [ROW], "next": "<cursor>"|null}
+    GET  /v1/comparisons?ids=a,b,c                            the rows of these (at most 100), in this order; one that is gone is left out
+    POST /v1/comparisons                                      SPEC -> the whole comparison, queued; or
+                                                              {"comparisons": [SPEC, …]} -> {"comparisons": [ROW, …]}, all or none
+    GET  /v1/comparisons/<id>                                 one whole (with texts)
+    GET  /v1/comparisons/<id>/events                          live: text/event-stream (below)
+    GET  /v1/comparisons/<id>/files/<k>                       the bytes of its file k (application/octet-stream, nosniff; the type stands in `asked.files`)
+    POST /v1/comparisons/<id>/pause | /resume | /stop         {} -> the whole comparison
+    POST /v1/comparisons/<id>/move                            {"to": "first"|"up"|"down"|"last"} or {"before": "<id>"} -> QUEUE
+    POST /v1/comparisons/<id>/set                             {"title"?: "…", "when_busy"?: "share"|"pause"} -> the whole comparison
+    POST /v1/comparisons/<id>/delete                          {} -> {"id": "…", "deleted": true}; stops it first; its files go too
+    POST /v1/comparisons/<id>/answers/<n>/stop | /again       {} -> the whole comparison (n = the answer's `n`)
+    GET  /v1/comparisons/queue                                QUEUE = {"paused": false, "running": ROW|null, "waiting": [ROW in order]}
+    POST /v1/comparisons/queue/pause | /resume | /skip        {} -> QUEUE
+
+A whole column: the page makes the call for each of its answers. "Run again" of a whole comparison: POST a new one made of the old one's `asked` (files: see below).
+
+### Start: SPEC
+
+    {"prompt": "A landing page for a tea shop", "kind": "html",            // text | html | svg
+     "instruction": "Answer with one self-contained HTML file, only the code.",   // optional; goes after the prompt, one empty line between, in the same user message
+     "title": "Tea shop",                                                   // optional; else the first line of the prompt, cut
+     "aliases": [{"model": "assistant"}, {"model": "coder", "effort": "high"}],   // 2..6 in the order of the columns; the same one may be there twice; effort left out = what the alias has
+     "repeats": 1,                                                          // 1..3
+     "order": "all",                                                        // all (at once) | one (after another)
+     "when_busy": "share",                                                  // share | pause
+     "temperature": 0.7, "seed": 42,                                        // both optional; repeat r is asked with seed + r - 1
+     "retries": 2,                                                          // 0..5, html and svg only (text: always 0); 0 = checked, not mended
+     "files": [PART, …],                                                    // optional, at most 8
+     "by": {"who": "agent", "chat": "<chat id>"}}                           // optional; default {"who": "hand", "chat": null}
+
+Only prompt and aliases are needed; the others default to text, no instruction, 1, all, share, 2 retries. An alias that is not served is a 400 with `fields.aliases`.
+In a list the field names carry the place of the faulty SPEC, from 0: `{"2.aliases": "…"}`; nothing is taken in then.
+At most 100 may wait; more is a 409. A new one is `queued` at the end with its `place`; when nothing runs it starts at once.
+
+PART has the shape the chat sends (`ui/src/features/chat/attach.ts`), there is no upload call:
+
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,…"}, "filename": "shop.png"}
+    {"type": "file", "file": {"filename": "menu.pdf", "file_data": "data:application/pdf;base64,…"}}
+    {"type": "kept", "from": "<comparison id>", "file": 0}                  // a file of another comparison (Run again): copied, nothing is sent up
+
+In place of the data: address there may be a link of this server's own file storage, as a chat keeps its pictures; the server reads it. Any other address is a 400.
+One body has at most 32 MiB. The server keeps the bytes as files of the comparison, as long as it is there. They go into the user message before the prompt.
+In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 48211, "file": 0}]`; the bytes: `GET /v1/comparisons/<id>/files/0`.
+
+### A whole comparison
+
+    {"id": "9f3c1a7be204", "title": "Tea shop", "kind": "html",
+     "state": "running",            // queued | running | paused | done | stopped
+     "why": null,                   // of paused: "hand" | "request" (every answer under way stands still for a request)
+                                    // of queued: "queue" (another one is before it) | "hand" (the queue is paused) | "model" (its model is not in use; it goes on when that is back)
+                                    // of queued and running: "engine" (the server takes no requests now: put to sleep by hand, paused, changing its pack; it goes on by itself)
+     "place": null,                 // 1, 2, … while queued, else null
+     "at": 1767150000.1, "started": 1767150001.0, "ended": null,
+     "by": {"who": "hand", "chat": null},
+     "when_busy": "share",
+     "seq": 57,                     // number of the last change that is in here
+     "base": "qwen38-flash-next", "pack": "….gguf",      // the served model when it was added
+     "asked": {…the SPEC with every default filled in, without "by"; "files" as above…},
+     "columns": [{"model": "coder", "effort": "high",     // effort null = the alias's own
+                  "was": {"display": "Coder", "about": "…", "purpose": "…", "avatar": "mug/teal", "adapters": [{"id": "coder-lora", "strength": 1.0}],
+                          "defaults": {"temperature": 0.6, "reasoning_effort": "medium", …}, "instructions": "…"}}],
+     "answers": [ANSWER, …]}        // in the order they are asked: all columns of repeat 1, then repeat 2, …
+
+`was` is the alias as it was when the comparison was added; a key that does not apply is left out or empty. `avatar` "" = the one that follows from the name.
+
+### An answer
+
+    {"n": 0, "column": 0, "repeat": 1, "seed": 42,
+     "state": "writing",            // waiting | reading | writing | checking | paused | done | stopped | failed
+     "why": null,                   // of paused: "hand" | "request"; of failed: "faulty" (it was checked and is not sound) | "engine" (it could not be asked); else null
+     "try": 1,                      // 1 = the first, 2 = the first retry, …; retries used = try - 1. `try` > 1 with waiting, reading or writing is "Mending, <try - 1> of <asked.retries>"
+     "check": null,                 // CHECK of this try, once it was checked; always null for text
+     "earlier": [],                 // the tries before this one, the oldest first: [{"try", "seed", "thinking", "text", "finish", "figures", "check"}]
+     "total": null,                 // once done or faulty: {"tokens", "thinking_tokens", "answer_tokens"} of all tries together = what the alias spent. The first try's: `earlier[0].figures`, or `figures` when try is 1
+     "thinking": "…", "text": "…",  // these, finish, figures and check are the present or last try's
+     "finish": null,                // of done: "stop" | "length"
+     "error": null,                 // of failed: a sentence for people
+     "anew": null,                  // {"why": "restart" | "dropped" | "skipped", "at": 1767150100.0, "times": 1}: it was cut and asked again from its start
+     "changed": [],                 // what of the alias was no longer as in `was` when it was asked, e.g. ["instructions", "adapters"]
+     "started": 1767150001.2, "ended": null,
+     "figures": {"tokens": 1240, "thinking_tokens": 400, "answer_tokens": 840, "prompt_tokens": 812}}
+
+The engine's own counts, there when the try is written to its end; `tokens` = `thinking_tokens` + `answer_tokens` always; without thinking `thinking_tokens` is 0. Before that, and of an
+answer that was stopped or failed, all four are null: no count is guessed (`total` too). `finish` "length": it was cut at the limit, so its count is no fair one (cut inside the thinking: `answer_tokens` 0).
+An answer that gave its slot up counts each token once, one that was asked anew only what stands.
+"Thinks" for the page: `writing` with `thinking` and no `text` yet.
+
+### CHECK (html and svg)
+
+    {"sound": false,               // true | false | null: not fully checked, see `gaps`
+     "gaps": [],                    // e.g. ["WebGL", "Web Audio"], words for people: an error came that may be the checker's own, as the page uses these and it has them not. [] else
+     "browser": true,               // it was run in a browser; false: only the text was looked at ("Not checked in a browser")
+     "errors": [{"kind": "script", "text": "Uncaught TypeError: x is null", "line": 41, "source": "x.addEventListener('click', go)"}],   // at most 10; line and source null when there is none
+     "notes": ["console: 3 items"]}                                                                                                      // what the page itself logged as an error; no fault
+
+kind: "none" (no HTML or SVG in the answer) | "cut" (stopped at the limit, or its end is missing) | "form" (not well-formed, nothing to draw, not allowed in an SVG) | "script" (an error or a rejected promise) | "outside" (it asks for something from outside) | "empty" (nothing to be seen) | "endless" (it did not come to rest).
+Words in `text` and `source` come from the model's page: show them as text only.
+What is taken as the file: the longest closed ``` block that begins like HTML (kind svg: like SVG); else an open one to the end of the answer; else from the first `<!doctype html`, `<html` or `<svg` to the last `</html>` or `</svg>`.
+How an answer ends: `done` with `check.sound` null = not fully checked (`gaps` says why), at the first try or after a retry; it is not mended and not failed. `done` with try 1 = sound at once; `done` with try 3 = sound after 2 retries; `failed` why "faulty" = still faulty after try - 1 retries, its last try is shown as it is, `error` is the sentence.
+A fault of the check itself never counts against the answer: then `browser` is false and the look at the text decides.
+
+### ROW
+
+    {"id", "title", "kind", "state", "why", "place", "at", "started", "ended", "by", "when_busy", "base", "repeats", "retries", "files": 1,     // how many
+     "prompt": "the first 300 characters",
+     "columns": [{"model", "effort", "display", "avatar"}],
+     "counts": {"all": 6, "waiting": 1, "reading": 0, "writing": 2, "checking": 0, "paused": 0, "done": 3, "stopped": 0, "failed": 0},
+     "checked": {"at_once": 2, "mended": 1, "faulty": 0, "partly": 0, "no_browser": 0, "retries": 2},     // null for text; of the answers that are over; retries: all that were used
+     "error": null}                 // the sentence of the first failed answer
+
+`checked.partly`: not fully checked; such an answer is not in at_once, mended or faulty. `no_browser` counts apart from the others.
+
+`q` is looked for in title and prompt; upper and lower case and Vietnamese marks make no difference ("tieng viet" finds "Tiếng Việt").
+
+### Live events
+
+`GET …/events` with the key in the header, read as the chat's stream is. Each event has `event:`, `id:` (= `seq`) and a JSON `data:`.
+**Every connection starts with one `snapshot`; put it in the place of what you have.** After it come changes only, `seq` always rising (with gaps: small changes are put together, at most about 20 a second). A page that comes back simply connects again: nothing is missed or doubled. No `Last-Event-ID` is needed.
+
+    event: snapshot     data: {"seq": 57, "comparison": {…whole, with texts…}}
+    event: comparison   data: {"seq": 60, "comparison": {…as whole, without "answers"…}}       state, why, place, title, when_busy, ended
+    event: answer       data: {"seq": 61, "answer": {…as above WITHOUT "thinking" and "text"…}, "cleared": false}
+    event: text         data: {"seq": 62, "n": 0, "thinking": "more", "text": "more"}            to be added at the end; either may be ""
+    event: gone         data: {"seq": 63}                                                        it was deleted; the stream ends
+
+- `cleared: true`: a new text begins. Is `try` one more than before, put the thinking and text you have into the last row of `earlier` (the event carries `earlier` without its texts); else (asked anew, or "again") they are void. Keep the old picture until the new one has something to show.
+- All text of an answer is sent before the `answer` event that says done, stopped or failed.
+- The stream stays open after the end (an "again" may follow); `: keep-alive` lines come every 10 s. Close it when the page is left.
+- 404 before the stream when there is no such comparison.
+- The queue has no stream: read `GET /v1/comparisons/queue` or `?ids=` every few seconds; they carry no texts.
+
+### What the server does
+- **Mending** (html, svg): a try is written, then checked; a faulty one goes back to the same alias with the first prompt, its last answer and the errors, until it is sound or `retries` are used up. Same settings, seed + 1000 for each retry. A retry goes before answers that have not begun. A stop, a pause, a give-way or an engine error is no try; asked anew, the answer keeps its earlier tries.
+- **One comparison at a time, in the order of the queue.** One whose answers failed is `done` with `error` in its row; the next one starts. The queue survives a restart and needs no page.
+- **share**: answers run beside requests. When a request would have to wait for a slot, the newest answer gives its slot up (`paused`, why `request`), keeps its text and goes on after its last token when a slot is free. Nothing is lost or doubled, and with a seed the draws count on. The engine reads the text again for that, which rounds a little differently from writing it, so what follows may be worded otherwise than in an undisturbed run, also with a seed. An answer that only stood still in its slot (**pause**) goes on exactly.
+- **pause**: all answers stand still while a request runs and one second after it.
+- **Paused by hand**: `pause` on the running comparison pauses the queue: it stands still and nothing behind it starts; `/queue/pause` is the same thing. `resume` on it or on the queue lets both go on. A pause by hand stays over a restart. `/queue/skip` puts the running one behind the next one and goes on with that: whole answers stay, cut ones are asked anew at its next turn (`anew.why` "skipped"); 409 when nothing waits behind it.
+- One that waits cannot be paused by itself (409): move it, or take it out with `stop` (it stays in the history as `stopped`) or `delete`.
+- `move` is for waiting ones (409 otherwise). "first" is the first behind the running one.
+- `stop` ends every answer that is not over (`stopped`, text kept). `again` empties one answer that is over and asks it again; a comparison that was over is then `queued` again, first in line.
+- **After a restart** it goes on by itself: whole answers stay, a cut one is asked anew ("restart"). An answer that stood still for half an hour, or whose model was put to sleep or changed, is asked anew too ("dropped").
+- **What counts of an alias**: thinking level and sampling (temperature, top_p, …) are sent as they were when the comparison was added. What a request cannot carry (instructions, adapters and strengths, skills, template) is what the alias has when it is asked; when it differs from `was`, the answer says so in `changed`. An alias that is gone: its answers are `failed` with that reason, the others go on.
+- The engine wakes for the queue as for any request, and may sleep again when the queue is empty.
+- Comparison calls take no notes, use no tools and enter no learned store. On the Requests page they are the server's own work, named "Comparison".

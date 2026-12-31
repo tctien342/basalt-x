@@ -304,6 +304,11 @@ class Router(RouterQueue, RouterStatus):
             return {"from": s["from"], "to": s["svc"].model, "phase": s["phase"],
                     "elapsed_s": round(time.time() - s["since"], 1), "waiting": len(self.queue)}
 
+    def takes_none(self) -> bool:
+        """Whether every new request is refused now, until somebody or the server itself ends that."""
+        with self.cv:
+            return bool(self.stopping or self.paused or self.held or self.slept or self._sleep_control or self.changing)
+
     def extra_fields(self) -> dict:
         """What the status routes add for the settings that change the router: the loaded models, least recently used
         first, with several allowed at once; the queue limits and the requests they answered, with a limit set; the

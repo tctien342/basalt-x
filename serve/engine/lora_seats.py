@@ -150,16 +150,16 @@ class Seats:
         return status
 
     @contextlib.contextmanager
-    def hold(self, need, keywords=dict):
+    def hold(self, need, keywords=dict, crowded=lambda: None):
         """Seat the adapters `need()` names (engine names, by the alias table in force) and keep them seated while the block
         runs; yields `keywords()`, read from the same table once they are seated. AdapterNoRoom (a 503) when no seat can be
-        freed within `wait_s`."""
+        freed within `wait_s`. `crowded` is called while it waits for one."""
         if not need():
             out = keywords()
             if not out.get("lora"):
                 yield out
                 return
-        names, out = self._take(need, keywords)
+        names, out = self._take(need, keywords, crowded)
         try:
             yield out
         finally:
@@ -173,7 +173,7 @@ class Seats:
             else:
                 self._retire(name)
 
-    def _take(self, need, keywords):
+    def _take(self, need, keywords, crowded=lambda: None):
         end = time.monotonic() + self.wait_s
         with self.cv:
             while True:
@@ -193,6 +193,7 @@ class Seats:
                     raise AdapterNoRoom(f"no LoRA seat for {missing}: {why}; "
                                         "try again when a running request has ended")
                 if why is not None:
+                    crowded()
                     self.cv.wait(min(POLL_S, left))
 
     def _release(self, names) -> None:

@@ -1,0 +1,708 @@
+"""The comparisons: a queue that is worked off one after the other, the answers of each asked over the server's own port as background calls (serve/background.py), checked and mended
+(check.py), kept in a Store and told to whoever watches. The contract of the API: README.md. Stdlib only."""
+from __future__ import annotations
+
+import contextlib
+import http.client
+import json
+import secrets
+import socket
+import threading
+import time
+import weakref
+
+from serve.background import HEADER, HELD_S
+from serve.compare import check as checks
+from serve.compare import spec as specs
+from serve.engine.lora import ALIAS_SAMPLING
+from serve.service_core import GREEDY_DROPS
+from serve.train.manager import Conflict
+from serve.train.store import Invalid
+
+WAITING_MAX = 100
+SAVE_S = 2.0                    # so much of a text a crash may lose
+LOOK_S = 0.25                   # how often the states that follow from the engine are looked at while something runs
+TELL_S = 0.05                   # the least time between two lots of changes to one watcher
+ALIVE_S = 10.0
+SEED_STEP = 1000                # of a retry
+ATTEMPTS, AGAIN_S = 3, 5.0      # an engine that fails to answer, not the answer's fault
+OVER = ("done", "stopped", "failed")
+WAS = ("display", "about", "purpose", "avatar", "instructions", "skills", "defaults")
+NO_FIGURES = {"tokens": None, "thinking_tokens": None, "answer_tokens": None, "prompt_tokens": None}
+
+
+class Refused(Exception):
+    """The server will not answer this."""
+
+
+class Trouble(Exception):
+    """It could not now; it may later."""
+
+
+class Run:
+    """An answer under way."""
+
+    def __init__(self):
+        self.cancel, self.call, self.asks, self.saved = threading.Event(), None, True, 0.0      # `asks`: at the engine, else in the check
+
+
+class Live:
+    """A comparison in memory: one of the queue, or one that somebody watches."""
+
+    def __init__(self, head: dict, answers: list[dict]):
+        self.head, self.answers, self.runs, self.gone = head, answers, {}, False
+        self.at, self.shown, self.seqs, self.lives = 0, None, [0] * len(answers), [0] * len(answers)     # `lives`: how often the text of an answer began anew
+        self.states, self.failed = [None] * len(answers), {}                                             # {answer: (how often, not before)}
+
+
+class Center:
+    def __init__(self, store, svc, router, host: str, port: int, key=lambda: None, check=None, clock=time.time):
+        self.store, self.svc, self.router, self.host, self.port, self.key, self.check, self.clock = store, svc, router, host, port, key, check or checks.Checker(None), clock
+        self.cv = threading.Condition(threading.RLock())
+        self.places = threading.Semaphore(64)           # the number at once is `_most`
+        self.seq = int(time.time())                     # rises over a restart too
+        self.known = weakref.WeakValueDictionary()
+        self.paused, self.closing, self.running, self.thread = store.fact("paused") == "1", False, None, None
+        with self.cv:
+            self.queue = [self._live(ident) for ident in store.waiting()]
+            for live in self.queue:
+                for a in live.answers:
+                    if a["state"] in ("reading", "writing"):
+                        self._anew(live, a, "restart")
+                if live.head["state"] == "running" and self.running is None and self._mine(live):
+                    self.running = live
+                elif live.head["state"] == "running":
+                    live.head["state"] = "queued"
+                    store.save(live.head)
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._work, daemon=True, name="comparisons")
+        self.thread.start()
+
+    def close(self) -> None:
+        """What was written stays, and is asked anew after the start."""
+        with self.cv:
+            self.closing = True
+            for live in list(self.known.values()):
+                for n in list(live.runs):
+                    self._halt(live, n)
+                    self.store.save_answer(live.head["id"], live.answers[n])
+            self.cv.notify_all()
+        if self.thread is not None:
+            self.thread.join(5)
+
+    # -- in memory (the caller holds cv) --
+    def _live(self, ident: str) -> Live:
+        live = self.known.get(ident)
+        if live is None:
+            live = self.known[ident] = Live(*self.store.get(ident))
+        return live
+
+    def _mine(self, live: Live) -> bool:
+        return live.head["base"] == self.svc.model
+
+    def _touch(self, live: Live, a: dict | None = None) -> None:
+        self.seq += 1
+        if a is None:
+            live.at = self.seq
+        else:
+            live.seqs[a["n"]] = self.seq
+        self.cv.notify_all()
+
+    def _save(self, live: Live, a: dict | None = None) -> None:
+        if live.gone:
+            return
+        if a is None:
+            self.store.save(live.head)
+        else:
+            self.store.save_answer(live.head["id"], a)
+        self._touch(live, a)
+
+    def _halt(self, live: Live, n: int) -> None:
+        """Ends the call of an answer: its thread finds that it is not wanted any more and writes nothing."""
+        if run := live.runs.pop(n, None):
+            run.cancel.set()
+            if run.call is not None:
+                run.call.drop()
+
+    def _clear(self, live: Live, a: dict) -> None:
+        a.update(thinking="", text="", finish=None, error=None, why=None, check=None, total=None, ended=None, figures=dict(NO_FIGURES))
+        live.lives[a["n"]] += 1
+
+    def _anew(self, live: Live, a: dict, why: str) -> None:
+        """It was cut. Its finished tries stay."""
+        if a["thinking"] or a["text"]:
+            a["anew"] = {"why": why, "at": self.clock(), "times": (a["anew"] or {}).get("times", 0) + 1}
+        self._clear(live, a)
+        a["state"] = "waiting"
+        self._save(live, a)
+
+    def _order(self) -> None:
+        """The queue as it is now, on disk and for whoever watches."""
+        if self.running in self.queue:
+            self.queue.remove(self.running)
+            self.queue.insert(0, self.running)
+        self.store.places([live.head["id"] for live in self.queue])
+        self._look()
+        self.cv.notify_all()
+
+    def _closed(self) -> bool:
+        return self.router is not None and self.router.takes_none()
+
+    # -- what is shown --
+    def _state(self, live: Live, a: dict) -> tuple[str, str | None]:
+        run = live.runs.get(a["n"])
+        call = run.call if run is not None else None
+        if call is not None and call.since is not None and a["state"] in ("waiting", "reading", "writing"):
+            return "paused", "hand" if call.by_hand else "request"
+        return a["state"], a["why"]
+
+    def _whole_state(self, live: Live) -> tuple[str, str | None, int | None]:
+        """(state, why, place)"""
+        state = live.head["state"]
+        if state == "running":
+            shown = [self._state(live, live.answers[n]) for n in live.runs]
+            if self.paused:
+                return "paused", "hand", None
+            if self._closed():
+                return "running", "engine", None
+            return ("paused", "request", None) if shown and all(s == ("paused", "request") for s in shown) else ("running", None, None)
+        if state == "queued":
+            line = [x for x in self.queue if x is not self.running]
+            place = line.index(live) + 1 if live in line else None
+            why = "hand" if self.paused else "model" if not self._mine(live) else "queue" if self.running is not None or place != 1 else "engine" if self._closed() else None
+            return "queued", why, place
+        return state, None, None
+
+    def _look(self) -> None:
+        """Marks what looks otherwise than before, though nobody wrote it: standing still, places."""
+        for live in {*self.queue, *self.known.values()}:
+            if (now := self._whole_state(live)) != live.shown:
+                live.shown = now
+                self._touch(live)
+            for a in live.answers if live.runs or any(live.states) else ():
+                if (now := self._state(live, a)) != live.states[a["n"]]:
+                    live.states[a["n"]] = now
+                    self._touch(live, a)
+
+    def _answer(self, live: Live, a: dict, texts: bool) -> dict:
+        state, why = self._state(live, a)
+        drop = () if texts else ("thinking", "text")
+        return {**{k: v for k, v in a.items() if k not in drop}, "state": state, "why": why, "earlier": [{k: v for k, v in t.items() if k not in drop} for t in a["earlier"]]}
+
+    def _whole(self, live: Live, answers: bool = True) -> dict:
+        state, why, place = self._whole_state(live)
+        out = {**live.head, "state": state, "why": why, "place": place, "seq": max(live.at, *live.seqs)}
+        return {**out, "answers": [self._answer(live, a, True) for a in live.answers]} if answers else out
+
+    def _row(self, head: dict, answers: list[dict], shown: tuple) -> dict:
+        """`answers` as they are shown."""
+        asked, over = head["asked"], [a for a in answers if a["check"] is not None and a["state"] in ("done", "failed")]
+        counts = {"all": len(answers), **{s: sum(a["state"] == s for a in answers) for s in ("waiting", "reading", "writing", "checking", "paused", "done", "stopped", "failed")}}
+        return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "when_busy", "base")}, "state": shown[0], "why": shown[1], "place": shown[2],
+                "repeats": asked["repeats"], "retries": asked["retries"], "files": len(asked["files"]), "prompt": asked["prompt"][:300],
+                "columns": [{"model": c["model"], "effort": c["effort"], "display": c["was"].get("display", ""), "avatar": c["was"].get("avatar", "")} for c in head["columns"]], "counts": counts,
+                "checked": None if head["kind"] == "text" else {"at_once": sum(a["check"]["sound"] is True and a["try"] == 1 for a in over), "mended": sum(a["check"]["sound"] is True and a["try"] > 1 for a in over),
+                                                                "faulty": sum(a["check"]["sound"] is False for a in over), "partly": sum(a["check"]["sound"] is None for a in over), "no_browser": sum(not a["check"]["browser"] for a in over), "retries": sum(a["try"] - 1 for a in over)},
+                "error": next((a["error"] for a in answers if a["error"]), None)}
+
+    def _live_row(self, live: Live) -> dict:
+        return self._row(live.head, [self._answer(live, a, False) for a in live.answers], self._whole_state(live))
+
+    def rows(self, ids: list[str] | None = None, before: int | None = None, find: str = "", limit: int = 30) -> dict:
+        with self.cv:
+            got = self.store.heads(ids, before, find, limit + 1)
+            more, got = ids is None and len(got) > limit, got if ids is not None else got[:limit]
+            rows = [self._live_row(self.known[h["id"]]) if h["id"] in self.known else self._row(h, answers, (h["state"], None, None)) for _, h, answers in got]
+            return {"comparisons": rows, "next": str(got[-1][0]) if more else None}
+
+    def get(self, ident: str) -> dict:
+        with self.cv:
+            return self._whole(self._live(ident))
+
+    def line(self) -> dict:
+        with self.cv:
+            return {"paused": self.paused, "running": self._live_row(self.running) if self.running else None, "waiting": [self._live_row(x) for x in self.queue if x is not self.running]}
+
+    # -- adding --
+    def _served(self, name: str) -> str | None:
+        v = self.svc.variants().get(name)
+        return "this server has no such alias" if v is None else v.refused
+
+    def _was(self, name: str) -> dict:
+        """The alias as it is now."""
+        library = getattr(self.svc, "lora_library", None)
+        row = next((r for r in library.aliases()["aliases"] if r["name"] == name), None) if library is not None else None
+        if row is None:
+            v = self.svc.variants().get(name)
+            return {"defaults": dict(v.defaults), "adapters": [{"id": x, "strength": 1.0} for x in v.adapters]} if v is not None else {}
+        return {**{k: row[k] for k in WAS if row.get(k)}, "adapters": [{"id": x, "strength": row["effective"].get(x, 1.0)} for x in row["adapters"]]}
+
+    def add(self, asked: list, one: bool) -> list[str]:
+        """The ids of the new ones: all of `asked`, or Invalid and none."""
+        files, wrong, good = [], {}, []
+        for i, spec in enumerate(asked):
+            try:
+                good.append(specs.checked(spec, self._served))
+                try:
+                    files.append([self._file(part) for part in good[-1]["files"]])
+                except (KeyError, ValueError) as exc:
+                    raise Invalid({"files": str(exc.args[0])}) from None
+            except Invalid as exc:
+                wrong.update({k if one else f"{i}.{k}": v for k, v in exc.errors.items()})
+        if wrong:
+            raise Invalid(wrong)
+        made = []
+        for spec, parts in zip(good, files):
+            ident, title, by = secrets.token_hex(6), spec.pop("title"), spec.pop("by")
+            spec["files"] = [{"name": name, "type": media, "size": len(data), "file": k} for k, (name, media, data) in enumerate(parts)]
+            head = {"id": ident, "title": title, "kind": spec["kind"], "state": "queued", "at": self.clock(), "started": None, "ended": None, "by": by, "when_busy": spec["when_busy"],
+                    "base": self.svc.model, "pack": getattr(getattr(self.svc, "benchmarks", None), "pack", "") or "", "asked": {**spec, "title": title}, "columns": [{**c, "was": self._was(c["model"])} for c in spec["aliases"]]}
+            seed, answers = spec["seed"], []
+            for repeat in range(1, spec["repeats"] + 1):
+                for column in range(len(spec["aliases"])):
+                    answers.append({"n": len(answers), "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
+                                    "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES)})
+            made.append((head, answers, parts))
+        try:
+            with self.cv:
+                if sum(x is not self.running for x in self.queue) + len(made) > WAITING_MAX:
+                    raise Conflict(f"at most {WAITING_MAX} comparisons may wait")
+                for head, _, parts in made:
+                    for k, (_, _, data) in enumerate(parts):
+                        self.store.keep(head["id"], k, data)
+                self.store.add([(head, answers) for head, answers, _ in made], [x.head["id"] for x in self.queue] + [head["id"] for head, _, _ in made])
+                for head, answers, _ in made:
+                    self.known[head["id"]] = live = Live(head, answers)
+                    self.queue.append(live)
+                self._look()
+                self.cv.notify_all()
+        except BaseException:
+            if not all(head["id"] in self.known for head, _, _ in made):
+                for head, _, _ in made:
+                    self.store.drop_files(head["id"])
+            raise
+        return [head["id"] for head, _, _ in made]
+
+    def _file(self, part) -> tuple[str, str, bytes]:
+        if isinstance(part, dict) and part.get("type") == "kept":
+            head, _ = self.store.get(str(part.get("from")))
+            row = next((f for f in head["asked"]["files"] if f["file"] == part.get("file")), None)
+            if row is None:
+                raise KeyError("there is no such file")
+            return row["name"], row["type"], self.store.read(head["id"], row["file"])
+        return specs.file_of(part, self._stored)
+
+    def _stored(self, link: str) -> bytes:
+        files = getattr(getattr(self.svc, "system_tools", None), "files", None)
+        if files is None:
+            raise ValueError("a file needs its data: address")
+        with files.opened(link, specs.BODY_MAX) as (size, read):
+            data = b"".join(iter(lambda: read(256 << 10), b""))
+        if len(data) != size:
+            raise RuntimeError("the storage broke off")
+        return data
+
+    def file(self, ident: str, k: int) -> bytes:
+        return self.store.read(self.store.get(ident)[0]["id"], k)
+
+    # -- by hand --
+    def pause(self, on: bool, ident: str | None = None) -> None:
+        with self.cv:
+            if ident is not None:
+                live = self._live(ident)
+                if live is not self.running:
+                    raise Conflict("only the comparison that runs can be paused; one that waits can be moved or stopped" if live in self.queue else "it is over")
+            self.paused = on
+            self.store.set_fact("paused", "1" if on else "0")
+            calls = [run.call for run in self.running.runs.values() if run.call is not None] if self.running is not None else []
+            for call in calls:
+                call.pause(on)
+            self._look()
+            self.cv.notify_all()
+
+    def skip(self) -> None:
+        """The next one goes on in place of the one that runs, which comes behind it."""
+        with self.cv:
+            live, after = self.running, next((x for x in self.queue if x is not self.running and self._mine(x)), None)
+            if live is None or after is None:
+                raise Conflict("nothing waits behind it" if live is not None else "no comparison runs")
+            for n in list(live.runs):
+                self._halt(live, n)
+                if live.answers[n]["state"] != "checking":
+                    self._anew(live, live.answers[n], "skipped")
+            live.head["state"] = "queued"
+            self.queue.remove(live)
+            self.queue.insert(self.queue.index(after) + 1, live)
+            self.running = after
+            self._begin(after)
+            self._save(live)
+            self._order()
+
+    def move(self, ident: str, to: str | None = None, before: str | None = None) -> None:
+        with self.cv:
+            live = self._live(ident)
+            if live not in self.queue or live is self.running:
+                raise Conflict("only one that waits can be moved")
+            line = [x for x in self.queue if x is not self.running]
+            at = line.index(live)
+            line.remove(live)
+            if before is not None:
+                goal = next((i for i, x in enumerate(line) if x.head["id"] == before), None)
+                if goal is None:
+                    raise Conflict("the one it is to come before does not wait")
+            else:
+                goal = {"first": 0, "up": max(0, at - 1), "down": at + 1, "last": len(line)}.get(to)
+                if goal is None:
+                    raise Invalid({"to": "one of first, up, down, last"})
+            line.insert(goal, live)
+            self.queue = ([self.running] if self.running is not None else []) + line
+            self._order()
+
+    def set(self, ident: str, change: dict) -> None:
+        wrong = {k: "unknown field" for k in set(change) - {"title", "when_busy"}}
+        title = change.get("title")
+        if "title" in change and (not isinstance(title, str) or not title.strip() or len(title) > specs.TITLE_MAX):
+            wrong["title"] = f"a text of at most {specs.TITLE_MAX} characters, not empty"
+        if "when_busy" in change and change["when_busy"] not in specs.WAYS:
+            wrong["when_busy"] = "one of " + ", ".join(specs.WAYS)
+        if wrong:
+            raise Invalid(wrong)
+        with self.cv:
+            live = self._live(ident)
+            if title is not None:
+                live.head["title"] = title.strip()
+            if "when_busy" in change:
+                live.head["when_busy"] = change["when_busy"]
+                for run in live.runs.values():
+                    if run.call is not None:
+                        run.call.share = change["when_busy"] == "share"
+                        run.call.look()
+            self._save(live)
+
+    def stop(self, ident: str, n: int | None = None) -> None:
+        """One answer, or all that are not over."""
+        with self.cv:
+            live = self._live(ident)
+            if live not in self.queue or n is not None and self._one(live, n)["state"] in OVER:
+                raise Conflict("it is over")
+            for a in live.answers:
+                if a["state"] not in OVER and n in (None, a["n"]):
+                    self._halt(live, a["n"])
+                    a.update(state="stopped", why=None, ended=self.clock())
+                    self._save(live, a)
+            if n is None:
+                self._leave(live, "stopped")
+            elif live is not self.running and all(a["state"] in OVER for a in live.answers):
+                self._leave(live, "done")
+            self.cv.notify_all()
+
+    def again(self, ident: str, n: int) -> None:
+        with self.cv:
+            live = self._live(ident)
+            a = self._one(live, n)
+            if a["state"] not in OVER:
+                raise Conflict("it is not over")
+            first = live.head["asked"]["seed"]
+            a.update(earlier=[], anew=None, changed=[], started=None, state="waiting", seed=None if first is None else first + a["repeat"] - 1)
+            a["try"] = 1
+            live.failed.pop(n, None)
+            self._clear(live, a)
+            self._save(live, a)
+            if live not in self.queue:
+                live.head.update(state="queued", ended=None)
+                self.queue.insert(1 if self.running is not None else 0, live)
+                self._save(live)
+                self._order()
+            self.cv.notify_all()
+
+    def delete(self, ident: str) -> None:
+        with self.cv:
+            live = self._live(ident)
+            for n in list(live.runs):
+                self._halt(live, n)
+            live.gone = True
+            self.store.delete(ident)
+            self.known.pop(ident, None)
+            if live in self.queue:
+                self.queue.remove(live)
+                self.running = None if self.running is live else self.running
+                self._order()
+            self._touch(live)
+
+    @staticmethod
+    def _one(live: Live, n: int) -> dict:
+        if not 0 <= n < len(live.answers):
+            raise KeyError("there is no such answer")
+        return live.answers[n]
+
+    # -- the queue --
+    def _begin(self, live: Live) -> None:
+        live.head.update(state="running", started=live.head["started"] or self.clock())
+        self._save(live)
+
+    def _leave(self, live: Live, state: str) -> None:
+        live.head.update(state=state, ended=self.clock())
+        self._save(live)
+        self.queue.remove(live)
+        self.running = None if self.running is live else self.running
+        self._order()
+
+    def _most(self) -> int:
+        """Answers at the engine at once: as many as it has places."""
+        slots = getattr(self.svc.engine, "slots_for", None)
+        return max(1, len(slots(None))) if slots is not None else 1
+
+    def _work(self) -> None:
+        with self.cv:
+            while not self.closing:
+                try:
+                    self.cv.wait(self._step())
+                except Exception as exc:        # noqa: BLE001 - a full disk: said, and tried again
+                    print(f"[server] warning: comparisons: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+                    self.cv.wait(AGAIN_S)
+
+    def _step(self) -> float | None:
+        """Starts what can be started; how long to wait for the next look."""
+        self._look()
+        if self.running is None and not self.paused:
+            if (live := next((x for x in self.queue if self._mine(x)), None)) is None:
+                return None
+            if self._closed():
+                return 1.0
+            self.running = live
+            self._begin(live)
+            self._order()
+        live = self.running
+        if live is None:
+            return None
+        if all(a["state"] in OVER for a in live.answers):
+            self._leave(live, "done")
+            return 0.0
+        if self.paused:
+            return LOOK_S if live.runs else None
+        if self._closed():
+            return LOOK_S if live.runs else 1.0
+        for a in sorted(live.answers, key=lambda a: (a["try"] == 1, a["n"])):       # one that is mended goes before those not begun
+            if a["n"] in live.runs or a["state"] not in ("waiting", "checking"):
+                continue
+            asks = a["state"] == "waiting"
+            if asks and live.failed.get(a["n"], (0, 0.0))[1] > self.clock():
+                continue
+            if live.head["asked"]["order"] == "one" and live.runs or asks and sum(r.asks for r in live.runs.values()) >= self._most():
+                break
+            run = live.runs[a["n"]] = Run()
+            run.asks = asks
+            threading.Thread(target=self._run, args=(live, a, run), daemon=True, name="comparison").start()
+        return LOOK_S
+
+    # -- one answer, on its own thread --
+    def _run(self, live: Live, a: dict, run: Run) -> None:
+        wanted = lambda: live.runs.get(a["n"]) is run       # noqa: E731
+        fail = None
+        try:
+            if run.asks:
+                self._ask(live, a, run, wanted)
+            if wanted() and live.head["kind"] != "text":
+                got = self.check(a["text"], live.head["kind"], a["finish"], run.cancel)
+                with self.cv:
+                    if wanted():
+                        self._judge(live, a, got)
+        except Refused as exc:
+            fail = str(exc)
+        except Exception as exc:            # noqa: BLE001 - Trouble, a connection that broke, a fault of this code: tried again a few times
+            with self.cv:
+                if wanted() and run.cancel.is_set():        # the background hub dropped it
+                    self._anew(live, a, "dropped")
+                elif wanted():
+                    times = live.failed.get(a["n"], (0, 0.0))[0] + (not self._closed() and not isinstance(exc, ConnectionRefusedError))
+                    live.failed[a["n"]] = (times, self.clock() + AGAIN_S)
+                    if times < ATTEMPTS:
+                        self._anew(live, a, "dropped")
+                    else:
+                        fail = f"The engine did not answer: {str(exc) or type(exc).__name__}"[:500]
+        with self.cv:
+            if fail is not None and wanted():
+                a.update(state="failed", why="engine", error=fail, ended=self.clock())
+                self._save(live, a)
+            if wanted():
+                del live.runs[a["n"]]
+            self.cv.notify_all()
+
+    def _judge(self, live: Live, a: dict, got: dict) -> None:
+        a["check"] = got
+        retries = live.head["asked"]["retries"]
+        faulty = got["sound"] is False                 # None: not fully checked, which is nobody's fault
+        if faulty and a["try"] <= retries:
+            a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "thinking", "text", "finish", "figures", "check")}]
+            a["try"] += 1
+            a["seed"] = None if a["seed"] is None else a["seed"] + SEED_STEP
+            self._clear(live, a)
+            a["state"] = "waiting"
+        else:
+            tries = [t["figures"] for t in a["earlier"]] + [a["figures"]]
+            a.update(state="failed" if faulty else "done", why="faulty" if faulty else None, ended=self.clock(),
+                     total={k: sum(f[k] for f in tries) for k in ("tokens", "thinking_tokens", "answer_tokens")} if all(f["tokens"] is not None for f in tries) else None)
+            if faulty:
+                a["error"] = (f"Still faulty after {a['try'] - 1} {'retry' if a['try'] == 2 else 'retries'}: " if a["try"] > 1 else "Faulty: ") + got["errors"][0]["text"]
+        self._save(live, a)
+
+    def _changed(self, column: dict) -> list[str]:
+        """What a request cannot carry and is not as it was."""
+        was, now = column["was"], self._was(column["model"])
+        sent = {*ALIAS_SAMPLING, "reasoning_effort"} & set(was.get("defaults") or {})
+        rest = lambda x: {k: v for k, v in (x.get("defaults") or {}).items() if k not in sent}       # noqa: E731
+        return [k for k in ("instructions", "adapters", "skills") if (was.get(k) or None) != (now.get(k) or None)] + (["defaults"] if rest(was) != rest(now) else [])
+
+    def _body(self, live: Live, a: dict) -> dict:
+        asked, column = live.head["asked"], live.head["columns"][a["column"]]
+        defaults = column["was"].get("defaults") or {}
+        sampling = {k: v for k, v in defaults.items() if k in ALIAS_SAMPLING}
+        if asked["temperature"] is not None:
+            sampling["temperature"] = asked["temperature"]
+        if sampling.get("temperature") == 0:
+            sampling = {k: v for k, v in sampling.items() if k not in GREEDY_DROPS}
+        prompt = asked["prompt"] + ("\n\n" + asked["instruction"] if asked["instruction"] else "")
+        parts = [specs.part_of(f["name"], f["type"], self.store.read(live.head["id"], f["file"])) for f in asked["files"]]
+        messages = [{"role": "user", "content": [*parts, {"type": "text", "text": prompt}] if parts else prompt}]
+        if a["earlier"]:
+            last = a["earlier"][-1]
+            messages += [{"role": "assistant", "content": last["text"]}, {"role": "user", "content": checks.mending(last["check"])}]
+        effort = column["effort"] or defaults.get("reasoning_effort")
+        return {"model": column["model"], "messages": messages, "stream": True, "stream_options": {"include_usage": True}, "tool_choice": "none", **sampling,
+                **({"seed": a["seed"]} if a["seed"] is not None else {}), **({"reasoning_effort": effort} if effort else {})}
+
+    def _ask(self, live: Live, a: dict, run: Run, wanted) -> None:
+        column = live.head["columns"][a["column"]]
+        if why := self._served(column["model"]):
+            raise Refused(f"{column['model']}: {why}")
+        changed = self._changed(column)
+        with self.svc.background.call(run.cancel, "Comparison", self.places) as call:
+            with self.cv:
+                if not wanted():
+                    return
+                run.call, call.share, call.by_hand = call, live.head["when_busy"] == "share", self.paused
+                a.update(state="reading", started=a["started"] or self.clock(), changed=changed)
+                self._save(live, a)
+                body = self._body(live, a)
+            finish, usage = self._stream(body, call.id, live, a, run, wanted)
+        with self.cv:
+            if not wanted():
+                return
+            if run.cancel.is_set():
+                raise Trouble("dropped")
+            tokens = usage["completion_tokens"]
+            thinking = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+            a.update(finish=finish, figures={"tokens": tokens, "thinking_tokens": thinking, "answer_tokens": tokens - thinking, "prompt_tokens": usage["prompt_tokens"]})
+            run.asks, run.call = False, None
+            live.failed.pop(a["n"], None)
+            if live.head["kind"] == "text":
+                a.update(state="done", ended=self.clock(), total={k: v for k, v in a["figures"].items() if k != "prompt_tokens"})
+            else:
+                a["state"] = "checking"
+            self._save(live, a)
+
+    def _stream(self, body: dict, ident: str, live: Live, a: dict, run: Run, wanted) -> tuple[str, dict]:
+        """(finish, usage) once the whole answer has come; its text is added to `a` meanwhile."""
+        conn, done = http.client.HTTPConnection(self.host, self.port, timeout=1800 + HELD_S), threading.Event()
+
+        def hang_up():
+            while not done.is_set():
+                if run.cancel.wait(0.2):
+                    with contextlib.suppress(OSError, AttributeError):
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                    return
+        try:
+            conn.connect()
+            threading.Thread(target=hang_up, daemon=True).start()
+            key = self.key()
+            conn.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json", HEADER: ident, **({"Authorization": f"Bearer {key}"} if key else {})})
+            reply = conn.getresponse()
+            if reply.status != 200:
+                data = reply.read()
+                try:
+                    said = json.loads(data)["error"]["message"]
+                except (ValueError, KeyError, TypeError):
+                    said = data[:200].decode(errors="replace")
+                raise (Refused if reply.status in (400, 404, 413, 422) else Trouble)(str(said)[:500])
+            finish = usage = None
+            for line in reply:
+                if not line.startswith(b"data: ") or line.startswith(b"data: [DONE]"):
+                    continue
+                part = json.loads(line[6:])
+                if "error" in part:
+                    raise Trouble(str((part["error"] or {}).get("message", part["error"]))[:500])
+                usage = part.get("usage") or usage
+                for choice in part.get("choices") or ():
+                    finish = choice.get("finish_reason") or finish
+                    delta = choice.get("delta") or {}
+                    thinking, text = delta.get("reasoning_content") or "", delta.get("content") or ""
+                    if thinking or text:
+                        self._add(live, a, run, wanted, thinking, text)
+            if finish is None or usage is None:
+                raise Trouble("the answer broke off")
+            return finish, usage
+        finally:
+            done.set()
+            conn.close()
+
+    def _add(self, live: Live, a: dict, run: Run, wanted, thinking: str, text: str) -> None:
+        with self.cv:
+            if not wanted() or run.cancel.is_set():
+                raise Trouble("dropped")
+            a["thinking"] += thinking
+            a["text"] += text
+            a["state"] = "writing"
+            if (now := time.monotonic()) - run.saved >= SAVE_S:
+                run.saved = now
+                self.store.save_answer(live.head["id"], a)
+            self._touch(live, a)
+
+    # -- live --
+    def events(self, ident: str):
+        """(seq, event, data) as they come, the whole comparison first; None: nothing for a while. KeyError before the first when there is none."""
+        with self.cv:
+            live = self._live(ident)
+        return self._events(live)
+
+    def _events(self, live: Live):
+        seen, told = -1, None                           # `told`: of each answer (its life, its try, how much of its thinking and text, what else is said of it)
+        now = lambda: [(live.lives[a["n"]], a["try"], len(a["thinking"]), len(a["text"]), self._answer(live, a, False)) for a in live.answers]     # noqa: E731
+        while True:
+            out = []
+            with self.cv:
+                newest = lambda: max(live.at, *live.seqs)       # noqa: E731
+                if told is not None and not self.cv.wait_for(lambda: self.closing or live.gone or newest() > seen, ALIVE_S):
+                    out = [None]
+                elif self.closing:
+                    return
+                elif live.gone:
+                    out = [(live.at, "gone", {})]
+                elif told is None or any(a["try"] not in (t[1], t[1] + 1) or a["try"] == t[1] + 1 and live.lives[a["n"]] != t[0] + 1 for a, t in zip(live.answers, told)):
+                    seen, told = newest(), now()                # at the start, and when more has happened than changes can say
+                    out = [(seen, "snapshot", {"comparison": self._whole(live)})]
+                else:
+                    if live.at > seen:
+                        out.append((live.at, "comparison", {"comparison": self._whole(live, False)}))
+                    for a, (life, attempt, thinking, text, view) in zip(live.answers, told):
+                        n = a["n"]
+                        if live.seqs[n] <= seen:
+                            continue
+                        cleared = live.lives[n] != life
+                        if cleared and a["try"] == attempt + 1:         # the end of the try before it
+                            last = a["earlier"][-1]
+                            if last["thinking"][thinking:] or last["text"][text:]:
+                                out.append((live.seqs[n], "text", {"n": n, "thinking": last["thinking"][thinking:], "text": last["text"][text:]}))
+                        thinking, text = (0, 0) if cleared else (thinking, text)
+                        if cleared:
+                            out.append((live.seqs[n], "answer", {"answer": self._answer(live, a, False), "cleared": True}))
+                        if a["thinking"][thinking:] or a["text"][text:]:
+                            out.append((live.seqs[n], "text", {"n": n, "thinking": a["thinking"][thinking:], "text": a["text"][text:]}))
+                        if not cleared and self._answer(live, a, False) != view:
+                            out.append((live.seqs[n], "answer", {"answer": self._answer(live, a, False), "cleared": False}))
+                    out.sort(key=lambda x: x[0])
+                    seen, told = newest(), now()
+            yield from out
+            if out and out[-1] is not None and out[-1][1] == "gone":
+                return
+            time.sleep(TELL_S)

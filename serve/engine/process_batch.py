@@ -27,6 +27,20 @@ def match_words(sampling, words: str) -> str:
     return words + quality_key(sampling) + (f" adapter={name}" if name else "")
 
 
+def goes_on(sampling: dict, out: list[int]) -> dict:
+    """The sampling of a pass that goes on in another slot after `out`: what holds for the thinking alone ended with the token that closed it."""
+    s = dict(sampling)
+    guard, hold = s.get("_loop_guard_wire"), s.get("_think_hold")
+    if {guard and guard[2], hold and hold[1], s.get("_think_wide"), s.get("think_close")} & {int(t) for t in out}:
+        for key in ("_think_hold", "_think_wide", "thinking_temperature"):
+            s.pop(key, None)
+        if guard:
+            s["_loop_guard_wire"] = (guard[0], 0, *guard[2:])
+    elif hold:
+        s["_think_hold"] = (max(1, hold[0] - len(out)), *hold[1:])
+    return s
+
+
 SLOT_MARGIN = 8       # tokens the engine keeps free in a slot's context beyond prompt and answer
 
 
@@ -84,6 +98,8 @@ class EngineBatch:
         `background` (serve/background.py): a call of the server's own, which stands still while a request of the owner runs."""
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
+        if background is not None and background.share is not None:
+            background.needed, background.leaving, background.in_slot = self._asked_for, False, False
         if background is not None and not (yield from self._stand_still(background, cancel)):
             return
         self._reset_read()
@@ -127,9 +143,9 @@ class EngineBatch:
                 self._forget_dispatch()     # done, failed or given up: this thread runs no native command
 
     def _stand_still(self, background, cancel):
-        """Waits, with heartbeats, while a request of the owner runs; False when the call was dropped or its consumer left."""
+        """Waits, with heartbeats, while a request of the owner runs; False when the call was dropped, its consumer left or it has to leave its slot."""
         beat = time.monotonic()
-        while not cancel.is_set() and not background.cancel.is_set():
+        while not cancel.is_set() and not background.cancel.is_set() and not (background.leaving and background.in_slot):
             if not background.waits():
                 return True
             time.sleep(0.05)
@@ -141,8 +157,8 @@ class EngineBatch:
     def _drop_background(self) -> None:
         """The owner needs a slot (slot_cv held): the newest call of the server's own gives its one up, one at a time."""
         there = [b for b in self.backgrounds if b.in_slot]
-        if there and not any(b.cancel.is_set() for b in there):
-            there[-1].drop()
+        if there and not any(b.cancel.is_set() or b.leaving for b in there):
+            there[-1].give_up()
 
     def _pipelined(self, sampling, max_new, embeddings, session, loop) -> bool:
         """Whether a request goes through the pipeline: a decision (one token, `lpids`, no picture, no session) on an engine that
@@ -324,6 +340,34 @@ class EngineBatch:
             return (index is not None and self._run is run and self.gen == generation
                     and not getattr(self, "starting", False))
 
+        returns = background is not None and background.share is not None      # it gives its slot up with its text kept, and comes back
+
+        def hold_again():           # newer requests may have pushed the held prompt out while this one waited
+            nonlocal handle
+            old_held = dict(held)
+            handle, _, generation = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling), expected_gen=held["gen"])
+            held.update(handle=handle, gen=generation)
+            self._free_prompt(old_held)
+
+        def seated() -> None:       # slot_cv held; from here on the owner's request may ask for the slot
+            if returns:
+                background.in_slot = True
+
+        def gave_up() -> bool:
+            """It had a slot, without decoding in it, and a request needs that one: it is free, and this answer asks for another."""
+            nonlocal slot, slot_gen, yielded_read, rides, place
+            if not returns or not background.leaving or slot is None or cancel.is_set() or background.cancel.is_set():
+                return False
+            with self.slot_cv:
+                if owns(slot, slot_gen):
+                    self.slot_busy[slot] = False
+                slot, slot_gen, yielded_read, rides, self._yielded = None, None, None, None, None
+                background.in_slot = background.leaving = False
+                seats.room_leave(place)
+                place = seats.arrive(own=True)
+                self.slot_cv.notify_all()
+            return True
+
         def restarted():
             nonlocal slot, slot_gen, reserved, reserved_gen, ticket, meet, epoch, turns, phase
             with self.slot_cv:
@@ -348,16 +392,19 @@ class EngineBatch:
 
         def take_control(after_epoch=None, **how):
             covered = max(meets(), default=0)       # what the slots said last, else the engine's answer to LEFT, when it comes
-            return (yield from self._take_prefix_control(cancel, max(1, size() - covered), covered == 0, held, ids, embeddings, who,
-                                                         session, pin_session, after_epoch=after_epoch,
-                                                         on_restart=restarted, **by, **how))
+            ok = yield from self._take_prefix_control(cancel, max(1, size() - covered), covered == 0, held, ids, embeddings, who,
+                                                      session, pin_session, after_epoch=after_epoch,
+                                                      on_restart=restarted, **by, **how)
+            if ok and returns and background.apart:
+                hold_again()
+            return ok
 
         ok = yield from take_control()
         if not ok:
             return
         holding, born = True, self.gen                  # born: engine generation holding the control lines
         stop_sent = False
-        place = seats.arrive()     # this request's place in the line for KV room
+        place = seats.arrive(own=background is not None)     # this request's place in the line for KV room
         solo_again = 0
         whole, passed, passing = 0, 0, 0   # tokens this request had to read, of the reads that passed it, of the one passing now
         # _start clears batch while loading. Keep the request's counters through a restart or a
@@ -504,6 +551,22 @@ class EngineBatch:
                                         refresh = True
                                         self.slot_cv.notify_all()
                                         break
+                                    if returns and (background.waits() or background.hub.lately()
+                                                    and sum(not self.slot_busy[b] for b in self.slots_for(None)) < 2):
+                                        # a request waits, or the next one of an agent is about to come for the only free slot
+                                        if ticket is not None:
+                                            seats.leave(ticket)
+                                            ticket = None
+                                        seats.room_leave(place)
+                                        if holding:
+                                            self.admitting = max(0, getattr(self, "admitting", 0) - 1)
+                                            self.ctl.release()
+                                            holding = False
+                                        self.slot_cv.notify_all()
+                                        self.slot_cv.wait(timeout=0.25)
+                                        if background.cancel.is_set():
+                                            return
+                                        continue
                                     if any(not self.slot_busy[b] and self.slot_held[b] > 0
                                            and (b >= len(epoch) or epoch[b] != self.slot_epoch[b])
                                            for b in self.slot_order):
@@ -512,7 +575,7 @@ class EngineBatch:
                                     # a request not yet entitled to ask for room holds no place in the slot line
                                     if seats.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         if ticket is None:
-                                            ticket = seats.join(session if pin_session else None, behind_read)
+                                            ticket = seats.join(session if pin_session else None, behind_read, own=background is not None)
                                     elif ticket is not None:
                                         seats.leave(ticket)
                                         ticket = None
@@ -526,6 +589,7 @@ class EngineBatch:
                                             self.note_slot_choice(slot, cur_meets, size(), session, turns)
                                             self.slot_busy[slot] = True
                                             slot_gen, run = self.gen, self._run
+                                            seated()
                                             seats.leave(ticket)
                                             ticket = None
                                             self.slot_cv.notify_all()
@@ -555,6 +619,8 @@ class EngineBatch:
                         if not holding:                         # waited for the slot: take the control lines again
                             ok = yield from take_control()
                             if not ok:
+                                if gave_up():
+                                    continue
                                 return
                             holding, born = True, self.gen
                             attach(match=slot_gen != born)
@@ -585,10 +651,14 @@ class EngineBatch:
                                 if aside:
                                     rides = self.reads_done
                             if background is not None and not (yield from self._stand_still(background, cancel)):
+                                if gave_up():
+                                    continue
                                 return
                             ok = yield from take_control(**({"after_epoch": ctl_epoch} if rides is None else {"rider": rides, "aside": aside}))
                             rides = None
                             if not ok:
+                                if gave_up():
+                                    continue
                                 return
                             holding, born = True, self.gen
                             attach(match=slot_gen != born)
@@ -692,7 +762,7 @@ class EngineBatch:
                             if stamped:
                                 stamps.pop("admitted", None)
                             background.turn = lambda: None
-                            background.in_slot = False
+                            background.in_slot = background.leaving = False
                             self._hold(slot, 0, cancelled=True)
                             with self.slot_cv:
                                 self.slot_busy[slot] = False
@@ -706,11 +776,8 @@ class EngineBatch:
                             if not ok:
                                 return
                             holding, born = True, self.gen
-                            if held["gen"] == self.gen:     # newer requests may have pushed the held prompt out meanwhile
-                                old_held = dict(held)
-                                handle, _, generation = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling), expected_gen=held["gen"])
-                                held.update(handle=handle, gen=generation)
-                                self._free_prompt(old_held)
+                            if held["gen"] == self.gen:
+                                hold_again()
                             attach()
                             continue
                         if self._ctl_result and self._ctl_result[0] == "wait":
@@ -727,6 +794,8 @@ class EngineBatch:
                                     self._drop_background()     # what it holds may be the room
                                 seats.room_refused(place, ask_ends)
                                 self.slot_busy[slot] = False
+                                if returns:
+                                    background.in_slot = background.leaving = False
                                 self.slot_cv.notify_all()
                             slot, slot_gen = None, None
                             self._release_control()
@@ -746,10 +815,7 @@ class EngineBatch:
                                 # the engine holds a bounded number of prompts and newer requests' may have pushed this
                                 # one out while it waited: it is held again before the request asks again, and before
                                 # the old handle goes, so a read of it that gave way waits for the new one
-                                old_held = dict(held)
-                                handle, _, generation = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling), expected_gen=held["gen"])
-                                held.update(handle=handle, gen=generation)
-                                self._free_prompt(old_held)
+                                hold_again()
                             continue
                         if background is not None:
                             background.in_slot = True
@@ -810,6 +876,8 @@ class EngineBatch:
                     q.put(_WAKE)
                 if background is not None:
                     background.turn, background.held = turn, None
+                if returns:         # its text comes: it now stands still by hand, or for every request when it does not share
+                    background.needed, background.apart = (lambda: False), False
                 while True:
                     if background is not None:
                         if background.cancel.is_set() and not stop_sent:
@@ -818,6 +886,9 @@ class EngineBatch:
                             stop_sent = True
                         elif background.waits() != still:
                             turn()
+                        if background.leaving and not stop_sent and not going_solo:
+                            self._send(f"BSTOP {slot}", target=target)     # what it wrote stays; it goes on in another slot, as below
+                            going_solo = True
                         if still:
                             clock.advance()                 # its silence is no fault of the engine
                     if not stop_sent and not going_solo and stop_soon is not None and stop_soon.is_set():
@@ -878,6 +949,8 @@ class EngineBatch:
                         if background is not None:
                             with self.slot_cv:              # the slot may be another request's from here on
                                 background.turn = lambda: None
+                                if returns:
+                                    background.in_slot = background.leaving = False
                         f = line.split()
                         with self.slot_cv:
                             if not owns(slot, slot_gen):
@@ -904,6 +977,10 @@ class EngineBatch:
                             slot, slot_gen = None, None
                             extra, left = list(out), cap_limit - len(out)
                             solo_again += 1
+                            if returns:
+                                background.held, background.needed, background.apart = None, self._asked_for, True
+                                place = seats.arrive(own=True)
+                                keys = self.sampling_keys(goes_on(sampling or {}, out)) + profile_words(ucen, lora, lweights, packs, loop, rope)
                             break
                         return
         except EngineDied:

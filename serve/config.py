@@ -157,7 +157,7 @@ def loop_depth_of(where: str, key, value) -> int:
     return value
 
 
-MINI_PYTHON_KEYS = {"venv": str, "cpu-s": int, "wall-s": int, "mem-mib": int, "concurrency": int}
+MINI_PYTHON_KEYS = {"venv": str, "browser": str, "cpu-s": int, "wall-s": int, "mem-mib": int, "concurrency": int}
 MINI_PYTHON_DEFAULTS = {"cpu-s": 10, "wall-s": 15, "mem-mib": 1024, "concurrency": 4}
 
 
@@ -175,8 +175,10 @@ def mini_python(text: str) -> dict:
                                          f"known: {', '.join(MINI_PYTHON_KEYS)}")
     if not isinstance(value.get("venv"), str) or not value["venv"].strip():
         raise argparse.ArgumentTypeError('"venv": the sandbox virtualenv\'s folder is required')
+    if not isinstance(value.get("browser", ""), str):
+        raise argparse.ArgumentTypeError('"browser": the path of the program that checks the pages of a comparison')
     for key, kind in MINI_PYTHON_KEYS.items():
-        if key != "venv" and key in value and (type(value[key]) is not kind or value[key] < 1):
+        if kind is int and key in value and (type(value[key]) is not kind or value[key] < 1):
             raise argparse.ArgumentTypeError(f'"{key}": a positive whole number')
     return {k.replace("-", "_"): v for k, v in {**MINI_PYTHON_DEFAULTS, **value}.items()}
 

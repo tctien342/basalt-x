@@ -6,6 +6,9 @@ is held: its batch slot sits out the engine's rounds with all its state (BHOLD),
 waits. Then it goes on from the same token. `cancel` is set, and the task asks again later, when the owner needs the slot (the newest
 first), after HELD_S, before a sleep, an unload or a change of the adapters, for another model, and on an engine that cannot hold.
 
+An answer of a comparison (`Call.share` set, serve/compare) keeps its text instead: it gives its slot up when a request needs one and goes on in another later, and it may run beside
+the owner's requests. It too is dropped after HELD_S, before a sleep and for another model.
+
 Nobody goes on with such a call, so the engine keeps none of them (`_keep` 0 in Service.run): what one has read stays in its slot, for the next one
 with the same start, until a request wants the slot, and goes to no cache. The same for a call with ONCE as its id. Only the read-ahead
 (serve/warm.py), which sets no `keep`, is kept."""
@@ -38,20 +41,26 @@ class Call:
         self.in_slot = False
         self.held = None                # the batch slot whose answer stands still for the owner (BHOLD)
         self.turn = lambda: None        # the engine's: looks at `waits` and `cancel` again at once
+        # An answer the owner will read later (serve/compare/center.py), None for all else. True: it runs beside the requests and stands still only while one
+        # waits for a slot or for its prompt's turn; False: it stands still for every request. Either way it keeps its text when it gives its slot up.
+        self.share: bool | None = None
+        self.by_hand = False            # the owner paused it
+        self.needed = lambda: False     # the engine's, of one that shares: a request waits for what this one would take or has
+        self.leaving = self.apart = False       # it is to give its slot up; it has, and is not in one again yet
 
     def holdable(self) -> bool:
         return self.svc is not None and getattr(self.svc.engine, "can_hold", False) is True
 
     def waits(self) -> bool:
         """Whether it must stand still now; it is dropped when it has for too long."""
-        now = self.hub.clock()
-        if not self.hub.busy():
+        now, still = self.hub.clock(), self.by_hand or (self.needed() if self.share else self.hub.busy())
+        if not still and not self.apart:
             self.stood, self.since = self.stood + (now - self.since if self.since else 0.0), None
             return False
         self.since = self.since or now
-        if now - self.since >= HELD_S:
+        if still and now - self.since >= HELD_S:
             self.cancel.set()
-        return True
+        return still
 
     def look(self) -> None:
         with contextlib.suppress(EngineDied):       # the call hears of it by itself
@@ -60,6 +69,21 @@ class Call:
     def drop(self) -> None:
         self.cancel.set()
         self.look()
+
+    def give_up(self) -> None:
+        """The owner needs its slot: a call of the server's own is dropped, an answer that will be read goes on later in another one."""
+        if self.share is None:
+            return self.drop()
+        self.leaving = True
+        self.look()
+
+    def pause(self, on: bool) -> None:
+        """By hand. It may be long, so its slot is free meanwhile."""
+        self.by_hand = on
+        if on and self.in_slot:
+            self.give_up()
+        else:
+            self.look()
 
 
 class Background:
@@ -109,7 +133,10 @@ class Background:
             return list(self.calls.values())
 
     def busy(self) -> bool:
-        return self.owners > 0 or self.clock() - self.ended < GO_ON_S
+        return self.owners > 0 or self.lately()
+
+    def lately(self) -> bool:
+        return self.clock() - self.ended < GO_ON_S
 
     def begin(self, svc) -> None:
         """A request of the owner to `svc` is there: every call stands still before it is read."""
@@ -135,6 +162,12 @@ class Background:
         """The server stops for another model: whoever asked asks again after it."""
         for call in self._all():
             call.drop()
+
+    def make_room(self) -> None:
+        """A request waits for an adapter's seat, which a call keeps to its end: the newest comparison's answer goes, one at a time, and is asked anew."""
+        ours = [c for c in self._all() if c.share is not None and c.svc is not None]
+        if ours and not any(c.cancel.is_set() for c in ours):
+            ours[-1].drop()
 
     def drop_held(self, wait_s: float = 3.0) -> None:
         """Before something that a held call must not outlive: they are gone when this returns, or on their way."""

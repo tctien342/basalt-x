@@ -43,7 +43,7 @@ check that both pages still render.
 - A session identifier also pins Muse Glimmer's `Current date:` line: the date of the session's first render is
   kept for the session, so the prompt prefix survives midnight. An explicit `chat_template_kwargs.current_date`
   wins and becomes the pin; a request with no session identity uses the current date each render.
-- The console's own routes are not in the document: `/v1/model-choice`, `/v1/caches`, `/v1/benchmarks`, `/v1/alias-check`, `/v1/engine/settings`,
+- The console's own routes are not in the document: `/v1/model-choice`, `/v1/caches`, `/v1/benchmarks`, `/v1/comparisons`, `/v1/alias-check`, `/v1/engine/settings`,
   `/v1/engine/profile`, `/v1/engine/guard`, `/v1/engine/experts`, `/v1/skills`, `/v1/lora`, `/v1/train` and others. They may change with the page; [the server's README](../serve/README.md) describes them.
 - An alias may run tools on the server while it thinks. The client sees a record of each call in the thinking. Send that thinking back with the
   conversation: the server then puts the call and its result into the prompt as they were. The record is only text; nothing has to be run for it.

@@ -553,7 +553,7 @@ def mini_sandbox_of(a):
     if not a.mini_tools_helper or not a.mini_tools_python:
         return None
     from serve.sandbox import Sandbox
-    sandbox = Sandbox(**a.mini_tools_python)
+    sandbox = Sandbox(**{k: v for k, v in a.mini_tools_python.items() if k != "browser"})
 
     def attempt():
         problem = sandbox.problem()
@@ -730,6 +730,9 @@ def train_of(a, router):
     if not a.train:
         return None
     from serve.chats import Chats
+    from serve.compare.center import Center
+    from serve.compare.check import BROWSER, Checker
+    from serve.compare.store import Store
     from serve.request_log import RequestLog
     from serve.knowledge.center import KnowledgeCenter
     from serve.prepare import jail
@@ -741,6 +744,8 @@ def train_of(a, router):
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key, helper=svc.helper,
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
+        jailed = a.mini_tools_python or {}
+        svc.comparisons = Center(Store(a.train["path"]), svc, router, host, a.port, key=lambda: a.api_key, check=Checker(jailed.get("venv"), jailed.get("browser") or BROWSER))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -756,6 +761,7 @@ def train_of(a, router):
     if getattr(svc, "arch", None) in (None, TRAINED_ARCH):    # else the jobs wait until that model is in use again
         svc.train.start()
     svc.knowledge.start()
+    svc.comparisons.start()
     print(tagged("engine", f"training jobs on ({a.train['path']}, trainer {a.train['module']})"), flush=True)
     return svc.train
 
@@ -1448,6 +1454,7 @@ def main() -> int:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
         services = list(router.services)
         closers = [s.train.close for s in services if s.train]     # first: the cards are the engine's again
+        closers += [s.comparisons.close for s in services if s.comparisons]
         closers += [s.knowledge.close for s in services if s.knowledge]
         closers += [router.stop, httpd.shutdown]
         for s in router.engines:

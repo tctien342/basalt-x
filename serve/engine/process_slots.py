@@ -350,11 +350,16 @@ class EngineSlots:
                 entry[0] = max(1, plen - (getattr(self, "held_tokens", {}).get(asked) or 0))
             if background is None:
                 self.wait_lens.append(entry)
+                sharing = [b for b in self.backgrounds if b.share]
+            else:
+                sharing = ()
             if entry[1]:            # a shorter request may now pass the longer ones in the slot line
                 self.slot_cv.notify_all()
         beat = time.monotonic()
         acquired = False
         try:
+            for b in sharing:       # a comparison's prompt that is read now gives way
+                b.look()
             while True:
                 if not self.alive() and not getattr(self, "starting", False):
                     # engine gone and not restarting: end now rather than wait for lines nobody will answer
@@ -384,7 +389,7 @@ class EngineSlots:
                 if not turn or pipe:             # a pipeline waits on the condition: its opening and the lines' release wake it
                     with self.slot_cv:
                         self.slot_cv.wait(timeout=0.5)
-                if cancel.is_set() or (background is not None and background.cancel.is_set()):
+                if cancel.is_set() or (background is not None and (background.cancel.is_set() or background.leaving)):
                     return False
                 if time.monotonic() - beat >= 10.0:     # heartbeat every 10 s
                     beat = time.monotonic()
@@ -401,6 +406,11 @@ class EngineSlots:
                         self.pipe_n, self.pipe_gen, self.pipe_dnow = 1, self.gen, False
                     self.slot_cv.notify_all()
         return "join" if joined else True
+
+    def _asked_for(self) -> bool:
+        """Whether a request of the owner waits for the control lines, a slot or KV room: a comparison's answer takes none of them then."""
+        with self.slot_cv:
+            return bool(self.wait_lens) or self.admission.asked_for()
 
     def _company(self, plen: int) -> bool:
         """Whether a request waits that would take a rider of this length along (caller holds slot_cv): one that is no rider itself and
