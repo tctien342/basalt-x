@@ -64,6 +64,8 @@ class Config:
             return v
         if not g("expert_weights_norm", True) or g("ssm.output_gate_activation", "sigmoid") != "sigmoid":
             raise ValueError("the trainer is built for Flash-Next's router and GDN gate (renormalised weights, sigmoid)")
+        if kv.get("qwen4exp.rope.scaling.type", "none") != "none":
+            raise ValueError("the trainer turns positions by the plain RoPE only; this pack's is scaled (Agnes-3.1-Pro): it would train another model")
         layers = g("ple.layers", [])
         return cls(int(g("block_count")), int(g("embedding_length")), int(max(meta["tensors"]["output.weight"]["shape"])),
                    int(g("attention.head_count")), int(g("attention.head_count_kv")), int(g("attention.key_length")),

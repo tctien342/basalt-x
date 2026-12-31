@@ -11,11 +11,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-TEXT_TYPES = ("qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text", "qwen4", "qwen4_text")
+# Agnes-3.1-Pro (agnes_pro) is Flash-Next fine-tuned, its layers 20-23 written out three times: the same tensors under other config names
+TEXT_TYPES = ("qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text", "qwen4", "qwen4_text", "agnes_pro", "agnes_pro_text")
 DENSE_TYPES = ("qwen4", "qwen4_text")   # the dense architecture: Qwen4-Exp's layers with a gated MLP in place of the routed experts and PLE
 LINEAR, QSA = "linear_attention", "indexed_attention"
 # the layer type of the QSA layers in a released config ("full_attention") and in transformers' ("indexed_attention")
-QSA_NAMES = ("full_attention", "indexed_attention")
+QSA_NAMES = ("full_attention", "indexed_attention", "agnes_global_attention")
+LINEAR_NAMES = ("linear_attention", "agnes_delta_attention")
 
 # transformers' defaults for the fields a config may leave out (Qwen4MoeTextConfig)
 DEFAULTS = {
@@ -38,6 +40,11 @@ _GAMMA, _M1, _M2, _PRIME_1 = 0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB1
 
 class SpecError(Exception):
     pass
+
+
+def layer_kind(name: str) -> str:
+    """A config's layer type as LINEAR or QSA; another name stays as it is, for the check that refuses it."""
+    return QSA if name in QSA_NAMES else LINEAR if name in LINEAR_NAMES else name
 
 
 def _splitmix64(v: int) -> int:
@@ -179,7 +186,7 @@ class Spec:
         if kinds is None:
             step = int(c.get("full_attention_interval", 4))
             kinds = [LINEAR if (i + 1) % step else QSA for i in range(n)]
-        kinds = tuple(QSA if k in QSA_NAMES else k for k in kinds)
+        kinds = tuple(layer_kind(k) for k in kinds)
         eos = c.get("eos_token_id")
         eos = eos[0] if isinstance(eos, list) and eos else eos
         ple_ids = sorted(set(int(i) for i in (c.get("ple_layer_ids") or ())))

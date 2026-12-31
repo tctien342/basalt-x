@@ -19,7 +19,8 @@ def parse_args(description):
     ap = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sections-from", metavar="PACK.basalt",
                     help="with --checkpoint or --gguf: the drafter and vision projector come from this .basalt; everything "
-                         "else from the checkpoint or the GGUF")
+                         "else from the checkpoint or the GGUF. With a qwen4 --checkpoint of another layer count only the "
+                         "drafter does (Agnes-3.1-Pro with Flash-Next's draft layer)")
     ap.add_argument("--gguf", action="append", metavar="FILE",
                     help="the model's GGUF: shard 1 of a split model (the others are found beside it), or repeat per shard")
     ap.add_argument("--mmproj", help="vision projector GGUF (required unless --no-vision)")

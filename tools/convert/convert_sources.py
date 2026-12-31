@@ -109,17 +109,22 @@ def from_checkpoint(a) -> None:
         dense = S.Dense(dense_src, False)
     except (S.ConvertError, Q4.SpecError) as e:
         die(str(e))
+    drafter_only = False     # BASE is another model of these widths (another layer count): only its draft layer is taken
     if base is not None:
         old = base.read("experts.layout").decode("utf-8").splitlines()
         m = re.search(r"\(n_expert (\d+)", old[0])
         n_layers = sum(1 for x in old if x.strip() and not x.startswith("#"))
-        if not m or int(m.group(1)) != experts.n_expert or n_layers != experts.n_layers:
+        drafter_only = n_layers != experts.n_layers and "mtp/dense" in base.sections and \
+            base_meta.get("gguf_kv", {}).get("qwen4exp.embedding_length") == kv["qwen4exp.embedding_length"]
+        if not m or int(m.group(1)) != experts.n_expert or (n_layers != experts.n_layers and not drafter_only):
             die(f"{src} has {n_layers} layers of {m.group(1) if m else '?'} experts, the checkpoint {experts.n_layers} "
                 f"of {experts.n_expert}")
-        if base_meta.get("gguf_kv", {}).get("tokenizer.ggml.tokens") != kv["tokenizer.ggml.tokens"]:
+        # a draft layer works on token ids: another model's may name its special tokens otherwise, not have more or fewer
+        said, ours = base_meta.get("gguf_kv", {}).get("tokenizer.ggml.tokens"), kv["tokenizer.ggml.tokens"]
+        if len(said or ()) != len(ours) if drafter_only else said != ours:
             die(f"{src}'s vocabulary differs from the checkpoint's; its drafter and vision sections would not fit")
     # without a BASE the vision tower comes from the checkpoint, when it has one (--no-vision leaves it out)
-    vision = base is None and "model.visual.patch_embed.proj.weight" in ck.t and not a.no_vision
+    vision = (base is None or drafter_only) and "model.visual.patch_embed.proj.weight" in ck.t and not a.no_vision
     # and the drafter from its mtp.* tensors (the draft layer's sections at the model's widths)
     ck_mtp = None
     if base is None and not is_dense and any(n.startswith("mtp.") for n in ck.t):
@@ -134,6 +139,7 @@ def from_checkpoint(a) -> None:
             Q35.image_processor(ck)
         except S.ConvertError as e:
             die(f"{e}; --no-vision leaves the tower out")
+    copied = ("mtp/",) if drafter_only else ("mtp/", "vision/")      # BASE's sections in the pack
     partial, w = S.stage_pack(out)
     job = Job(w)
     ok = False
@@ -176,7 +182,7 @@ def from_checkpoint(a) -> None:
             tensor_offsets = dict(zip(names, offs))
             tuned_sha = None
             for name in (base.names() if base is not None else ()):
-                if name.startswith(("mtp/", "vision/")):
+                if name.startswith(copied):
                     off, size = base.section(name)
                     if name == "mtp/dense" and a.mtp_dense:
                         tuned = Path(a.mtp_dense)
@@ -218,7 +224,7 @@ def from_checkpoint(a) -> None:
                 dtmp.close()   # the job reads it by name
                 job.file("dflash2", Path(dtmp.name), 0, dflash2["bytes"])
             for name, _, _, digest in w.entries:
-                if base is not None and name in base.sections and name.startswith(("mtp/", "vision/")) \
+                if base is not None and name in base.sections and name.startswith(copied) \
                         and not (name == "mtp/dense" and a.mtp_dense) \
                         and digest != base.sections[name][2]:
                     die(f"section {name}: the copy's SHA-256 differs from {src}'s")
@@ -249,7 +255,7 @@ def from_checkpoint(a) -> None:
                 "license": model_license(kv),
             }
             for k in ("mtp", "vision"):
-                meta[k] = base_meta.get(k)
+                meta[k] = base_meta.get(k) if k + "/" in copied else None
             if dense_i8 is not None:
                 meta["dense_i8"] = dense_i8.record(a.dense_i8 == "only")
             if vision:
@@ -287,7 +293,7 @@ def from_checkpoint(a) -> None:
                 "sections_from": None if base is None else {
                     "path": src.name, "size": src.stat().st_size,
                     "fingerprint_sha256_first_last_64mib_and_size": fingerprint(src),
-                    "copied": [n for n in base.names() if n.startswith(("mtp/", "vision/"))]}}
+                    "copied": [n for n in base.names() if n.startswith(copied)]}}
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         w.close()
         ok = True

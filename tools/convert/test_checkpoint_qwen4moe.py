@@ -18,7 +18,7 @@ import checkpoint as C  # noqa: E402
 import model_sections as S  # noqa: E402
 import qwen4moe_spec as Q  # noqa: E402
 import test_checkpoint_qwen35 as Q35T  # noqa: E402
-from model_file import ModelFile  # noqa: E402
+from model_file import ModelFile, ModelWriter  # noqa: E402
 from test_checkpoint import bf16, needs_regex, write_safetensors  # noqa: E402
 
 FIXTURE = json.loads((Path(__file__).resolve().parent / "testdata" / "qwen4moe_tiny.json").read_text())
@@ -601,6 +601,71 @@ class StandalonePackTest(unittest.TestCase):
             self.assertEqual(set(t.iterdir()), before)
             run = convert("text.basalt", "--no-vision")
             self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+
+
+class AgnesTest(unittest.TestCase):
+    """Agnes-3.1-Pro: Flash-Next's tensors under other config names, more layers, a stretched RoPE and no draft layer."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(tmp.name)
+        self.d = self.t / "agnes"
+        self.d.mkdir()
+        self.spec, self.v = build(self.d, "agnes", experts="fused")
+        tokenizer_files(self.d, self.spec.vocab)
+
+    def convert(self, out: str, *options):
+        return subprocess.run([sys.executable, str(Path(__file__).with_name("convert.py")), "--checkpoint", str(self.d), "--out", str(self.t / out),
+                               "--workers", "2", "--dense-q8-0", *options], capture_output=True, text=True)
+
+    def test_the_pack_states_its_layers_and_its_rope(self):
+        run = self.convert("alone.basalt", "--name", "Agnes-3.1-Pro NVFP4-DQ8")
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        mf = ModelFile(str(self.t / "alone.basalt"))
+        meta = json.loads(mf.read("meta"))
+        kv = meta["gguf_kv"]
+        self.assertEqual((meta["name"], kv["general.architecture"], kv["qwen4exp.block_count"], kv["qwen4exp.context_length"]),
+                         ("Agnes-3.1-Pro NVFP4-DQ8", "qwen4exp", 12, 1000000))
+        self.assertEqual([kv["qwen4exp.rope.scaling." + k] for k in ("type", "factor", "original_context_length")], ["yarn", 4.0, 262144])
+        self.assertEqual(kv["qwen4exp.attention.recurrent_layers"], [True, True, True, False] * 3)
+        self.assertEqual(len([x for x in mf.read("experts.layout").decode().splitlines() if x and x[0] != "#"]), 12)
+        self.assertFalse([n for n in mf.names() if n.startswith("mtp/")])
+        plain = C.model_kv(C.Checkpoint(self.flash()), 7, None)
+        self.assertFalse([k for k in plain if "rope.scaling" in k])
+
+    def test_a_rope_the_engine_has_no_keys_for_is_refused(self):
+        yarn = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 262144}
+        self.assertEqual(C.rope_scaling_kv({"rope_type": "default"}, "a."), {})
+        for change in ({"rope_type": "longrope"}, {"beta_fast": 16}, {"attention_factor": 1.0}):
+            with self.assertRaisesRegex(S.ConvertError, "only yarn"):
+                C.rope_scaling_kv({**yarn, **change}, "a.")
+
+    def flash(self) -> Path:
+        d = self.t / "flash"
+        if not d.is_dir():
+            d.mkdir()
+            spec, _ = build(d)
+            tokenizer_files(d, spec.vocab)
+        return d
+
+    def test_only_the_draft_layer_of_a_model_with_other_layers(self):
+        base = self.t / "flash.basalt"
+        w = ModelWriter(str(base))
+        kv = {"tokenizer.ggml.tokens": [f"t{i}" for i in range(self.spec.vocab)], "qwen4exp.embedding_length": self.spec.hidden}
+        layout = f"# experts v3 (n_expert {self.spec.experts})\n" + "".join(f"{l} 40 40 0 1\n" for l in range(4))
+        for name, data in (("experts.layout", layout.encode()), ("mtp/dense", b"d" * 64), ("mtp/dense.index", b"i"), ("mtp/experts", b"e" * 64),
+                           ("vision/mmproj", b"another model's"), ("meta", json.dumps({"gguf_kv": kv, "mtp": {"expert_format": "q2_0"}, "vision": {"mmproj": "x"}}).encode())):
+            w.add_bytes(name, data)
+        w.close()
+        run = self.convert("drafts.basalt", "--sections-from", str(base))
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        mf = ModelFile(str(self.t / "drafts.basalt"))
+        meta = json.loads(mf.read("meta"))
+        self.assertEqual((mf.read("mtp/dense"), mf.read("mtp/experts"), meta["mtp"]), (b"d" * 64, b"e" * 64, {"expert_format": "q2_0"}))
+        self.assertEqual(([n for n in mf.names() if n.startswith("vision/")], meta["vision"]), ([], None))
+        self.assertEqual(meta["checkpoint"]["sections_from"]["copied"], ["mtp/dense", "mtp/dense.index", "mtp/experts"])
+        self.assertEqual(meta["gguf_kv"]["qwen4exp.block_count"], 12)
 
 
 def mxfp8_values(blob: bytes, rows: int, cols: int) -> np.ndarray:
