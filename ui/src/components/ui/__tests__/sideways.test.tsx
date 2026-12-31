@@ -44,12 +44,18 @@ it("draws nothing anew while it scrolls and both sides stay as they are", () => 
   expect(drawn).toBe(before); expect(view().parentElement!.innerHTML).toBe(html)
 })
 
-it("goes on by an arrow, which is for the mouse only: no stop for Tab, and unknown to a screen reader", () => {
+it("goes on by an arrow, which is no stop for Tab, and unknown to a screen reader", () => {
   render(line(9))
   fireEvent.click(arrows()[0])
   expect(view().scrollLeft).toBe(162)
   expect(arrows().map((a) => [a.tabIndex, a.getAttribute("aria-hidden")])).toEqual([[-1, "true"], [-1, "true"]])
   expect(screen.getAllByRole("button").length).toBe(9)
+})
+
+it("is moved by a finger that sets out from an arrow, and not by a mouse", () => {
+  render(line(9))
+  const drag = (pointerType: string) => { const a = arrows()[0]; fireEvent.pointerDown(a, { pointerType, clientX: 240 }); fireEvent.pointerMove(a, { pointerType, clientX: 100 }); return view().scrollLeft }
+  expect(drag("mouse")).toBe(0); expect(drag("touch")).toBe(140)
 })
 
 it("brings the chosen one into sight when it changes, and leaves a place that the reader scrolled to", () => {
