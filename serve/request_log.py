@@ -13,13 +13,14 @@ import zlib
 from contextlib import closing
 from pathlib import Path
 
-from serve import talks
+from serve import clients, talks
 from serve.talks import slim
 
 DAYS = 7                        # at least this long; older ones go once an hour
 MEDIA = 256                     # characters: a shorter string is never taken for a file
 WAITING = 1000                  # records that may wait for the disk; more are dropped, with a warning
 _GROUP = ("kind", "model", "state")
+_WHO = "coalesce(json_extract(summary, '$.who.id'), whose(id))"
 
 
 def text_only(value, key: str = "", owner: dict | None = None):
@@ -44,6 +45,7 @@ class RequestLog:
         self.queue: queue.Queue = queue.Queue(WAITING)
         self.talks = talks.Talks(self)                      # which of them are one conversation
         self.pruned, self.counted, self.changed = 0.0, None, 0      # `counted`: (changed, groups), so that a poll counts only after a write
+        self.whose: dict[str, str] = {}                     # the client of requests and conversations that were kept without one, by their id (`_older`)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():                          # it holds what people asked
             os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
@@ -57,7 +59,21 @@ class RequestLog:
         threading.Thread(target=self._write, name="request-log", daemon=True).start()
 
     def _db(self):
-        return closing(sqlite3.connect(self.path, timeout=10, isolation_level=None))
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db.create_function("whose", 1, lambda ident: self.whose.get(ident, "unknown"))
+        return closing(db)
+
+    def _older(self) -> None:
+        """Which client sent the requests from before it was kept: read from their text, once a start and once a conversation. Nothing is written; in DAYS days there are none left."""
+        with self._db() as db:
+            for ident, talk, kind in db.execute("SELECT id, json_extract(summary, '$.session'), kind FROM requests WHERE json_extract(summary, '$.who') IS NULL ORDER BY started DESC").fetchall():
+                who = "own" if kind == "background" else self.whose.get(talk or "")
+                if who is None and kind == "chat":
+                    who = clients.by_text(self._doc(db, ident))
+                    if talk:
+                        self.whose[talk] = who
+                self.whose[ident] = who or "unknown"
+        self.changed += bool(self.whose)
 
     def add(self, summary: dict, detail: dict, saved, said: str | None = None) -> None:
         """Keep one finished request; `saved()` is called once it is on the disk. `said`: the digest of its conversation with this reply (serve/talks.py)."""
@@ -70,6 +86,10 @@ class RequestLog:
         self.queue.join()
 
     def _write(self) -> None:
+        try:
+            self._older()
+        except Exception as e:                              # the list says "unknown" then
+            print(f"[server] warning: the clients of older requests are not known: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         while True:
             summary, detail, saved, said = self.queue.get()
             try:
@@ -92,33 +112,44 @@ class RequestLog:
             finally:
                 self.queue.task_done()
 
-    def list(self, limit: int, kind: str = "", model: str = "", state: str = "", find: str = "") -> list[dict]:
-        """The summaries of the newest that fit, newest first."""
-        where, args = ["1"], []
+    def list(self, limit: int, kind: str = "", model: str = "", state: str = "", who: str = "", find: str = "", before: float = float("inf")) -> list[dict]:
+        """The summaries of the newest that fit and began before `before`, newest first."""
+        where, args = ["started < ?"], [before]
         for column, value in zip(_GROUP, (kind, model, state)):
             if value:
                 where.append(f"{column} = ?")
                 args.append(value)
+        if who:
+            where.append(f"{_WHO} = ?")
+            args.append(who)
         if find:
             where.append("instr(find, ?)")
             args.append(find.casefold())
         with self._db() as db:
             rows = db.execute(f"SELECT summary FROM requests WHERE {' AND '.join(where)} ORDER BY started DESC LIMIT ?", (*args, limit)).fetchall()
-        return [json.loads(r[0]) for r in rows]
+        return [self._named(json.loads(r[0])) for r in rows]
+
+    def _named(self, record: dict) -> dict:
+        return record if record.get("who") else {**record, "who": clients.named(self.whose.get(record.get("id"), "unknown"))}
 
     def groups(self) -> list[dict]:
-        """How many there are of each kind, model and state."""
+        """How many there are of each kind, model, state and client."""
         seen = self.changed
         if self.counted is None or self.counted[0] != seen:
             with self._db() as db:
-                rows = db.execute("SELECT kind, model, state, count(*) FROM requests GROUP BY kind, model, state").fetchall()
-            self.counted = (seen, [dict(zip((*_GROUP, "count"), r)) for r in rows])
+                rows = db.execute(f"SELECT kind, model, state, {_WHO}, count(*) FROM requests GROUP BY 1, 2, 3, 4").fetchall()
+            self.counted = (seen, [dict(zip((*_GROUP, "who", "count"), r)) for r in rows])
         return self.counted[1]
+
+    @staticmethod
+    def _doc(db, ident: str) -> dict | None:
+        row = db.execute("SELECT doc FROM requests WHERE id = ?", (ident,)).fetchone()
+        return json.loads(slim(zlib.decompress(row[0]).decode("utf-8", "surrogatepass"))) if row else None      # older ones were kept with their pictures
 
     def get(self, ident: str) -> dict | None:
         with self._db() as db:
-            row = db.execute("SELECT doc FROM requests WHERE id = ?", (ident,)).fetchone()
-        return json.loads(slim(zlib.decompress(row[0]).decode("utf-8", "surrogatepass"))) if row else None      # older ones were kept with their pictures
+            doc = self._doc(db, ident)
+        return doc and self._named(doc)
 
     def clear(self) -> None:
         self.flush()

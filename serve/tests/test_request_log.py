@@ -116,6 +116,44 @@ class Kept(unittest.TestCase):
         self.svc.request_log.flush()
         self.assertEqual(asked(), [])
 
+    def test_who_asked_is_kept_and_can_be_asked_for(self):
+        mon = self.svc.monitor
+        for agent in ("opencode/1.19.6", "claude-cli/2.1.358 (external, cli)", "opencode/1.19.7"):
+            mon.begin("/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": agent}]}, headers={"User-Agent": agent, "X-Private": "secret"})
+            mon.finish()
+        self.svc.request_log.flush()
+        got = monitor.gather([self.svc], who="opencode")
+        self.assertEqual([(r["asked"], r["who"]["version"]) for r in got["requests"]], [("opencode/1.19.7", "1.19.7"), ("opencode/1.19.6", "1.19.6")])
+        self.assertEqual({g["who"]: g["count"] for g in got["groups"]}, {"opencode": 2, "claude-code": 1})
+        self.assertEqual([w["name"] for w in got["whos"]], ["Claude Code", "OpenCode"])
+        self.assertNotIn("secret", json.dumps(monitor.gather([self.svc], got["requests"][0]["id"])))
+
+    def test_who_asked_of_requests_from_before_it_was_kept_comes_from_their_text(self):
+        old = self.ask("older", system="You are Claude Code, Anthropic's official CLI for Claude.")
+        self.ask("nobody says")
+        log = self.svc.request_log
+        with log._db() as db:
+            db.execute("UPDATE requests SET summary = json_remove(summary, '$.who'), doc = doc")
+            for ident, doc in db.execute("SELECT id, doc FROM requests").fetchall():
+                db.execute("UPDATE requests SET doc = ? WHERE id = ?", (zlib.compress(json.dumps({k: v for k, v in json.loads(zlib.decompress(doc)).items() if k != "who"}).encode()), ident))
+            before = db.execute("SELECT * FROM requests").fetchall()
+        self.svc = self.start()
+        self.ask("new")                                                             # the older ones are read before the first is written
+        self.assertEqual([r["asked"] for r in monitor.gather([self.svc], who="claude-code")["requests"]], ["older"])
+        self.assertEqual([r["asked"] for r in monitor.gather([self.svc], who="unknown")["requests"]], ["new", "nobody says"])
+        self.assertEqual(monitor.gather([self.svc], old["id"])["who"]["id"], "claude-code")
+        with self.svc.request_log._db() as db:                                      # and stay as they were
+            self.assertEqual(db.execute("SELECT * FROM requests WHERE json_extract(summary, '$.asked') != 'new'").fetchall(), before)
+
+    def test_a_list_goes_on_where_the_last_page_ended(self):
+        for i in range(7):
+            self.ask(f"q{i}")
+        seen, before, more = [], float("inf"), True
+        while more:
+            got = monitor.gather([self.svc], limit=3, before=before)
+            seen, before, more = seen + [r["asked"] for r in got["requests"]], got["requests"][-1]["started_at"], got["more"]
+        self.assertEqual(seen, [f"q{i}" for i in reversed(range(7))])
+
     def test_older_than_a_week_goes_and_not_before(self):
         import time
         rec = self.ask("old")

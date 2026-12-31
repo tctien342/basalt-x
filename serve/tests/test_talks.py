@@ -66,6 +66,21 @@ class Talk(unittest.TestCase):
             self.ask([U(text)], session="s-1")
         self.assertEqual([(t["title"], t["requests"]) for t in self.rows()], [("one", 2)])
 
+    def test_the_list_by_client_alias_and_state(self):
+        for i, (model, agent) in enumerate((("a", "opencode/1.19.6"), ("b", "opencode/1.19.6"), ("a", "curl/8.14.1"))):
+            self.mon.begin("/v1/chat/completions", {"model": model, "messages": [U(f"talk {i}")]}, headers={"User-Agent": agent})
+            self.mon.talk([U(f"talk {i}")], f"s{i}")
+            if i == 1:
+                self.mon.json(500, {"error": {"message": "broke"}})
+            if i < 2:
+                self.mon.finish()
+        self.svc.request_log.flush()
+        titles = lambda **kw: [t["title"] for t in self.rows(**kw)]
+        self.assertEqual((titles(who="opencode"), titles(model="a"), titles(state="failed"), titles(state="running")), (["talk 1", "talk 0"], ["talk 2", "talk 0"], ["talk 1"], ["talk 2"]))
+        got = monitor.conversations([self.svc], limit=1, who="opencode")
+        self.assertEqual((got["more"], [w["id"] for w in got["whos"]], sum(g["count"] for g in got["groups"])), (True, ["curl", "opencode"], 3))
+        self.assertEqual(titles(who="opencode", before=got["sessions"][0]["last"]), ["talk 0"])
+
     def test_the_steps_and_where_they_stand(self):
         shown = "\n\n**🧮 Tools** · 1/1 ok · 0123456789ab\n```\n6*7 → 42\n```\n"
         rec = self.ask([U("6*7?")], think="Hm 🙂", private=[([{"id": "a", "tool": "internal_bash", "command": "ls"}], [{"id": "a", "expr": "ls", "value": "42"}], shown)])
