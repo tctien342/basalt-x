@@ -755,7 +755,7 @@ int main() {
         }
         {
             // as a kill between the new file's name and the old one's end leaves it: both there, the longer one is met
-            std::filesystem::copy(before, d, std::filesystem::copy_options::skip_existing);
+            std::filesystem::copy(before, d, std::filesystem::copy_options::skip_existing | std::filesystem::copy_options::recursive);
             ConversationStore st;
             fresh(st, d);
             CHECK(st.stats().files == 2 && whole(st, v1) && whole(st, v2));

@@ -550,7 +550,7 @@ void refusal_releases_after_lru_trim(const std::string& dir, uint64_t id) {
 }
 
 // A conversation queued again under the name of the file a read holds open: written, its new file stays when the read
-// closes; not written, the old file goes then.  A write from a source of a conversation that is queued takes its place
+// closes; not written, the old file stays.  A write from a source of a conversation that is queued takes its place
 // in the queue's books.  The RAM figures of a write and of a read that leaves the K/V in its files.
 void same_name_again(const std::string& dir, uint64_t id) {
     std::string err;
@@ -575,15 +575,14 @@ void same_name_again(const std::string& dir, uint64_t id) {
         if (fails) CHECK(basalt::platform::make_dirs(blocker));
         CHECK(st.put(SavedConversation(x), 1ull << 30));
         st.flush();
-        const bool again = st.stats().files == 1;   // (not where a file open for a read cannot be replaced)
-        CHECK(!(fails && again));
+        CHECK(st.stats().files == 1 && st.stats().written == (fails ? 1u : 2u));
         std::vector<ConversationKv> got;
         CHECK(kv && read_kv(*kv, part.kv, got, err) && same_kv(got, whole.kv));
         kv.reset();
         uint64_t sz = 0;
-        CHECK(basalt::platform::file_size(path, sz) == again);
-        CHECK(files_of(dir, 'b').size() == (again ? 2u : 0u));
-        if (again) check_kv_read(st, st.best(p.data(), p.size(), {}, true));
+        CHECK(basalt::platform::file_size(path, sz));
+        CHECK(files_of(dir, 'b').size() == 2);
+        check_kv_read(st, st.best(p.data(), p.size(), {}, true));
         if (fails) basalt::platform::remove_file(blocker);
         remove_dir(dir);
     }
