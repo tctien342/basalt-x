@@ -83,7 +83,7 @@ export function Modal({ open, onOpenChange, title, description, children, footer
           <Comes kind="dialog" />
           <Head title={title} description={description} beside={beside} />
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}
-          {footer ? <footer className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">{footer}</footer> : null}
+          {footer ? <footer className="flex items-center justify-end gap-2 max-sm:flex-wrap px-5 pt-1 pb-4">{footer}</footer> : null}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

@@ -8,11 +8,12 @@ export function rig(f: Frame): Rig & { ready: boolean; others: number } {
   const e = f.engine as EngineInfo, list = models(f), ram = f.hardware?.ram_total
   const model = list.length ? list.find((m) => m.status?.value === "loaded" && !m.asleep)?.id : e.model
   const state = f.live.state ?? "", busy = state === "reading" || state === "generating"
+  const memory = (f.hardware?.gpus ?? []).map((g) => Math.round((g.mem_total ?? 0) / 1024 ** 3)), each = new Set(memory).size === 1
   return {
     model: model ?? "",
     ready: !!model && !["asleep", "unloaded", "loading"].includes(state),
     others: Math.max((f.live.slots?.active ?? 0) + (f.live.queued ?? 0), busy ? 1 : 0),
-    gpu: cardNames(f),
+    gpu: [cardNames(f), memory.length && memory.every(Boolean) ? `${each ? memory[0] : memory.join(" + ")} GB${each && memory.length > 1 ? " each" : ""}` : ""].filter(Boolean).join(", "),
     cpu: [shortCpu(f.hardware_static?.cpu_name), isNum(ram) && ram > 0 ? `${Math.round(ram / 1024 ** 3)} GB RAM` : ""].filter(Boolean).join(", "),
     build: [e.version ? `v${String(e.version).replace(/^v/, "")}` : "", e.commit && e.commit !== "unknown" ? e.commit : ""].filter(Boolean).join(" · "),
   }

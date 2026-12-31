@@ -725,7 +725,8 @@ def measured_of(a, svc, choice) -> None:
     from serve.alias_check import AliasCheck
     from serve.benchmarks import Benchmarks
     from serve.totals import totals_path_for_model
-    svc.benchmarks = Benchmarks(os.path.join(a.train["path"], "benchmarks.sqlite"), base=svc.model, pack=os.path.basename(a.model or ""), first=choice is None or choice.plain)
+    svc.benchmarks = Benchmarks(os.path.join(a.train["path"], "benchmarks.sqlite"), base=svc.model, pack=os.path.basename(a.model or ""), first=choice is None or choice.plain,
+                                size=os.path.getsize(a.model) if a.model and os.path.isfile(a.model) else 0)
     checks = os.path.join(a.train["path"], "alias-checks.json")
     svc.alias_check = AliasCheck(svc, checks if choice is None or choice.index == 0 else totals_path_for_model(checks, choice.name), os.path.join(a.train["path"], "guards"))
 

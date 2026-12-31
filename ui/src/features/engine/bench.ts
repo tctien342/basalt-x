@@ -114,11 +114,16 @@ export interface Result extends Rig {
   id?: number
   /** What was set for the alias when it was measured (`setupOf`). */
   setup: string[]
+  /** What of the engine's own settings made it fast (`speedupsOf`); absent in runs from before 2026-12-31. */
+  speedups?: string[]
   rows: Record<Fixture, Row>
   /** Seconds, as the server tells time. */
   at: number
   /** The model file, which the server adds; absent in runs from before 2026-12-28. */
   pack?: string
+  /** That file's bytes, and the model it is of. */
+  size?: number
+  base?: string
   /** Other requests ran at the same time: not to be compared with a quiet run. */
   shared?: boolean
   /** Requests at once; absent in runs from before 2026-12-29: 1. */
@@ -126,7 +131,7 @@ export interface Result extends Rig {
 }
 export const PARALLEL = [1, 2, 4] as const
 export const atOnce = (r: Result) => r.parallel ?? 1
-export interface Plan { model: string; setup: string[] }
+export interface Plan { model: string; setup: string[]; speedups?: string[] }
 export type Step = { state: "waiting" } | { state: "running"; since: number } | { state: "done"; row: Row }
 export interface BenchState {
   running: boolean
