@@ -5,6 +5,7 @@
  * `index=5|45|98|waits|cards|end`: search vectors are made, so many percent done, and `reading=0..4` sources are read (knowledge.ts); also at #/knowledge and #/knowledge/nextjs. `flip=6`: a chat comes and goes every 6 s.
  * `profile=ready|empty|waiting|running|refused|broken|cannot|old`: the Profile view at #/engine/profile (profile.ts); Measure works there, also with a test prompt.
  * `caches=up|unloaded|refused|old`: the Cache view at #/engine/cache (caches.ts); a reset empties its row for a while.
+ * `bench=1..8|old|at4|busy|mixed`: past runs at #/engine/benchmark (benchmarks.ts).
  * `mark=idle|read|write|load|off`: what the engine does, for the mark in the menu; it may be changed in the address while the page runs.
  * `heat=cool|warm|ram|cpu|card|ssd|cap|all`: what is throttled. `guard=ready|start|hold|full`: the device guard.
  * The settings are at #/engine/settings?open=speed; a new size for the copies is carried out.
@@ -13,6 +14,7 @@
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
+import { runs } from "./benchmarks"
 import { cacheStore } from "./caches"
 import { copyStore, guarded, heated, world, type At, type Copies, type Play } from "./engine"
 import { knowledge } from "./knowledge"
@@ -55,6 +57,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const n = Math.floor((performance.now() - opened) / 1400) + 12, after = Number(new URL(String(input instanceof Request ? input.url : input), location.href).searchParams.get("after") ?? 0)
     return json({ last: n, lines: Array.from({ length: Math.max(0, n - after) }, (_, i) => after + i + 1).slice(-40).map((id) => ({ id, t: Date.now() / 1000 - (n - id) * 1.4, src: "eng", lvl: id % 6 === 5 ? "warn" : "info", msg: LINES[id % 6] })) })
   }
+  if (path === "/v1/benchmarks" && init?.method !== "POST") return json({ available: true, runs: runs(query.get("bench") ?? "3") })
   if (path === "/v1/engine/guard") {
     const sent = init?.method === "POST" ? (JSON.parse(String(init.body)) as { set: Record<string, { mode: "auto" | "own" | "off"; hold?: number }> }).set : {}
     for (const d of devices) if (sent[d.id]) { d.mode = sent[d.id].mode; d.hold = d.mode === "off" ? null : sent[d.id].hold ?? d.auto; if (d.mode === "off") d.rest = 0 }
@@ -84,7 +87,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       init?.signal?.addEventListener("abort", () => { clearInterval(timer); c.error(new DOMException("aborted", "AbortError")) })
     } }), { headers: { "Content-Type": "text/event-stream" } })
   }
-  if (path === "/v1/lora/aliases") return json({ base: "flash-next", missed_q2: true, aliases: [{ name: "flash-next", served: true, status: "live", defaults: {} }, { name: "coordinator", served: true, status: "live", defaults: kind === "unused" ? {} : { missed_q2: "all" } }] })
+  if (path === "/v1/lora/aliases") return json({ base: "flash-next", missed_q2: true, aliases: [{ name: "flash-next", served: true, status: "live", adapters: [], defaults: {} }, { name: "coordinator", served: true, status: "live", adapters: ["swift"], defaults: kind === "unused" ? {} : { missed_q2: "all" } }] })
   if (path === "/v1/knowledge") return json(know().overview)
   if (path.startsWith("/v1/knowledge/sources/")) return json(know().detail(path.split("/")[4]) ?? {})
   if (path === "/v1/lora") return json({ adapters: [], operation: null })

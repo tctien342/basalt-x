@@ -17,16 +17,16 @@ import { last60, readAll } from "@/features/overview/readings"
 import { ago, aliasName, fixed, int, isNum, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { atOnce, bench, before, FIXTURES, highest, newest, ORDER, PARALLEL, type Fixture, type Result, type Step } from "./bench"
-import { benchCard, type CardData } from "./card"
+import type { EngineInfo } from "./info"
 import { bests, rig } from "./rig"
-import { setupOf } from "./setup-of"
-import { ShareImage } from "./share"
+import { setupOf, speedupsOf } from "./setup-of"
+import { ReportDialog } from "./ReportDialog"
 
 type State = ReturnType<typeof bench.snapshot>
 
 export default function BenchmarkView() {
   const { frame, live } = useEngine(), state = useSyncExternalStore(bench.subscribe, bench.snapshot)
-  const [card, setCard] = useState<CardData | null>(null), [picked, setPicked] = useState<Result | null>(null)
+  const [shared, setShared] = useState<Result | null>(null), [picked, setPicked] = useState<Result | null>(null)
   useEffect(() => { void bench.load() }, [])
   // anything more than our own requests is someone else's
   const traffic = !!frame && (rig(frame).others > state.parallel || (state.parallel === 1 && (frame.live.queued ?? 0) > 0))
@@ -34,16 +34,16 @@ export default function BenchmarkView() {
 
   return (
     <div className="grid gap-4">
-      <div id="benchmark" className="min-w-0 scroll-mt-4">{frame ? <Runner frame={frame} live={live} state={state} shown={(picked && state.runs?.includes(picked) ? picked : state.runs?.[0]) ?? null} onRun={() => setPicked(null)} onShare={setCard} /> : <Skeleton className="h-72" />}</div>
+      <div id="benchmark" className="min-w-0 scroll-mt-4">{frame ? <Runner frame={frame} live={live} state={state} shown={(picked && state.runs?.includes(picked) ? picked : state.runs?.[0]) ?? null} onRun={() => setPicked(null)} onShare={setShared} /> : <Skeleton className="h-72" />}</div>
       <Past state={state} base={frame?.engine.model} shown={picked && state.runs?.includes(picked) ? picked : state.runs?.[0]} onShow={(r) => { setPicked(r); document.getElementById("benchmark")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }) }} />
-      {frame ? <Since frame={frame} onShare={setCard} /> : null}
-      <ShareImage card={card} onClose={() => setCard(null)} />
+      {frame ? <Since frame={frame} /> : null}
+      {shared ? <ReportDialog run={shared} runs={state.runs ?? []} base={frame?.engine.model} onClose={() => setShared(null)} /> : null}
     </div>
   )
 }
 
 /** The four prompts side by side: what each is, how it goes, what came out. One place for one figure, before, during and after. */
-function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Frame; live: boolean; state: State; shown: Result | null; onRun(): void; onShare(c: CardData): void }) {
+function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Frame; live: boolean; state: State; shown: Result | null; onRun(): void; onShare(r: Result): void }) {
   const { reads: slotReads } = useEngine(), r = rig(frame), [ask, setAsk] = useState(false), { running } = state, done = ORDER.filter((id) => state.steps?.[id].state === "done").length
   const feed = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as AliasesData, { intervalMs: 10_000 })
   const served = (feed.data?.aliases ?? []).filter((a) => a.served && (a.status === "live" || a.status === "testing")), [wanted, setWanted] = useState<string[]>([])
@@ -52,7 +52,12 @@ function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Fr
   // the slot for checks and decisions takes no chat
   const slots = (frame.slots ?? []).filter((s) => !s.system).length, [picked, setPicked] = useState("1"), counts = PARALLEL.filter((n) => n === 1 || n <= slots), at = running ? state.parallel : Math.min(Number(picked), counts.at(-1)!)
   const plan = state.plans[state.at], many = state.plans.length > 1
-  const run = () => { onRun(); void bench.start({ gpu: r.gpu, cpu: r.cpu, build: r.build }, chosen.map((model) => ({ model, setup: setupOf(served.find((a) => a.name === model), feed.data) })), r.others > 0, at) }
+  const run = async () => {
+    onRun()
+    // what makes it fast is kept with the run: it may be set in another way later
+    const set = await api.control.settings().then((s) => s.settings, () => null)
+    void bench.start({ gpu: r.gpu, cpu: r.cpu, build: r.build }, chosen.map((model) => { const a = served.find((x) => x.name === model); return { model, setup: setupOf(a, feed.data), speedups: speedupsOf(a, frame.engine as EngineInfo, set, at) } }), r.others > 0, at)
+  }
   // while it runs the alias's newest result is what the new figures are held against
   const runs = state.runs ?? [], old = running ? runs.find((x) => x.model === plan?.model && atOnce(x) === state.parallel) : last ? before(runs, last) : undefined
   const lanes = ORDER.map((id) => {
@@ -66,8 +71,8 @@ function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Fr
     <Panel title="Benchmark" signal={running ? `${state.at} ${now ?? "between"}` : last?.at ?? 0} light={now ? (reads ? "var(--read)" : "var(--ember)") : "var(--ok)"}
       note={running ? <span role="status">{aliasName(plan?.model, r.model)}{many ? `, alias ${state.at + 1} of ${state.plans.length}` : ""}, {now || done ? `step ${Math.min(ORDER.length, done + 1)} of ${ORDER.length}` : "getting ready"}. You can leave this page; the run goes on.</span> : last ? `${aliasName(last.model, r.model)}${atOnce(last) > 1 ? `, ${atOnce(last)} requests at once` : ""}, ${ago(last.at)}` : undefined}
       actions={<>
-        {last && !running ? <Button onClick={() => onShare(benchCard(last))}><IconShare />Share image</Button> : null}
-        {running ? <Button onClick={() => bench.cancel()}>Cancel</Button> : <Button variant="primary" disabled={!r.ready || !live || !chosen.length} onClick={() => (r.others > 0 ? setAsk(true) : run())}><IconPlayerPlay />{chosen.length > 1 ? `Measure ${chosen.length} aliases` : "Run benchmark"}</Button>}
+        {last && !running ? <Button onClick={() => onShare(last)}><IconShare />Share report</Button> : null}
+        {running ? <Button onClick={() => bench.cancel()}>Cancel</Button> : <Button variant="primary" disabled={!r.ready || !live || !chosen.length} onClick={() => (r.others > 0 ? setAsk(true) : void run())}><IconPlayerPlay />{chosen.length > 1 ? `Measure ${chosen.length} aliases` : "Run benchmark"}</Button>}
       </>}>
       <div className="grid gap-x-6 gap-y-2 md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] md:items-end">
         <div className="min-w-0">
@@ -103,7 +108,7 @@ function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Fr
       {!running && last?.setup.length ? <p className="mt-3 text-sm text-pretty text-fg-2">Set for {aliasName(last.model, r.model)} then: {last.setup.join(", ")}.</p> : null}
       {old && lanes.some((l) => l.row) ? <p className="mt-1 text-sm text-fg-3">“Before”, the upright mark, is this alias's run of {ago(old.at)}{old.shared ? ", measured on a busy engine" : ""}.</p> : null}
       {lanes.some((l) => l.row?.est) ? <p className="mt-1 text-sm text-fg-3">The server sent no timings for some steps: those rates come from the wall clock.</p> : null}
-      <Confirm open={ask} onOpenChange={setAsk} title="Run while the engine is busy?" action="Run benchmark" danger={false} onConfirm={run}
+      <Confirm open={ask} onOpenChange={setAsk} title="Run while the engine is busy?" action="Run benchmark" danger={false} onConfirm={() => void run()}
         description={`${r.others} ${r.others === 1 ? "request is" : "requests are"} running or waiting. They will slow down, and the result will be marked as measured on a busy engine.`} />
     </Panel>
   )
@@ -200,19 +205,15 @@ function Seconds({ since }: { since: number }) {
 }
 
 /** Best speeds over all requests since the engine started. */
-function Since({ frame, onShare }: { frame: Frame; onShare(c: CardData): void }) {
-  const b = bests(frame), r = rig(frame)
+function Since({ frame }: { frame: Frame }) {
+  const b = bests(frame)
   const rows = [
     { label: "Writing", best: b.decode, digits: 1, note: (n: number) => `${tokens(n)} token answer`, color: "bg-ember" },
     { label: "Prompt reading", best: b.prefill, digits: 0, note: (n: number) => `${tokens(n)} tokens read`, color: "bg-read" },
   ]
-  const share = () => onShare({
-    title: "Best so far", model: frame.engine.model ?? r.model, gpu: r.gpu, cpu: r.cpu, build: r.build, at: Date.now(),
-    figures: rows.map((x) => ({ label: x.label, value: fixed(x.best?.rate, x.digits), reading: x.color === "bg-read" })),
-  })
   const any = !!(b.decode || b.prefill)
   return (
-    <Panel title="Best since the engine started" note="From real requests" actions={any ? <Button size="sm" onClick={share}><IconShare />Share image</Button> : undefined}>
+    <Panel title="Best since the engine started" note="From real requests">
       {!any ? <Empty title="No speeds measured yet">They appear after the first requests.</Empty> : (
         <dl className="grid grid-cols-2 gap-x-6">
           {rows.map((x) => (

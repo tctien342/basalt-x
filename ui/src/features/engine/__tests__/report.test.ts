@@ -24,7 +24,7 @@ test("one run: its adapters, what was on with its drafts, and no comparison", ()
 })
 test("several: the fastest first, held against the model itself; what all have is said once, the rest at its alias", () => {
   const r = reportOf([run("flash", 100), run("coder", 150, { setup: ["Adapter ucen", "Coding experts"] }), run("writer", 50, { setup: ["Adapter ucen", "Looped"] })], "flash")
-  expect(r.entries.map((e) => [e.name, e.differs, e.faster && Math.round(e.faster.writing)])).toEqual([["coder", ["Adapter ucen", "Coding experts"], 50], ["flash", [], null], ["writer", ["Adapter ucen"], -50]])
+  expect(r.entries.map((e) => [e.name, e.differs, e.faster && Math.round(e.faster.writing)])).toEqual([["coder", ["Adapter ucen", "Coding experts"], 50], ["flash", ["The model itself"], null], ["writer", ["Adapter ucen"], -50]])
   expect([r.against, r.on.length, r.mind]).toEqual(["flash", 2, []])
 })
 test("what makes figures hard to compare is said", () => {
@@ -33,7 +33,7 @@ test("what makes figures hard to compare is said", () => {
   const r = reportOf([run("flash", 120, { shared: true, parallel: 4 }), old, run("coder", 90, { rows: { ...run("x", 90).rows, prefill: row(900, { est: true }) } })], "flash")
   expect(r.mind).toEqual(["Other work was running during flash, so its figures are too low.", "Some figures of coder are estimated from the clock.", "Not measured alike: different requests at once, model packs and releases.", "Of older runs not every setting is known."])
   const then = r.entries.find((e) => e.run === old)!
-  expect([then.differs, then.faster]).toEqual([["1 at once", "pack not known", "v0", "23 December 2026"], null].slice(0, 2)) // two runs of the model itself: the oldest is the measure
+  expect([then.differs, then.faster]).toEqual([["The model itself", "1 at once", "pack not known", "v0", "23 December 2026"], null].slice(0, 2)) // two runs of the model itself: the oldest is the measure
   expect([r.release, r.day]).toEqual(["", "23 December 2026 to 30 December 2026"])
 })
 test("a card's memory in its name makes no other machine", () => {
@@ -41,8 +41,8 @@ test("a card's memory in its name makes no other machine", () => {
 })
 test("the text has the picture's facts, and no name breaks its table", () => {
   const text = markdown(reportOf([run("flash", 100), run("a|b", 110, { shared: true })], "flash")), lines = text.split("\n")
-  expect(lines[2]).toBe("| Alias | Writing | Conversation | Prose | Structured JSON | Prompt reading | Against flash | Drafts | Mind |")
-  expect(lines[4]).toBe("| a\\|b | 132.0 | 110.0 | 110.0 | 220.0 | 1,000 | writing +10 %, reading +0 % | 50 to 97 % kept, 2.0 to 7.7 tokens a step | Other work was running |")
+  expect(lines[2]).toBe("| Alias | Writing | Conversation | Prose | Structured JSON | Prompt reading | Against flash | Drafts | Its settings | Mind |")
+  expect(lines[4]).toBe("| a\\|b | 132.0 | 110.0 | 110.0 | 220.0 | 1,000 | writing +10 %, reading 0 % | 50 to 97 % kept, 2.0 to 7.7 tokens a step | – | Other work was running |")
   expect(text).toContain("- Machine: 2 × RTX 5060 Ti; Xeon, 200 GB RAM\n- Model: Flash-DQ8\n- On: MTP drafting")
 })
 test("only what helps these prompts and is on counts as an acceleration", () => {
