@@ -20,10 +20,11 @@ function pictureOf(el: HTMLElement): { root: HTMLElement; part: HTMLElement } {
     const from = was[i]
     if (from.scrollTop || from.scrollLeft) (copy as HTMLElement).dataset.scrolled = `${from.scrollLeft},${from.scrollTop}`
     if (from instanceof HTMLCanvasElement && from.width && from.height) (copy as HTMLCanvasElement).getContext("2d")?.drawImage(from, 0, 0)
+    copy.removeAttribute("role")
     if (!copy.closest("svg")) copy.removeAttribute("id")
   })
   for (const copy of root.querySelectorAll(LIVE)) { const blank = document.createElement("div"); blank.className = copy.className; copy.replaceWith(blank) }
-  root.removeAttribute("id")
+  root.removeAttribute("id"); root.removeAttribute("role")
   root.dataset.ghost = "1"; root.inert = true; root.setAttribute("aria-hidden", "true"); root.style.pointerEvents = "none"
   return { root, part }
 }

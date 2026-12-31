@@ -12,7 +12,7 @@ import { EASE_OUT, off, reduced } from "./clock"
 const STILL = "[data-still], [data-ghost], .md, .cm-editor, .chat-scroll, svg"
 /** More than so many changes in one box within this time, in ms, and it holds still: a figure that comes and goes every second does not dance. */
 const OFTEN = 4, WHILE = 5000
-/** A copy of more elements than this would cost more than it shows. */
+/** To measure or copy more elements than this would cost more than it shows. */
 const HEAVY = 600
 
 /** Where boxes were scrolled to: one that is taken out has forgotten it. */
@@ -24,6 +24,8 @@ const isRow = (el: HTMLElement, box: Element) => /^(LI|TR|OPTION)$/.test(el.tagN
 
 function moves(el: HTMLElement, box: Element): boolean {
   if (asks(el)) return true
+  // a page or a view comes in as a whole, by its own rule
+  if (el.matches("[data-page], .swap")) return false
   if (box.matches("[data-rows]") || !box.closest("#main, [role=dialog]") || box.closest(STILL) || el.matches(STILL) || el.dataset.comes !== undefined) return false
   const now = performance.now(), lately = (changes.get(box) ?? []).filter((t) => now - t < WHILE)
   // what one act changes counts once
@@ -42,7 +44,8 @@ function shut(el: HTMLElement): Keyframe | null {
 function come(el: HTMLElement) {
   // called back before it was closed
   for (const near of [el.nextElementSibling, el.previousElementSibling]) if (near instanceof HTMLElement && near.dataset.ghost === "opens" && near.className === el.className) near.remove()
-  if (el.getAnimations().length || !el.offsetHeight) return
+  // before anything is measured: that lays all of it out
+  if (el.getElementsByTagName("*").length > HEAVY || el.getAnimations().length || !el.offsetHeight) return
   const from = reduced() || isRow(el, el.parentElement!) ? null : shut(el)
   if (from) el.animate([from, { height: `${el.offsetHeight}px`, overflow: "clip" }], { duration: 200, easing: EASE_OUT })
   else el.animate({ opacity: [0, 1] }, { duration: 140, easing: "ease-out" })
@@ -53,9 +56,9 @@ function go(el: HTMLElement, { target, nextSibling: next, previousSibling: befor
   if (el.getElementsByTagName("*").length > HEAVY || !el.textContent || isRow(el, box)) return
   const copy = el.cloneNode(true) as HTMLElement, all = [copy, ...copy.getElementsByTagName("*")]
   const tops = [el, ...el.getElementsByTagName("*")].map((was) => scrolled.get(was))
-  for (const inner of all) if (!inner.closest("svg")) inner.removeAttribute("id")
+  for (const inner of all) { inner.removeAttribute("role"); if (!inner.closest("svg")) inner.removeAttribute("id") }
   for (const live of copy.querySelectorAll<HTMLElement>("iframe, video, audio, canvas")) { const blank = document.createElement("div"); blank.className = live.className; blank.style.cssText = live.style.cssText; live.replaceWith(blank) }
-  copy.dataset.ghost = "opens"; copy.inert = true; copy.setAttribute("aria-hidden", "true"); copy.removeAttribute("role")
+  copy.dataset.ghost = "opens"; copy.inert = true; copy.setAttribute("aria-hidden", "true")
   box.insertBefore(copy, next?.parentNode === box ? next : before?.parentNode === box ? before.nextSibling : null)
   tops.forEach((top, i) => { if (top) all[i].scrollTop = top })
   const to = shut(copy)
