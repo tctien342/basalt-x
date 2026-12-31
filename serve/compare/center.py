@@ -146,7 +146,7 @@ class Center:
         return "file" if {"none", "cut", "empty"}.intersection(e["kind"] for e in a["earlier"][-1]["check"]["errors"]) else "patch"
 
     def _clear(self, live: Live, a: dict) -> None:
-        a.update(thinking="", text="", patch="", places=None, by=self._way(a), finish=None, error=None, why=None, check=None, total=None, ended=None, figures=dict(NO_FIGURES))
+        a.update(thinking="", text="", patch="", places=None, left_out=None, by=self._way(a), finish=None, error=None, why=None, check=None, total=None, ended=None, figures=dict(NO_FIGURES))
         if not a["earlier"]:
             a["speed"] = None
         live.lives[a["n"]] += 1
@@ -176,7 +176,7 @@ class Center:
         run = live.runs.get(a["n"])
         call = run.call if run is not None else None
         if call is not None and call.since is not None and a["state"] in ("waiting", "reading", "writing"):
-            return "paused", "hand" if call.by_hand else "busy" if call.alone else "request"
+            return "paused", call.stands
         if live.held == a["n"] and a["state"] == "waiting" and not self.paused:
             return "waiting", "busy"
         return a["state"], a["why"]
@@ -294,7 +294,7 @@ class Center:
             every = [(column, repeat) for repeat in range(1, spec["repeats"] + 1) for column in range(len(spec["aliases"]))]
             for column, repeat in sorted(every) if spec["order"] == "measured" else every:
                 answers.append({"n": len(answers), "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
-                                "by": None, "patch": "", "places": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None})
+                                "by": None, "patch": "", "places": None, "left_out": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None})
             made.append((head, answers, parts))
         try:
             with self.cv:
@@ -580,11 +580,15 @@ class Center:
             self.cv.notify_all()
 
     def _judge(self, live: Live, a: dict, got: dict) -> None:
+        if a["left_out"] and got["sound"] is False:       # what did not fit may be what was missing: the whole file, in the same try
+            a.update(by="file", thinking=a["thinking"] and a["thinking"] + "\n\n", text="", places=None, left_out=None, finish=None, state="waiting")
+            live.lives[a["n"]] += 1
+            return self._save(live, a)
         a["check"] = got
         retries = live.head["asked"]["retries"]
         faulty = got["sound"] is False                 # None: not fully checked, which is nobody's fault
         if faulty and a["try"] <= retries:
-            a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "by", "patch", "places", "thinking", "text", "finish", "figures", "check")}]
+            a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "by", "patch", "places", "left_out", "thinking", "text", "finish", "figures", "check")}]
             a["try"] += 1
             a["seed"] = None if a["seed"] is None else a["seed"] + SEED_STEP
             self._clear(live, a)
@@ -626,7 +630,7 @@ class Center:
         column = live.head["columns"][a["column"]]
         if why := self._served(column["model"]):
             raise Refused(f"{column['model']}: {why}")
-        changed, spent = self._changed(column), dict.fromkeys(NO_FIGURES, 0)
+        changed, spent = self._changed(column), {k: n or 0 for k, n in a["figures"].items()}         # a patch that did not do counts too
         while not self._asked(live, a, run, wanted, changed, spent):
             pass
 
@@ -691,7 +695,7 @@ class Center:
             return True
         got = patches.patched(checks.file_of(a["earlier"][-1]["text"], kind)[0], wrote) if finish == "stop" else None
         if got is not None:
-            a.update(text=checks.fenced(got[0], kind), places=got[1])
+            a.update(text=checks.fenced(got[0], kind), places=got[1], left_out=got[2])
         return got is not None
 
     def _stream(self, body: dict, ident: str, live: Live, a: dict, run: Run, wanted) -> tuple[str, dict, dict]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-HOW = """Answer with changes only, not with the whole file. A change is one block of this form:
+HOW = """Mend only what is listed above and change nothing else. Answer with changes only, not with the whole file. A change is one block of this form:
 <<<<<<< SEARCH
   color: blu;
 =======
@@ -55,9 +55,9 @@ def _spots(file: list[str], search: list[str]) -> list[tuple[int, int, int, int,
     return out
 
 
-def patched(file: str, answer: str) -> tuple[str, int] | None:
-    """(the file with the changes of `answer` in it, how many places changed), or None when they cannot be used: all of them or none."""
-    changes, lines, places = blocks(answer), file.split("\n"), 0
+def patched(file: str, answer: str) -> tuple[str, int, int] | None:
+    """(the file with the changes of `answer` in it, how many places changed, how many blocks were left out because their words stand nowhere or more than once); None when nothing changes."""
+    changes, lines, places, left_out = blocks(answer), file.split("\n"), 0, 0
     for block in changes or ():
         found = None
         # a file may have such a line of its own: then the words that stand in the file and are the longest are the ones meant
@@ -66,7 +66,8 @@ def patched(file: str, answer: str) -> tuple[str, int] | None:
             if any(block[:at]) and (found := _spots(lines, block[:at])):
                 break
         if not found or len(found) != 1:
-            return None
+            left_out += 1
+            continue
         first, column, last, end, more, less = found[0]
         new = [more + x.removeprefix(less) if x else x for x in block[at + 1:]]
         eol = "\r" if lines[first].endswith("\r") else ""
@@ -77,4 +78,4 @@ def patched(file: str, answer: str) -> tuple[str, int] | None:
             put = [head + tail] if (head + tail).strip() else []
         places += put != lines[first:last + 1]
         lines[first:last + 1] = put
-    return ("\n".join(lines), places) if places else None
+    return ("\n".join(lines), places, left_out) if places else None

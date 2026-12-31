@@ -12,7 +12,7 @@ from pathlib import Path
 from serve.compare.spec import folded
 
 ANSWER_TEXTS = ("thinking", "text")
-TRY_BEFORE = {"by": None, "patch": "", "places": None}   # of rows written before there were patches, and before speeds
+TRY_BEFORE = {"by": None, "patch": "", "places": None, "left_out": None}   # of rows written before there were patches, and before speeds
 BEFORE, HEAD_BEFORE = {**TRY_BEFORE, "speed": None}, {"measured_on": None}
 
 

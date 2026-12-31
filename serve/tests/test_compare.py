@@ -491,6 +491,38 @@ class Patching(Scripted):
             self.assertEqual([b["messages"][-1]["content"].endswith("whole corrected file.") for b in self.asked], [False, False, True])
             self.assertEqual((self.asked[2]["messages"][:2], self.asked[2]["seed"]), (self.asked[1]["messages"][:2], 1001))
 
+    def test_what_fits_is_kept_when_that_mends_it(self):
+        wrote = change("faulty", "good") + change("nowhere", "x") + change("<b>x", "<b>y")
+        a = self.mended(wrote)
+        self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["left_out"], a["text"], len(self.asked)), ("done", 2, "patch", 2, 1, "```html\n<!doctype html>\n<p>good</p>\n<b>y</b>\n```", 2))
+        self.assertIn("change nothing else", self.asked[1]["messages"][-1]["content"])
+        self.httpd.asked.clear()                        # not fully checked is no fault
+        self.assertEqual([self.mended(change("faulty", "webgl") + change("nowhere", "x"))[k] for k in ("state", "by", "left_out")], ["done", "patch", 1])
+
+    def test_still_faulty_with_something_left_out_the_whole_file_is_asked_for_in_the_same_try(self):
+        wrote = change("nowhere", "x") + change("<b>x", "<b>y")
+        a = self.mended(wrote, HTML.format("good"))
+        self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["left_out"], a["patch"], a["text"], a["thinking"], a["seed"]), ("done", 2, "file", None, None, wrote, HTML.format("good"), "t\n\nt", 1001))
+        self.assertEqual(a["figures"], {"tokens": len(wrote + HTML.format("good")) + 2, "thinking_tokens": 2, "answer_tokens": len(wrote + HTML.format("good")), "prompt_tokens": 14})
+        self.assertEqual([b["messages"][-1]["content"].endswith("whole corrected file.") for b in self.asked], [False, False, True])
+        self.assertEqual((self.asked[2]["messages"][:2], len(a["earlier"])), (self.asked[1]["messages"][:2], 1))      # of the file before the patch
+        self.httpd.asked.clear()                        # and when that is faulty too, the next try works on it
+        a = self.mended(wrote, HTML.format("more faulty"), change("more faulty", "good"))
+        self.assertEqual([(t["by"], t["left_out"]) for t in (*a["earlier"], a)], [(None, None), ("file", None), ("patch", 0)])
+
+    def test_a_restart_before_the_whole_file_is_asked_for(self):
+        wrote, whole = change("nowhere", "x") + change("<b>x", "<b>y"), threading.Event()
+        self.httpd.say = lambda body: ("", f"```html\n{self.PAGE}\n```", "stop") if len(body["messages"]) == 1 else ("t", HTML.format("good"), "stop") if body["messages"][-1]["content"].endswith("whole corrected file.") else (whole.set(), ("t", wrote, "stop"))[1]
+        check = self.center.check
+        self.center.check = lambda *args: (self.center.pause(True) if whole.is_set() else None, check(*args))[1]     # paused once the patch is there
+        ident = self.add("a", "b", kind="html", order="one", seed=1)
+        a = self.until(lambda: (a := self.center.get(ident)["answers"][0])["by"] == "file" and a)
+        self.assertEqual((a["state"], a["text"], a["patch"], a["figures"]["tokens"]), ("waiting", "", wrote, len(wrote) + 1))
+        self.boot()
+        self.center.pause(False)
+        a = self.over(ident)["answers"][0]
+        self.assertEqual((a["state"], a["by"], a["patch"], a["figures"]["tokens"]), ("done", "file", wrote, len(wrote + HTML.format("good")) + 2))
+
     def test_a_patch_that_breaks_it_further_is_what_the_next_one_works_on(self):
         a = self.mended(change("<p>faulty</p>", "<p>more faulty</p>"), change("more faulty", "good"))
         self.assertEqual((a["try"], a["text"], [t["places"] for t in a["earlier"]]), (3, "```html\n<!doctype html>\n<p>good</p>\n<b>x</b>\n```", [None, 1]))
@@ -525,12 +557,12 @@ class Patching(Scripted):
     def test_rows_from_before_there_were_patches(self):
         a = self.mended(change("faulty", "good"))
         ident = self.center.rows()["comparisons"][0]["id"]
-        old = lambda x: {k: v for k, v in x.items() if k not in ("by", "patch", "places")}       # noqa: E731
+        old = lambda x: {k: v for k, v in x.items() if k not in ("by", "patch", "places", "left_out")}       # noqa: E731
         self.center.store.save_answer(ident, {**old(a), "earlier": []})
         self.center.store.save_answer(ident, {**old(a), "earlier": [old(t) for t in a["earlier"]]})
         self.boot()
         got = self.center.get(ident)["answers"][0]
-        self.assertEqual([(x["by"], x["patch"], x["places"]) for x in (got, *got["earlier"])], [(None, "", None)] * 2)
+        self.assertEqual([(x["by"], x["patch"], x["places"], x["left_out"]) for x in (got, *got["earlier"])], [(None, "", None, None)] * 2)
 
 
 class Watching(Scripted):
@@ -573,10 +605,11 @@ class Watching(Scripted):
     def test_every_watcher_ends_with_the_whole_and_misses_nothing(self):
         self.httpd.pace = 0.003
         def say(body):
-            """a: mended by changes; b: gives the whole file at once; c: its changes cannot be used."""
+            """a: mended by changes; b: gives the whole file at once; c: its changes cannot be used, or do not mend it and one does not fit."""
             first, whole = len(body["messages"]) == 1, body["messages"][-1]["content"].endswith("whole corrected file.")
-            return "thinking", HTML.format("faulty") if first else {"a": change("faulty", "good" * 20), "b": HTML.format("good" * 20), "c": HTML.format("fine") if whole else change("nowhere", "x")}[body["model"]], "stop"
+            return "thinking", HTML.format("faulty") if first else {"a": change("faulty", "good" * 20), "b": HTML.format("good" * 20), "c": HTML.format("fine") if whole else change("nowhere", "x") + (change("<p>", "<p >") if repeat() % 2 else "")}[body["model"]], "stop"
         self.httpd.say = say
+        repeat = __import__("itertools").count().__next__
         ident = self.add("a", "b", "c", kind="html", repeats=2)
         got, seen = [None] * 3, [[], [], []]
         done = lambda state: state["state"] == "done"         # noqa: E731
