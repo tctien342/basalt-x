@@ -309,7 +309,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 const { expert_reads: _, ...rest } = draft.defaults
                 set({ defaults: on ? { ...rest, expert_reads: "full" } : rest })
               }} />
-                  {measured(expert === "full" ? "" : expert.startsWith("auto-") ? "auto" : "list")}
+                  {measured(expert === "full" ? "" : expert === "auto-128-512" ? "auto" : expert !== "code" ? "list" : readsAll ? "list-code-reads-all" : "list-code")}
                 </div>
               ) : null}
               {data.expert_modes?.length ? (
@@ -317,7 +317,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   <Explained art={<SpreadArt fewest={fewest} most={most} />}>
                     {!adaptiveK ? "Every word uses ten experts in each layer, however sure it is." : `A sure word stops at ${fewest === 1 ? "one expert" : `${fewest} experts`}. One that spreads over many goes up to ${most}${most > 10 ? " in the last layers" : ""}.`}
                   </Explained>
-                  <AdaptiveK value={adaptiveK} onChange={(k) => {
+                  <AdaptiveK value={adaptiveK} pack={pack} onChange={(k) => {
                     const { adaptive_k: _, ...rest } = draft.defaults
                     set({ defaults: k ? { ...rest, adaptive_k: k } : rest })
                   }} />
@@ -375,7 +375,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               {data.modes ? (
                 <div className="grid gap-3">
                   <Explained art={<QualityArt performance={draft.defaults.quality_mode === "performance"} />}>
-                    {draft.defaults.quality_mode === "performance" ? "Faster: light experts that no graphics card holds are left out, so the reply waits less for the CPU." : "Every picked expert is waited for, wherever it lies."}
+                    {draft.defaults.quality_mode === "performance" ? "Light experts that no graphics card holds are left out, so the reply waits less for the CPU. In the last 16 of the 48 layers it has no effect while a reply may use more than ten experts: As needed above 10, or another chat at max thinking beside it." : "Every picked expert is waited for, wherever it lies."}
                   </Explained>
                 <Field label="Quality mode" hint="For requests that name none. What each mode does is on the Engine page." className="sm:col-span-2">
                   {(c) => (
