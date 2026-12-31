@@ -7,11 +7,11 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { Conversation } from "../conversation"
 import { createChat } from "../store"
 import { noted, partsOf, type Stretch } from "../stretches"
-import { chat } from "../threads"
+import { chat, threads } from "../threads"
 
 const real = globalThis.fetch
 beforeEach(() => localStorage.clear())
-afterEach(() => { cleanup(); globalThis.fetch = real })
+afterEach(() => { cleanup(); threads.fresh(); globalThis.fetch = real })
 
 const step = (from: number | null, to: number | null, at_s = 1): PrivateStep => ({ at_s, ms: to === null ? null : 1000, from, to, calls: [{ tool: "internal_bash", args: '{"command":"ls"}', ...(to === null ? {} : { ok: true, result: "x" }) }] }) as PrivateStep
 const at = (text: number, reasoning: number, steps: number, from = 0, to?: number): Stretch => ({ text, reasoning, steps, from, ...(to === undefined ? {} : { to }) })

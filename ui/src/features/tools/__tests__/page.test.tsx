@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { EngineProvider } from "@/app/engine"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { threads } from "@/features/chat/threads"
 import { world } from "../../../../dev/engine"
 import { BUILTIN, toolsServer } from "../../../../dev/tools-server"
 import ToolsPage from "../index"
@@ -42,7 +43,7 @@ beforeEach(() => {
     return new Response(JSON.stringify(got.body), { status: got.status })
   }) as typeof fetch
 })
-afterEach(() => { cleanup(); globalThis.fetch = real })
+afterEach(() => { cleanup(); threads.fresh(); globalThis.fetch = real })
 
 function open(path: string) {
   const router = createMemoryRouter([{ path: "/tools/:name?", element: <ToolsPage /> }, { path: "*", element: <p>elsewhere</p> }], { initialEntries: [path] })
