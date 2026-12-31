@@ -88,12 +88,6 @@ void Verifier::pick_mode_window(int rows, bool any, bool batch) {
 // Whether the window about to be recorded or run lets rows use fewer or more experts as they need (trim_win_). `any`: some row does.
 void Verifier::pick_trim_window(int rows, bool any, bool batch) {
     trim_win_ = any && has_modes() && ss_->k == basalt::kernels::kTrimOwn && rows <= dm_rows_ && (!batch || batch_dm_);
-    std::string why;
-    const OnDevice on_device(device_);
-    if (trim_win_ && !basalt::kernels::route_trim_ready(why)) {
-        trim_win_ = false;
-        basalt::log::warn("basalt verify", "adaptive K: %s", why.c_str());
-    }
 }
 
 // Persistent single-thread async collector for ple_early: overlaps layer 1 direct PLE gather_batch

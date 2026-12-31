@@ -25,6 +25,7 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
@@ -134,6 +135,8 @@ bool Verifier::dm_init(std::string& err) {
     }
     DecMoe* d = new DecMoe;
     dm_ = d;
+    // adaptive K's counts (pick_trim_window), now: a full card has no room for them later
+    if (has_modes() && ss_->k == kTrimOwn && !route_trim_ready(err)) return false;
     // the tail holds every row of the windows this verifier takes (max_t_), up to its own cap; a window of more rows
     // than the tail holds stays host-planned (stage_batch), and the mixer split stays whole on CUDA0 instead of
     // cutting its rows below kDmMixMaxT (gs_init)
