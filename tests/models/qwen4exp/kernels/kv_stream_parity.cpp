@@ -853,8 +853,10 @@ bool run_prefill_staging(bool bench) {
         for (const int rem : {0, 1, 2, 3}) {
             const int64_t past = 4096 + rem, hist_pages = (past + s.page_size - 1) / s.page_size;
             // 0: host only, 1: resident D2D, 2: resident D2D canary (^0x3C), 3: as 1 with the host copy in a shared pool's pages
-            for (int mode = 0; mode < 4; ++mode) {
+            // (INT8 and FP16 have one); 3 first, so that the host copy is in the blocks' own order after it
+            for (const int mode : {3, 0, 1, 2}) {
                 const bool with_res = mode > 0, canary = mode == 2, shared = mode == 3;
+                if (shared && (fmt == k::kKvQ4 || fmt == k::kKvK8V5)) continue;
                 host.p.host_pages = shared ? host_pt_d : nullptr;
                 for (size_t a = 0; a < sp.size(); ++a) {
                     const size_t pb = sp[a].page_bytes, total = (size_t) kPages * pb;
