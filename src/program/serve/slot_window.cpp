@@ -5,6 +5,7 @@
 #include "logprobs.hpp"
 #include "slot_lend.hpp"
 #include "prompt_parts.hpp"
+#include "reply_rows.hpp"
 #include "state.hpp"
 #include "window_guards.hpp"
 
