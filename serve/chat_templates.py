@@ -1,4 +1,4 @@
-"""Chat templates of the owner's own (the console's Template studio), beside the model's original: by alias (`defaults.chat_template`) or by request (`chat_template`,
+"""Chat templates of the owner's own (the console's Chat templates page), beside the model's original: by alias (`defaults.chat_template`) or by request (`chat_template`,
 and on the console's own requests `chat_template_source`, an unsaved draft). Without one a prompt is made as ever.
 
 `Library` keeps them, a file `<id>.json` each in the folder beside the config (`path_of`): {name, about, family, base_sha, rev, updated, source, versions: [{rev, at,
@@ -87,7 +87,7 @@ def _read(ident: str, doc) -> Template:
 def alias_value(value) -> None:
     """An alias's `defaults.chat_template`: an id; ValueError. Whether it is there and may be used is asked when it is set (`Templates.refusal`)."""
     if not isinstance(value, str) or not ID.fullmatch(value) or value in TAKEN - {"new"}:
-        raise ValueError("chat_template: the id of a template of the Template studio; left out it is the original")
+        raise ValueError("chat_template: the id of a template of the Chat templates page; left out it is the original")
 
 
 def path_of(config: str | None) -> str | None:

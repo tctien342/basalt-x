@@ -553,7 +553,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*router.device_guard.get())
                 return
-            if path == "/v1/caches":                        # the Cache Prune page's: a key is needed
+            if path == "/v1/caches":                        # the Engine page's Cache view: a key is needed
                 if self._authorized():
                     self._json(*router.shown().caches.get())
                 return

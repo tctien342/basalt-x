@@ -1,4 +1,4 @@
-"""A template's prompt for the Template studio: the text, what each part of it is, its tokens, and how it differs from the original's. Nothing is generated or
+"""A template's prompt for the Chat templates page: the text, what each part of it is, its tokens, and how it differs from the original's. Nothing is generated or
 remembered. The prompt is made by the code that makes a reply's (Service._rendered, or `prepare` with `look` for what an alias adds)."""
 from __future__ import annotations
 

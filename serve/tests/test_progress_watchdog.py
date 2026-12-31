@@ -429,7 +429,7 @@ class FakeAdmission:
 
     room = None             # the room queue's holder (AdmissionQueue.room): nobody here
 
-    def arrive(self):
+    def arrive(self, own=False):
         return 1
 
     def leave(self, ticket):

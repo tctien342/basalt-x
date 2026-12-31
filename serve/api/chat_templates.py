@@ -1,4 +1,4 @@
-"""The chat templates over HTTP (serve/chat_templates.py; the console's Template studio), guarded like /v1/tools. `get` and `change` take the shown Service and
+"""The chat templates over HTTP (serve/chat_templates.py; the console's Chat templates page), guarded like /v1/tools. `get` and `change` take the shown Service and
 return (status, JSON); an error is {"error": {message, ...}}.
 
     GET    /v1/chat-templates                   {family, supported, original: {source, sha, lines}, templates: [Row], broken: [{id, error}]}

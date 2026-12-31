@@ -1,4 +1,4 @@
-"""The thinking templates over HTTP (serve/thinking_templates.py; the console's Thinking studio), guarded like /v1/tools. `get` and
+"""The thinking templates over HTTP (serve/thinking_templates.py; the console's Thinking page), guarded like /v1/tools. `get` and
 `change` take the shown Service and return (status, JSON).
 
     GET    /v1/thinking/templates         {templates: [template + updated, used_by, stats], broken: [{file, why}], handover, supported}

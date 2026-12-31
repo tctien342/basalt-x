@@ -1,4 +1,4 @@
-"""The conversations that a chat template is tried on (the Template studio's list, and the checks of serve/template_check.py)."""
+"""The conversations that a chat template is tried on (the Chat templates page's list, and the checks of serve/template_check.py)."""
 
 _PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 WEATHER = {"type": "function", "function": {"name": "get_weather", "description": "The weather of a city now.", "parameters": {

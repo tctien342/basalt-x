@@ -1,4 +1,4 @@
-"""The console's Cache Prune page (`GET /v1/caches`, `POST /v1/caches/reset`, serve/api/caches.py): what the server keeps to be faster, and emptying one of
+"""The Cache view of the console's Engine page (`GET /v1/caches`, `POST /v1/caches/reset`, serve/api/caches.py): what the server keeps to be faster, and emptying one of
 these. The engine names its own (its `CACHE` lines, src/program/serve/caches.hpp); the rest is the bridge's: the documents and pictures it has read, the
 search vectors of the knowledge sources, the driver's compiled GPU programs.
 

@@ -636,7 +636,7 @@ class ServiceCore:
         self.folds = None                                # folds the conversations of aliases of context size Infinity (serve/folds.py)
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file
-        self.caches = Caches(self)                       # the console's Cache Prune page (serve/caches.py)
+        self.caches = Caches(self)                       # the Cache view of the console's Engine page (serve/caches.py)
         self.helper = Helper()                           # who does the small jobs (serve/helper.py); the server gives it its file
         self.system_tools.sees = lambda: self.vision is not None
         self.web_tools = WebTools(lambda: self.train.secrets if getattr(self, "train", None) else None)      # of the console's agent

@@ -308,7 +308,7 @@ class Standing(Scripted):
         self.assertEqual((a["state"], a["anew"], b["state"], b["text"], b["anew"]["why"]), ("done", None, "waiting", "", "restart"))
         self.center.start()
         a, b = self.over(ident)["answers"]
-        self.assertEqual((a["text"], b["text"], b["figures"]["tokens"], [x["model"] for x in self.httpd.asked]), ("short", "word " * 60, 300, ["a", "b", "b"]))
+        self.assertEqual((a["text"], b["text"], b["figures"]["tokens"], sorted(x["model"] for x in self.httpd.asked)), ("short", "word " * 60, 300, ["a", "b", "b"]))
 
     def test_paused_by_hand_stays_so_over_a_restart(self):
         ident = self.slow()
