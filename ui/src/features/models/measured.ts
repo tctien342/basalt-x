@@ -13,11 +13,11 @@ export const MEASURED: Record<Optimisation, string | null> = {
   auto: "no gain in speed found with one chat, and prompts are read no faster. With four chats not measured well enough to say.",
   needed: "no gain in speed at 16. Answers stay very close to the full model.",
   fast: "about 11% faster, with one chat as with four. Answers stay close to the full model.",
-  faster: "11 to 27% faster with one chat, 23% with four. Answers change noticeably, most in Vietnamese.",
+  faster: null,           // a new rule since 1 Jan 2027: the figures of 31g do not hold for it
   "copies-drafts": null,
   "copies-all": "no gain in speed found with one chat. Answers stay close to the full model.",
   "copies-prompt": "a new prompt of up to about 900 tokens is read in 12 to 26% less time. No gain found at 2,600 tokens.",
-  performance: "19% faster with four chats. With one chat 13% in code, elsewhere no sure gain. Answers change about as much as with Fast.",
+  performance: null,      // the same
   looped: null,
 }
 
@@ -37,13 +37,13 @@ export const COUNT_FIGURES: Record<"ten" | "needed" | "fast" | "faster", (string
   ten: ["0%", "0%", "0%", "0%", "98%"],
   needed: ["±0%", null, null, null, "98%"],
   fast: ["+11%", "+10%", "+12%", "+11%", "95%"],
-  faster: ["+18%", "+11%", "+27%", "+23%", "91%"],
+  faster: [null, null, null, null, null],
 }
 export const COUNT_NOTES = [
   `31 Dec 2026 and 1 Jan 2027, ${RUN.pack} on this server, releases 31f and 31g, everything else off. Speed is tokens a second against ten experts in turn with it; each figure is good to 3 to 7 points.`,
-  "Code: 10 rounds with one chat, As needed 17. Prose: 4. Three turns: chats about code, 4 with Fast and 11 with Faster. Four chats: 4 rounds of code and prose together.",
+  "Code: 10 rounds with one chat, As needed 17. Prose: 4. Three turns: 4 chats about code. Four chats: 4 rounds of code and prose together.",
   "Same next word: how often the likeliest next word is the full model's, over 12 texts of code, English and Vietnamese. The full model agrees with itself in 98%, so more cannot be seen.",
-  "KL divergence, the distance from the full model: As needed 0.003, Fast 0.013, Faster 0.061 (code 0.020, English 0.063, Vietnamese 0.096). A second run of the full model: 0.001. Faster is rated a large change.",
-  "Beside Faster no other speed setting gave a gain that could be seen: neither Performance nor 2-bit copies nor both, with one chat (12 rounds) or four (6).",
+  "KL divergence, the distance from the full model: As needed 0.003, Fast 0.013. A second run of the full model: 0.001.",
+  "Faster has a new rule, not measured yet: a word's best expert always counts, the others only if they weigh enough, more where no graphics card holds them. Performance beside it changes nothing.",
   "Prompts are always read with ten experts, and a looped reply uses ten. Max thinking uses its full number while it thinks; the choice counts from the answer on. It also counts in tool calls and JSON.",
 ]

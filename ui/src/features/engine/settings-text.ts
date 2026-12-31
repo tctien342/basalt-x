@@ -67,7 +67,7 @@ const WORDS: Record<string, SettingText> = {
     group: "speed", label: "Quality mode", line: "How a reply is written when neither the request nor its alias names a mode.",
     choices: {
       "0": ["Quality", "Every expert the model picks is computed. This is how the engine has always answered."],
-      "2": ["Performance", "Light experts that no graphics card holds are left out, so the reply waits less for the CPU. The prompt, max thinking, tool calls and JSON answers stay in full quality."],
+      "2": ["Performance", "Experts that weigh little in a word are left out, sooner where no graphics card holds them, so the reply waits less for the CPU. The prompt, max thinking, tool calls and JSON answers stay in full quality."],
     },
     cost: "No memory. Performance is faster and changes the answers.",
     when: "Leave it on Quality and choose Performance for one alias or one request where speed matters more. A reply keeps the mode it began with.",

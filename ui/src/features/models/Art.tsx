@@ -76,7 +76,7 @@ export function MissedArt({ use }: { use: MissedQ2 }) {
   )
 }
 
-/** Ten experts answer for each word. Quality waits for all; performance leaves out light ones that no card holds. */
+/** Ten experts answer for each word. Quality waits for all; performance leaves out the light ones, sooner those that no card holds. */
 export function QualityArt({ performance }: { performance: boolean }) {
   return (
     <Frame>

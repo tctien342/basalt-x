@@ -51,11 +51,7 @@ export const MEASURED: Record<string, Measured> = {
     result: "0.93 or 0.97 instead of 0.85 made no difference", date: "23 Dec", old: older, setup: SWEEP,
     more: `0.93: 129.4 tokens/s with four and 60.3 with one, 0.97: 131.4 and 61.1, ${SWEPT}.`,
   },
-  "quality-mode": {
-    result: "Performance writes 6.8% faster; 97.7% of its first choices are those of the full model", date: "26 Dec",
-    setup: `${IQ4}, against Quality. Speed: code, agent, multilingual and thinking, alone and four at once, median of three rounds. Closeness: 4,935 tokens.`,
-    more: `451.2 against 422.3 tokens/s, all cases added up. ${NOISE} Mean KL divergence 0.0070; multilingual text is the weakest at 0.018. Facts and code tasks: 14 of 14 right in both, too easy to tell them apart.`,
-  },
+  "quality-mode": NOT_MEASURED,      // (the figures of 26 Dec are of the rule before 1 Jan 2027)
   "decision-mode": {
     result: "Performance answers in 0.6 s instead of 4.5 s, with 67.1% instead of 68.2% right", date: "25 Dec", old: older,
     setup: `${IQ4_SIX}. Time: median of 12 mixed questions, one at a time. Right answers: 368 questions of three public sets.`,

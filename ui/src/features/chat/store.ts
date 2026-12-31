@@ -25,7 +25,7 @@ import { heard } from "./web"
 /** Highest first. `max` is the engine's own level over the model's `xhigh`: it also lets more experts answer. */
 export const EFFORTS = ["auto", "max", "xhigh", "high", "medium", "low", "none"]
 export const MODES = ["quality", "performance"]
-export const MODE_ABOUT: Record<string, string> = { quality: "Waits for every expert that a word picks.", performance: "Faster: leaves out light experts that no card holds." }
+export const MODE_ABOUT: Record<string, string> = { quality: "Waits for every expert that a word picks.", performance: "Faster: leaves out experts that weigh little." }
 export const DEFAULT_TEMP = 0.7
 export const MAX_ROUNDS = 12
 const MAX_MSGS = 200, RENDER_MS = 50
