@@ -65,7 +65,8 @@ Protocol (one line each):
     `logprobs=K`, one `BP <slot> <id> <lp> [...]` line per kept pick ahead of its `BT` line;
     `BSTOP <slot>`; `BHOLD <slot>` / `BGO <slot>` (INFO hold=1): the slot sits out the rounds, all its state in place, and goes on;
     no reply; `BYIELD <slot>` makes a long prompt read give way (answered by `YIELDED <slot> <n>`);
-    `more=1` on a BGEN: another request waits to be admitted, so the engine waits briefly for its lines before its next round.
+    `more=1` on a BGEN: another request waits to be admitted, so the engine waits briefly for its lines before its next round;
+    `aside=1` on a BGEN (INFO aside=1): an answer of a comparison, which the engine holds to `SET aside-share` or `SET aside-tokens` while something else runs.
   * solo in a slot (INFO solo_any_slot=1): `SGEN <slot> <max_new> [k=v ...] <ids>` (SGENI with embeddings) is a GEN on
     that slot's own state, answered like a GEN.
   * `VRAM [mib]` -> `VRAM k=v ...`; `QUIT` ends the engine.

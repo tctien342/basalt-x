@@ -394,7 +394,7 @@ class ParallelCase(unittest.TestCase):
     def start(self, slots, fit=None, slot_cache=False, fail=False, ready=None, multi=None, drafts=False, counts=False,
               nopp=False, reuse=False, slot0_solo=False, solo_any=False, pms=False, windows=False, bwait=0,
               continuous=False, share_head=False, prefix=False, prefill_gate=False, left=False,
-              bdone_wire=False):
+              bdone_wire=False, aside=False):
         self.tmp = tempfile.TemporaryDirectory()
         script = Path(self.tmp.name) / "fake_engine.py"
         script.write_text(FAKE_BATCH, encoding="utf-8")
@@ -414,6 +414,7 @@ class ParallelCase(unittest.TestCase):
         extra += ["--soloany"] if solo_any else []
         extra += ["--pms"] if pms else []
         extra += ["--windows"] if windows else []
+        extra += ["--aside"] if aside else []
         extra += ["--bwait", str(bwait)] if bwait else []
         extra += ["--continuous"] if continuous else []
         extra += ["--share-head"] if share_head else []

@@ -109,7 +109,7 @@ threading.Thread(target=reader, daemon=True).start()
 print("INFO engine=0.0.1" + (" text_prompt=1" if fit >= 2 or prefix and fit == 1 else "") +
       (f" batch_slots={fit}" if fit >= 2 or prefix and fit == 1 else "") +
       (" slot_cache=1" if "--slotcache" in args else "") + (" slot0_solo=1" if s0 else "") +
-      (" solo_any_slot=1" if s0 and "--soloany" in args else "") + (" continuous=1 hold=1" if "--continuous" in args else ""), flush=True)
+      (" solo_any_slot=1" if s0 and "--soloany" in args else "") + (" continuous=1 hold=1" if "--continuous" in args else "") + (" aside=1" if "--aside" in args else ""), flush=True)
 if prefix:
     print("INFO prefix_min=2048", flush=True)
 if "--left" in args:
@@ -202,6 +202,11 @@ while True:
             (standing.add if line[1] == "H" else standing.discard)(b)
             if log:
                 log.write(line + "\n"); log.flush()
+        continue
+    if line.startswith("SET "):
+        if log:
+            log.write(line + "\n"); log.flush()
+        print("OK " + line[4:], flush=True)
         continue
     if line.startswith("PMATCH "):
         pids = prompts[int(line.split()[1])]

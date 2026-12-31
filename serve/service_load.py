@@ -83,6 +83,7 @@ class ServiceLoad:
         try:
             self._ensure_loaded()
             self.engine_settings.loaded(self)
+            self.background.tell(self.engine)
             self.caches.loaded()
             if self.on_loaded is not None:
                 self.on_loaded()

@@ -11,6 +11,7 @@ import time
 import types
 import unittest
 
+from serve.api import comparisons as api
 from serve.background import Background
 from serve.compare import center as centers
 from serve.compare import patch as patches
@@ -348,15 +349,66 @@ class Standing(Scripted):
 
     def test_pause_for_requests(self):
         self.httpd.pace, self.httpd.say = 0.01, lambda body: ("", "word " * 40, "stop")
-        ident = self.add(when_busy="pause")
+        self.center.set_all({"when_busy": "pause"})
+        ident = self.add(when_busy="share")             # of an older page: without effect
         self.until(lambda: all(a["text"] for a in self.center.get(ident)["answers"]))
         self.hub.begin(self.svc)
         self.until(lambda: self.center.get(ident)["state"] == "paused")
         self.assertEqual((self.center.get(ident)["why"], self.states(ident)), ("request", ["paused"] * 2))
-        self.center.set(ident, {"when_busy": "share"})
+        self.center.set_all({"when_busy": "share"})
         self.until(lambda: self.center.get(ident)["state"] == "running")
         self.hub.end()
         self.assertEqual([a["text"] for a in self.over(ident)["answers"]], ["word " * 40] * 2)
+
+    def test_the_setting_for_all(self):
+        svc, told = types.SimpleNamespace(comparisons=self.center), []
+        setting = lambda **body: api.post(types.SimpleNamespace(comparisons=self.center), "/v1/comparisons/setting", body)      # noqa: E731
+        ten, first = {"unit": "percent", "value": 10}, {"when_busy": "share", "limit": None, "can_limit": False, "why_not": "The engine has not started yet"}
+        self.assertEqual(api.get(svc, "/v1/comparisons/setting", {}), (200, first))
+        self.assertEqual(self.center.line()["setting"], first)
+        self.assertEqual((setting(limit=ten)[0], setting(limit=ten)[1]["error"]["message"], setting(limit=None)[0]), (409, first["why_not"], 200))
+        self.svc.engine.info = {"hold": 1}
+        self.assertEqual(setting(limit=ten)[1]["error"]["message"], "This engine cannot hold comparisons to a limit")
+        self.svc.engine.info, self.svc.engine.set_command = {"aside": 1}, lambda line, timeout: told.append(line)
+        good = {"when_busy": "share", "limit": ten, "can_limit": True, "why_not": None}
+        self.assertEqual((setting(limit=ten), self.hub.limit, told), ((200, good), ten, ["SET aside-share 10"]))
+        for limit in (10, {}, {"unit": "percent"}, {"unit": [], "value": 1}, {"unit": "hours", "value": 1}, {**ten, "x": 1}, *({"unit": u, "value": v} for u, v in (("percent", 0), ("percent", 51), ("percent", 9.5), ("percent", True), ("tokens", 1001), ("tokens", "9")))):
+            status, body = setting(when_busy="pause", limit=limit)
+            self.assertEqual((status, list(body["error"]["fields"])), (400, ["limit"]), limit)
+        self.assertEqual([list(setting(**b)[1]["error"]["fields"]) for b in ({"when_busy": "x"}, {"when_busy": None}, {"other": 1})], [["when_busy"], ["when_busy"], ["other"]])
+        self.assertEqual(self.center.line()["setting"], good)               # nothing of a wrong one is taken
+        self.assertEqual(setting(when_busy="pause"), (200, {**good, "when_busy": "pause"}))
+        self.assertEqual((self.hub.limit, told[1:]), (None, ["SET aside-share 0", "SET aside-tokens 0"]))       # it counts with share only
+        self.boot()                                                         # kept
+        self.assertEqual(self.center.shown_setting(), {**good, "when_busy": "pause"})
+        setting(when_busy="share", limit={"unit": "tokens", "value": 1000})
+        self.boot()
+        self.assertEqual((self.hub.limit, told[-1]), ({"unit": "tokens", "value": 1000}, "SET aside-tokens 1000"))
+
+    def test_an_answer_that_rests_says_so(self):
+        self.svc.engine.info, self.svc.engine.set_command = {"aside": 1}, lambda line, timeout: None
+        self.center.set_all({"limit": {"unit": "percent", "value": 10}})
+        self.httpd.pace, self.httpd.say = 0.02, lambda body: ("", "word " * 40, "stop")
+        ident = self.add()
+        self.until(lambda: all(a["text"] for a in self.center.get(ident)["answers"]))
+        self.hub.begin(self.svc)
+        self.hub.read(5000.0)
+        c = self.until(lambda: (c := self.center.get(ident))["why"] and c)
+        self.assertEqual((c["state"], c["why"], [(a["state"], a["why"]) for a in c["answers"]]), ("running", "limit", [("writing", "limit")] * 2))
+        self.hub.end()
+        self.until(lambda: self.center.get(ident)["why"] is None)
+        self.assertEqual([(a["text"], a["why"]) for a in self.over(ident)["answers"]], [("word " * 40, None)] * 2)
+
+    def test_rows_that_had_their_own_choice(self):
+        ident = self.add()
+        self.over(ident)
+        head, _ = self.center.store.get(ident)
+        self.center.store.save({**head, "when_busy": "pause", "asked": {**head["asked"], "when_busy": "pause"}})
+        self.boot()
+        got = self.center.get(ident)
+        self.assertNotIn("when_busy", got)
+        self.assertNotIn("when_busy", self.center.rows()["comparisons"][0])
+        self.assertEqual(self.over(self.center.add([{k: v for k, v in got["asked"].items() if v is not None}], True)[0])["state"], "done")       # "Run again"
 
     def test_stop_one_stop_all_again_and_delete(self):
         ident = self.slow()
@@ -376,7 +428,7 @@ class Standing(Scripted):
         self.center.delete(ident)
         self.until(lambda: not self.hub.calls)
         self.assertRaises(KeyError, self.center.get, ident)
-        self.assertEqual(self.center.line(), {"paused": False, "running": None, "waiting": []})
+        self.assertEqual(self.center.line(), {"paused": False, "setting": self.center.shown_setting(), "running": None, "waiting": []})
 
 
 class Mending(Scripted):

@@ -83,7 +83,7 @@ class Measured(Scripted):
 
     def test_alias_by_alias_one_at_a_time(self):
         self.rates = {"a": [2000.0, 2500.0, 1000.0], "b": [4000.0, 5000.0]}
-        c = self.over(self.measure(repeats=3, when_busy="share", seed=5))
+        c = self.over(self.measure(repeats=3, seed=5))
         self.assertEqual([(a["n"], a["column"], a["repeat"], a["seed"]) for a in c["answers"]], [(0, 0, 1, 5), (1, 0, 2, 6), (2, 0, 3, 7), (3, 1, 1, 5), (4, 1, 2, 6), (5, 1, 3, 7)])
         self.assertEqual(([b["model"] for b in self.httpd.asked], self.most), (["a"] * 3 + ["b"] * 3, 1))
         self.assertEqual([a["speed"]["rate"] for a in c["answers"]], [50.0, 40.0, 100.0, 25.0, 20.0, None])
@@ -126,8 +126,8 @@ class Measured(Scripted):
         self.hub.begin(self.svc)
         c = self.until(lambda: (c := self.center.get(ident))["why"] == "busy" and c)
         self.assertEqual((c["state"], c["answers"][0]["state"], c["answers"][0]["why"]), ("running", "paused", "busy"))
-        self.assertRaises(Exception, self.center.set, ident, {"when_busy": "x"})
-        self.center.set(ident, {"when_busy": "share"})           # taken, without effect
+        self.center.set(ident, {"when_busy": "share"})           # taken, without effect, and the setting for all does not touch it
+        self.center.set_all({"when_busy": "share"})
         time.sleep(0.05)
         self.assertEqual(self.center.get(ident)["answers"][0]["why"], "busy")
         self.hub.end()
