@@ -76,6 +76,16 @@ test("when the tries are used up it says so, keeps its picture, and goes on when
   await until(() => own.get().rows?.[0]?.state === "done" && !own.get().rows![0].look)
   end()
 })
+test("what the server found itself is not looked for and told a second time", async () => {
+  const row = { id: "g1", state: "failed", version: 1, look: true, changed: 1 }, version = { number: 1, sound: false, faults: [bad], seen: false }, told: object[] = []
+  let drawn = 0
+  const act = (_: string, verb: string, b: object) => { told.push({ verb, ...b }); row.look = false; return Promise.resolve({ ...row, code: "x", versions: [version] }) }
+  const own = createOwn({ client: { grounds: { list: () => Promise.resolve({ grounds: [{ ...row }], seq: told.length, setting: null }), get: () => Promise.resolve({ ...row, code: "x", versions: [version] }), act } } as unknown as Pick<Api, "grounds">, every: { moving: 1, still: 1 }, paint: async () => { drawn++; throw new Error("not asked for") } }), end = own.watch()
+  for (let i = 0; i < 100 && !told.length; i++) await new Promise((r) => setTimeout(r, 2))
+  end()
+  expect(told).toEqual([{ verb: "seen", version: 1, faults: [] }])
+  expect(drawn).toBe(0)
+})
 test("one choice for all is kept on the server, and an alias that is gone is told", async () => {
   const { own, asked, until } = made([], { gone: true }), end = own.watch()
   await until(() => own.get().setting)

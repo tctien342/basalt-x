@@ -37,10 +37,11 @@ export function createOwn({ client = api, paint = paintCode, every = { moving: 1
     if (looked.has(key)) return
     looked.add(key)
     try {
-      const { code, version } = await whole(row.id)
+      const { code, version, versions } = await whole(row.id)
       if (!code || version !== row.version) return
-      const faults: Fault[] = []
-      for (const spec of [demo(1, 1), tall(1, 1)]) {
+      // a fault that the server found is not told a second time
+      const faults: Fault[] = [], known = versions.find((v) => v.number === version)?.sound === false
+      for (const spec of known ? [] : [demo(1, 1), tall(1, 1)]) {
         try { const p = await paint(code, spec, new AbortController().signal); p.picture.close(); faults.push(...p.faults) } catch (e) { if (!(e instanceof Unpainted)) throw e; faults.push(...e.faults) }
         if (faults.length) break
       }
