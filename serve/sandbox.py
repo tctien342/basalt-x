@@ -336,3 +336,14 @@ class NetSandbox(Sandbox):
         _first_to_go()
         for res, most in ((resource.RLIMIT_NPROC, NPROC), (resource.RLIMIT_FSIZE, self.tmp_mib << 20), (resource.RLIMIT_NOFILE, 4096), (resource.RLIMIT_CORE, 0)):
             resource.setrlimit(res, (most, most))
+
+
+class BrowserSandbox(Sandbox):
+    """The jail with the browser of `folder` (serve/compare/check.py) in it and no network. Memory is the scope's alone, as in NetSandbox."""
+    tasks, folder, there = 512, "", "/opt/browser"      # `there`: where the jail has it
+
+    def _more(self):
+        python, env, more = super()._more()
+        return python, env, [*more, "--ro-bind-try", "/etc/fonts", "/etc/fonts", "--ro-bind", self.folder, self.there]
+
+    _limits = NetSandbox._limits

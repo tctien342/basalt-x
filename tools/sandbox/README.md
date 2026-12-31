@@ -80,5 +80,7 @@ privilege escalation inside the chain (no caps, no_new_privs, non-root), disk (t
 `Sandbox.problem()` (startup self-check, one trial run) and `Sandbox.run()`. Side effects: spawns processes and transient
 `run-*.scope` units that disappear with the run; no files are written on the host. Measured startup overhead on CT100
 (median of 9, scope mode / taskset mode): `print(1)` 69 / 29 ms, `import numpy` 176 / 116 ms, `import sympy` 443 / 382 ms.
+`browser.sh` adds the browser that checks the pages of comparisons (`serve/compare/README.md`): Lightpanda, one pinned file in `/opt/basalt-browser`, 75 MB. It is not needed for anything else.
+
 Requires root (setpriv), `bwrap`, `setpriv`, the `basalt-sbx` user and the venv; otherwise `problem()` says which is missing
 and the bridge should disable python items.
