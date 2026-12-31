@@ -858,15 +858,23 @@ int run_batch_plan_test() {
     }
     {   // what a window leaves out of a slot's settings is said (SessionState::left_out)
         using S = basalt::core::SessionState;
-        const auto left = [](int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide) { return (int) S::left_out_of(adapt, quality, wants_wide, 0, trims, modes, wide, true, false); };
+        const auto left = [](int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide) { return (int) S::left_out_of(adapt, quality, wants_wide, trims, modes, wide, true, false); };
         check(left(42, 2, false, true, true, false) == 0, "a window that does all of it leaves nothing out");
         check(left(16, 2, true, true, true, true) == S::kLeftModeLate, "a reply that may use up to 16 experts: no performance in the last layers, and it is said");
         check(left(0, 2, false, false, true, true) == S::kLeftModeLate, "... nor beside a neighbour that thinks at max");
         check(left(16, 0, true, true, true, true) == 0 && left(0, 0, false, false, false, true) == 0, "without a quality mode a wide window leaves nothing out");
         check(left(16, 2, true, false, false, false) == (S::kLeftAdapt | S::kLeftMode | S::kLeftWide), "a window too wide for the settings leaves out all of them");
-        const auto copies = [](int q2miss, bool looped) { return (int) S::left_out_of(0, 0, false, q2miss, false, false, false, true, looped); };
-        check(copies(1, true) == S::kLeftCopies && copies(2, true) == S::kLeftCopies, "a looped reply uses no 2-bit copies while it writes, and it is said");
-        check(copies(2, false) == 0 && copies(0, true) == 0 && copies(3, true) == 0, "nothing is said where they act, were not asked for, or only read a prompt");
+        const auto slot = [](int q2miss, bool q2alone) { S st; st.q2miss = (uint8_t) q2miss; st.q2alone = q2alone; return st; };
+        check(slot(1, false).copies_left(false, true) && slot(2, true).copies_left(false, true), "a looped reply uses no 2-bit copies while it writes");
+        check(slot(1, false).copies_left(true, false) && slot(2, false).copies_left(true, false), "... nor does a reply that runs alone");
+        check(!slot(2, false).copies_left(false, false) && !slot(2, true).copies_left(true, false), "... but it does beside others, and alone where the request says so");
+        check(!slot(0, false).copies_left(true, true) && !slot(3, false).copies_left(true, true), "nobody asked, or a prompt's rows: nothing is left out");
+        check(S::left_out_of(0, 0, false, false, false, false, true, true) == S::kLeftCopies && S::left_out_of(0, 0, false, false, false, false, true, false) == 0, "... and it is said");
+        const auto rows = [&](int q2miss, bool q2alone, bool alone) { const S st = slot(q2miss, q2alone); return st.copies_of(false, alone) * 10 + st.copies_of(true, alone); };
+        check(rows(1, false, false) == 1 && rows(2, false, false) == 11, "beside others: the rows of drafts, or all of them");
+        check(rows(1, false, true) == 0 && rows(2, false, true) == 0, "alone: no row");
+        check(rows(1, true, true) == 1 && rows(2, true, true) == 11, "alone with q2alone=1: as beside others");
+        check(rows(3, false, true) == 22 && rows(3, false, false) == 22 && rows(0, true, true) == 0, "a prompt's rows take every copy, alone or not");
     }
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");

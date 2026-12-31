@@ -74,9 +74,9 @@ void Verifier::pick_wide_window(int rows, bool any, bool mixed, bool batch) {
     }
 }
 
-void Verifier::note_left_out(SessionState& s, bool looped) const {
+void Verifier::note_left_out(SessionState& s, bool alone, bool looped) const {
     const bool wide = s.wide || basalt::kernels::trim_ceiling(s.adapt) > basalt::kernels::kTrimOwn;
-    s.left_out = SessionState::left_out_of(s.adapt, s.quality, wide, s.q2miss, trim_win_, mode_win_, wide_win_, dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_, looped);
+    s.left_out = SessionState::left_out_of(s.adapt, s.quality, wide, trim_win_, mode_win_, wide_win_, dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_, s.copies_left(alone, looped));
 }
 
 // Whether the window about to be recorded or run applies its rows' quality modes (see mode_win_). `any`: some row has one.
@@ -185,7 +185,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || basalt::kernels::trim_ceiling(ss_->adapt) > basalt::kernels::kTrimOwn;
         trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt);
         mode_rows_h_[t] = ss_->quality;
-        q2_rows_[(size_t) t] = ss_->q2miss == 3 ? 2 : ss_->q2miss > (t == 0 ? 1 : 0);
+        q2_rows_[(size_t) t] = ss_->copies_of(t > 0, true);
         set_rows_h_[t] = ss_->experts;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
         const int32_t rope_pos = basalt::kernels::rope_word((int32_t) (pos0 + t) + solo_rope_off_, ss_->rope_prof);
@@ -328,7 +328,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     pick_mode_window(T, ss.quality != 0, false);
     set_win_ = ss.experts != 0;
     pick_trim_window(T, ss.adapt != 0, false);
-    note_left_out(ss);
+    note_left_out(ss, true, false);
     if (!capture(T, err) || !capture_commit(T, err)) return false;
     room_refused_ = false;   // (whatever it took: from here on a failure is the window's own)
     DecodeGaps& gm = decode_gaps();

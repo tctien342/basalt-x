@@ -58,13 +58,23 @@ struct SessionState {
     static constexpr uint8_t kLeftAdapt = 1, kLeftMode = 2, kLeftWide = 4, kLeftModeLate = 8, kLeftCopies = 16;   ///< Late: the mode in the last layers only
     uint8_t left_out = 0;
     /// `left_out` of a window that does (or not) adaptive K, quality modes and the wide count (`can_widen`: this stage has layers for it).
-    /// A wide window, a neighbour's too, runs no quality mode in the layers where it is wide. `looped`: a piece of a looped window, which uses no Q2_0 copies.
-    static constexpr uint8_t left_out_of(int adapt, int quality, bool wants_wide, int q2miss, bool trims, bool modes, bool wide, bool can_widen, bool looped) {
+    /// A wide window, a neighbour's too, runs no quality mode in the layers where it is wide. `no_copies`: the reply asks for Q2_0 copies and the window uses none.
+    static constexpr uint8_t left_out_of(int adapt, int quality, bool wants_wide, bool trims, bool modes, bool wide, bool can_widen, bool no_copies) {
         return (uint8_t) ((adapt != 0 && !trims ? kLeftAdapt : 0) | (quality != 0 && !modes ? kLeftMode : 0) | (wants_wide && can_widen && !wide ? kLeftWide : 0) |
-                          (quality != 0 && modes && wide ? kLeftModeLate : 0) | (looped && (q2miss == 1 || q2miss == 2) ? kLeftCopies : 0));
+                          (quality != 0 && modes && wide ? kLeftModeLate : 0) | (no_copies ? kLeftCopies : 0));
     }
-    /// Missed experts that weigh little may come from their Q2_0 copies (core::Q2Experts): 0 no, 1 in the rows of drafted tokens, 2 in every decode row.
+    /// Missed experts that weigh little may come from their Q2_0 copies (core::Q2Experts): 0 no, 1 in the rows of drafted tokens, 2 in every decode row;
+    /// 3: a short prompt's rows, every missed expert.
     uint8_t q2miss = 0;
+    /// A reply alone in its window takes none of them (1, 2) unless this is set: choosing them and the read-ahead they displace cost it what they save.
+    bool q2alone = false;
+    /// What a row takes from the copies: 0 nothing, 1 its light misses, 2 every miss.
+    constexpr uint8_t copies_of(bool drafted, bool alone) const {
+        if (q2miss == 3) return 2;
+        return (!alone || q2alone) && q2miss > (drafted ? 0 : 1) ? 1 : 0;
+    }
+    /// The slot asks for copies in a reply and a window of this kind uses none.
+    constexpr bool copies_left(bool alone, bool looped) const { return (q2miss == 1 || q2miss == 2) && (looped || (alone && !q2alone)); }
     /// The request's expert set: 0 all experts, else the router picks among those of kernels/expert_set.hpp's place. For the slot's next rows, prompt rows too.
     uint8_t experts = 0;
     /// With a set for the reply only: its place, which `experts` takes when the prompt is read (serve/expert_sets.cpp); 0: none waits.
@@ -138,6 +148,7 @@ struct SessionState {
         adapt = r.adapt;
         quality = r.quality;
         q2miss = r.q2miss;
+        q2alone = r.q2alone;
         experts = r.experts;
         rope_prof = r.rope_prof;
         ple.packs = r.ple.packs;

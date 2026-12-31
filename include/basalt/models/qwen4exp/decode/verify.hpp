@@ -969,7 +969,7 @@ private:
     uint16_t* trim_rows_h_ = nullptr;   // per row: trim_word of its slot, mapped
     uint16_t* trim_rows_d_ = nullptr;
     void pick_trim_window(int rows, bool any, bool batch);
-    void note_left_out(SessionState& s, bool looped = false) const;   ///< after the picks above: what the window does not do of what `s` asks (SessionState::left_out)
+    void note_left_out(SessionState& s, bool alone, bool looped) const;   ///< after the picks above: what the window does not do of what `s` asks (SessionState::left_out)
     bool mode_refused_ = false;   // the window's quality mode could not be recorded: nothing ran
     bool room_refused_ = false;   // the card had no memory for the window's graphs (room_after): nothing ran
     void pick_mode_window(int rows, bool any, bool batch);

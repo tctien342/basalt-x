@@ -63,7 +63,8 @@ protected:
     std::vector<basalt::model::PlePackUse> req_packs;   ///< packs=<digest>:<strength>,...: the request's knowledge packs
     std::string req_packs_text;                         ///< the raw key (parsed after the whole line)
     basalt::model::ModelSession::ExpertsKept req_expkeep;   ///< expkeep=<n>[:<least>:<most>]: the reply's experts are chosen from the prompt, n a layer (0: not), then between the bounds as it writes
-    int req_q2miss = 0;         ///< q2miss=1|2: missed experts from their Q2_0 copies, in drafted tokens' rows or all; 0: not
+    int req_q2miss = 0;         ///< q2miss=1|2: missed experts from their Q2_0 copies, in drafted tokens' rows or all, in windows shared with other replies; 0: not
+    bool req_q2alone = false;   ///< q2alone=1: ... and in those the reply has for itself (the alias closeness test, benchmarks)
     bool req_pmode = false;     ///< pmode=1: performance mode for short prompts, missed experts from their Q2_0 copies
     int req_adaptk = 0;         ///< adaptk=<ceiling + 32 x rule>: adaptive K (kernels/route_trim.hpp), 0: not
     uint64_t req_experts = 0;   ///< experts=<digest>: the request's expert set (EXPSET ADD), 0: all experts
@@ -291,6 +292,7 @@ protected:
     virtual uint32_t wtag_wanted() const { return 0; }
     /// Performance mode for short prompts: this read is one. By what the whole request reads, so no part of a long prompt is, nor what a read that
     /// gave way still has to do.
+    int q2_rows() const { return req_q2miss != 0 && req_q2alone ? req_q2miss | basalt::model::ModelSession::kQ2Alone : req_q2miss; }   // for set_q2_misses
     bool prompt_copies() { return req_pmode && !resumed_partial && n - 1 - read_from < runtime_.slot_session(0).prompt_copies_rows(); }
     /// The context this request may reach: `context` (the slot's or the run's) capped by its RoPE profile's cells.
     virtual int64_t limit_context(int64_t context) const { return context; }

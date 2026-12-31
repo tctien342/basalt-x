@@ -290,7 +290,7 @@ Result Engine::solo_kept(int keep) {
     solo_kept_ = keep;
     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
     if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
-    q2_note(solo_b_, solo_T_ - 1, keep - 1, solo_cum_.th());
+    if (stage_state(0, std::max(solo_b_, 0)).q2alone) q2_note(solo_b_, solo_T_ - 1, keep - 1, solo_cum_.th());   // (alone it takes copies only then)
     if (draft_trace_ != nullptr) {
         std::fprintf(draft_trace_, "%d %d %d %.3f", solo_own_ ? 1 : 0, solo_T_, keep, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - solo_w0_).count());
         for (int j = 0; j < solo_chain_; ++j) std::fprintf(draft_trace_, " %.4f", solo_conf_[j]);

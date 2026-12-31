@@ -67,6 +67,7 @@ Flow Request::parse() {
     req_expreads = true;
     req_adaptk = 0;
     req_q2miss = 0;
+    req_q2alone = false;
     req_given.clear();
     req_pmode = false;
     req_loop = false;
@@ -135,6 +136,7 @@ Flow Request::parse() {
             else if (key == "packs") req_packs_text = tok.substr(eq + 1);
             else if (key == "expkeep") req_expkeep = basalt::model::ModelSession::ExpertsKept::parse(tok.c_str() + eq + 1);
             else if (key == "q2miss") req_q2miss = std::clamp(std::atoi(tok.c_str() + eq + 1), 0, 2);
+            else if (key == "q2alone") req_q2alone = tok.substr(eq + 1) == "1";
             else if (key == "pmode") req_pmode = tok.substr(eq + 1) == "1";
             else if (key == "given" && basalt::core::exp_flag("given", 0) != 0) {
                 for (const char* at = tok.c_str() + eq + 1; *at != '\0';) {

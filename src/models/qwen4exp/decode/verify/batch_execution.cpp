@@ -70,7 +70,7 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         pick_trim_window(R, any_trim && pc == nullptr, true);
         set_win_ = false;
         for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
-        for (int s = 0; s < S; ++s) note_left_out(*slots_[(size_t) fs[s]], pc != nullptr);
+        for (int s = 0; s < S; ++s) note_left_out(*slots_[(size_t) fs[s]], false, pc != nullptr);
     }
     if (!refresh_ar(err)) return false;
     if (!graph_room) return true;
@@ -176,7 +176,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide || basalt::kernels::trim_ceiling(sf.adapt) > kTrimOwn;
             trim_rows_h_[t] = trim_word(fs[sg], sf.adapt);
             mode_rows_h_[t] = sf.quality;
-            q2_rows_[(size_t) t] = pc != nullptr ? 0 : sf.q2miss == 3 ? 2 : sf.q2miss > (j == 0 ? 1 : 0);
+            q2_rows_[(size_t) t] = pc != nullptr ? 0 : sf.copies_of(j > 0, false);
             set_rows_h_[t] = sf.experts;
             if (adapted_) h_ad_[t] = adapter_of(slots[sg]);
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);

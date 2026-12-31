@@ -236,7 +236,7 @@ Flow Request::complete() {
             runtime_.slot_session(runtime_.admit_slot).set_q2_misses(0);
             sl.quality = quality;
             sl.adaptk = req_adaptk;
-            sl.q2miss = req_q2miss;
+            sl.q2miss = q2_rows();
             sl.pend_copies = prompt_copies();
             sl.active = true;
             sl.aside = req_aside == 1;

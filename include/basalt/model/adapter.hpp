@@ -809,7 +809,9 @@ public:
     virtual bool can_adapt_k(int ceiling) const { return ceiling == 0; }
     virtual void set_adapt_k(int ceiling) { (void) ceiling; }
     /// Its following decode rows may have missed experts that weigh little computed from Q2_0 copies: 0 none, 1 those of drafted tokens, 2 all; 3: every
-    /// missed expert, light or not (the rows of a short prompt in performance mode).
+    /// missed expert, light or not (the rows of a short prompt in performance mode).  1 and 2 hold in windows it shares with other replies; with
+    /// kQ2Alone added in those it has for itself too.
+    static constexpr int kQ2Alone = 4;
     virtual bool has_q2_misses() const { return false; }
     virtual void set_q2_misses(int rows) { (void) rows; }
     /// A read of fewer rows than this may take every missed expert from its Q2_0 copy (PrefillRequest::copies, set_q2_misses(3)); 0: no copies.

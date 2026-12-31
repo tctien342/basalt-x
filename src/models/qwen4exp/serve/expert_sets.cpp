@@ -118,8 +118,9 @@ Engine::CopiesRead::~CopiesRead() {
 int64_t Session::prompt_copies_rows() const { return e_.q2_.started() ? basalt::prefill::Prefill::stream_all_from() : 0; }
 
 void Session::set_q2_misses(int rows) {
-    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).q2miss = (uint8_t) rows;
-    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].q2miss = (uint8_t) rows;
+    const auto tell = [&](basalt::core::SessionState& s) { s.q2miss = (uint8_t) (rows & 3); s.q2alone = (rows & kQ2Alone) != 0; };
+    for (size_t k = 0; k <= e_.stages.size(); ++k) tell(e_.stage_state(k, b_));
+    if ((size_t) b_ < e_.rviews.size()) tell(e_.rviews[(size_t) b_]);
 }
 
 bool Session::experts_step(int64_t pos, ExpertsNow& now) {

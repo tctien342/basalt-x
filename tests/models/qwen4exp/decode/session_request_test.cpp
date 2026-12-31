@@ -24,6 +24,7 @@ const std::vector<Setting> kSettings = {
     {"adaptive K", [](SessionState& s) { s.adapt = 7; }, [](const SessionState& s) { return s.adapt == 7; }},
     {"quality mode", [](SessionState& s) { s.quality = 2; }, [](const SessionState& s) { return s.quality == 2; }},
     {"2-bit copies", [](SessionState& s) { s.q2miss = 2; }, [](const SessionState& s) { return s.q2miss == 2; }},
+    {"2-bit copies alone", [](SessionState& s) { s.q2alone = true; }, [](const SessionState& s) { return s.q2alone; }},
     {"list of experts", [](SessionState& s) { s.experts = 3; }, [](const SessionState& s) { return s.experts == 3; }},
     {"context profile", [](SessionState& s) { s.rope_prof = 1; }, [](const SessionState& s) { return s.rope_prof == 1; }},
 };

@@ -133,7 +133,7 @@ Flow Request::decode_loop(B& b) {
                 quality_set = mode;
             }
             if (const int k = wide || e0 > 0 || ppl != nullptr ? 0 : req_adaptk; k != adaptk_set) b.set_adapt_k(adaptk_set = k);
-            if (const int q = strict || e0 > 0 ? 0 : req_q2miss; q != q2miss_set) b.set_q2_misses(q2miss_set = q);
+            if (const int q = strict || e0 > 0 ? 0 : q2_rows(); q != q2miss_set) b.set_q2_misses(q2miss_set = q);
             if (e0 == 0 && ppl == nullptr) b.experts_step(p);
         }
         int TB = 0;
