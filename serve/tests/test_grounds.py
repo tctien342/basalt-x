@@ -301,6 +301,7 @@ class Answers(unittest.TestCase):
         self.assertEqual(check.judge([{**run, "error": "ReferenceError: createImageBitmap is not defined", "line": 2}]), (None, []))
         self.assertEqual(check.judge([{**run, "error": "TypeError: x is null", "line": 2, "read": True}]), (None, []))
         self.assertEqual(check.judge([{**run, "error": "TypeError: x is null", "line": 5}])[1][0]["line"], 4)
+        self.assertIn("where at.cards is empty", check.judge([{**run, "error": "TypeError: x is null", "line": 5, "cards": 0}])[1][0]["text"])
         self.assertEqual(check.judge([{**run, "hash": "a", "paints": 2, "flat": False, "words": 0, "corners": [True] * 4}]), (None, []))         # not all of them came
 
 
@@ -308,7 +309,7 @@ class Answers(unittest.TestCase):
 class Browser(unittest.TestCase):
     BASE = 'x.fillStyle = "#123"; x.fillRect(0, 0, at.w, at.h); x.beginPath(); x.arc(50, 50, 20, 0, 7); x.stroke()\n'
     CASES = {
-        "let a = ;": ("script", 3), "\nfoo(1)": ("script", 4), 'document.createElement("canvas")': ("script", 3), "x.arc(1, 1, -3, 0, 7)": ("script", 3), "while (true) {}": ("time", None),
+        "let a = ;": ("script", 3), "\nfoo(1)": ("script", 4), 'document.createElement("canvas")': ("script", 3), "x.arc(1, 1, -3, 0, 7)": ("script", 3), "x.fillRect(at.cards[0].x, 0, 5, 5)": ("script", 3), "while (true) {}": ("time", None),
         "x.fillRect(Date.now() % 100, 0, 5, 5)": ("same", None), 'x.fillText("hi", 5, 5)': ("text", None),
         "x.fillRect(Math.random() * 100, 0, 5, 5)": None, 'const s = "</script><!--"; x.fillRect(s.length, 0, 5, 5)': None,
         "const p = new Path2D(); p.rect(0, 0, 9, 9); x.save(); x.rotate(1); x.fill(p); x.restore()": None,
@@ -319,7 +320,7 @@ class Browser(unittest.TestCase):
         from serve.compare.check import Checker
         check, function = checks.Check(Checker(os.environ["BASALT_SANDBOX_VENV"], os.environ["BASALT_BROWSER"])), "function ground(x, at) {{\n{}\n}}".format
         cases = {function(self.BASE + k): v for k, v in self.CASES.items()}
-        cases |= {function(""): ("empty", None), function('x.fillStyle = "#123"; x.fillRect(0, 0, at.w, at.h)'): ("empty", None), function("x.fillRect(0, 0, 1600, 900); x.fillRect(5, 5, 5, 5)"): ("holes", None), "let other": ("none", None)}
+        cases |= {function(""): ("empty", None), function('x.fillStyle = "#123"; x.fillRect(0, 0, at.w, at.h)'): ("empty", None), function("x.fillRect(0, 0, 1600, 1000); x.fillRect(5, 5, 5, 5)"): ("holes", None), "let other": ("none", None)}
         cases |= dict.fromkeys(re.findall(r"```js\n(.*?)```", GUIDE.read_text(), re.S))      # the guide's examples keep its rules
         self.assertEqual(len(cases), len(self.CASES) + 6)
         got, left = {}, list(cases)
