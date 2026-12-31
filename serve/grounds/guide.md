@@ -9,7 +9,7 @@ It is called once and paints everything. `x` is a 2D canvas context, empty and s
 - `w`, `h`: the size. `w` is 1600 (wide) or 1200 (tall). `h` is 760 to 2000, or many times `w`, up to 20000. Never write these numbers into the code.
 - `scale`: pixels to a unit. 2 for the finished picture, 3200 pixels wide; about 0.2 for a small demo picture.
 - `random()`: 0 up to 1, from a seed. The same seed must give the same picture. There is `at.seed` too, a whole number.
-- `title`: `{x, y, w, h}`, the largest place of words. `foot`: a list of 1 to 10 further ones. Words lie directly on what you paint.
+- `title`: `{x, y, w, h}`, a place of words. `foot`: a list of 1 to 10 further ones. Which of them is the largest differs. Words lie directly on what you paint.
 - `cards`: a list of `{x, y, w, h, hue}`. It may be empty: look before you take one. Cards are solid: nothing under them is seen. `hue` is a card's colour as "#rrggbb", or "" for none.
 - `away(px, py)`: units from a point to the nearest words (title and foot), 0 inside them.
 - `near(px, py)`: `{far, card}`, units to the nearest card and its place in `cards`; without cards `far` is Infinity.
@@ -24,16 +24,19 @@ There are two kinds of pictures, and one program has to do for both.
 
 **With cards**, a comparison: the cards stand in a grid from edge to edge and begin at the top, the question under them, small words at both ends of the foot. The ground is seen as a frame about 44 units wide, in gaps of 30 units between the cards, and in a band along the bottom. Forms that are cut by the edges fill the frame best. With three or five cards the last place of the grid is empty, low at the right, as large as a card, with the question at its lower end: by far the best place, and what people see in the small demo picture. With two, four or six a card covers it, so something of the subject has to stand along the edges and in the bottom band as well.
 
-**Without cards**, a report: `at.cards` is empty, and large figures and words stand straight on the ground, at the left in a wide picture, in the lower part of a tall one. The rest is yours: a side about 400 to 500 units wide at the right, or 300 to 650 units high at the top. There the ground is seen as nowhere else.
+**Without cards**, a report: `at.cards` is empty, and large figures and words stand straight on the ground, most of them at the left or below. What is free lies at the right, at the top right or on top, 300 to 800 units wide. There the ground is seen as nowhere else.
 
-The large thing belongs into these places. Copy this, `big` is its middle and its measure:
+The large thing belongs into the largest free place, wherever that is. Copy this: `big` is the middle and the radius of the largest circle that is free of cards and words, or null where there is only a gap, as with two, four or six cards:
 
-    const { w, h } = at, size = Math.min(w, h)
-    const last = at.cards[at.cards.length - 1], end = at.title.x + at.title.w, r0 = size * 0.13
-    const big = !last ? (w > h ? { x: end + (w - end) * 0.65, y: h * 0.45, r: Math.min(r0, (w - end) * 0.22) } : { x: w * 0.68, y: at.title.y * 0.5, r: Math.min(r0, at.title.y * 0.22) })
-      : last.x + last.w < w * 0.7 ? { x: (last.x + last.w + w) / 2, y: last.y + last.h * 0.35, r: r0 } : null
+    const { w, h } = at
+    let big = { x: 0, y: 0, r: 0 }
+    for (let py = 0; py <= h; py += 20) for (let px = 0; px <= w; px += 20) {
+      const r = Math.min(at.away(px, py), at.near(px, py).far, px, w - px, py, h - py)
+      if (r > big.r || (r === big.r && px > big.x)) big = { x: px, y: py, r }
+    }
+    if (big.r < 100) big = null
 
-This is always so: do not search further for the best side in the code, decide now what stands there and write it down.
+This finds the place in every picture: do not search in another way, decide now what stands there and write it down. Without `big` a smaller thing stands in the bottom band.
 
 Paint the subject over the whole picture as if there were no cards. It then shows through every gap, and people put it together by themselves.
 
@@ -65,9 +68,9 @@ Paint the subject over the whole picture as if there were no cards. It then show
       x.drawImage(c, 0, 0, c.width * step, c.height * step)
     }
 
-    calm("#101c25", at.cards.length ? 60 : 300, 0.85)
+    calm("#101c25", at.cards.length ? 60 : Math.min(300, big ? big.r * 1.6 : 100), 0.85)
 
-Its tone is the one that the ground has there. Between cards it is short, or it takes away the little that is seen; in a report it is long, or one sees an edge. The veil comes before the large thing, so that it stays clear.
+Its tone is the one that the ground has there. Between cards it is short, or it takes away the little that is seen; in a report it is as long as the free place allows, or one sees an edge. The veil comes before the large thing, so that it stays clear.
 
 **Right at every size.** Large forms follow the smaller of `w` and `h`; detail is in units and stays the same, so a taller picture gets more of it. In a very tall picture the subject goes on in rows or repeats down to the bottom.
 
@@ -107,13 +110,16 @@ function ground(x, at) {
   const { w, h, scale } = at, size = Math.min(w, h)
   const parts = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))
   const mix = (a, b, t) => `rgb(${parts(a).map((v, i) => Math.round(v + (parts(b)[i] - v) * t)).join(",")})`
-  // The large thing, r is its measure: on the free side without cards, else in the empty last place of the grid, else nowhere
-  const last = at.cards[at.cards.length - 1], end = at.title.x + at.title.w, r0 = size * 0.13
-  const big = !last ? (w > h ? { x: end + (w - end) * 0.65, y: h * 0.45, r: Math.min(r0, (w - end) * 0.22) } : { x: w * 0.68, y: at.title.y * 0.5, r: Math.min(r0, at.title.y * 0.22) })
-    : last.x + last.w < w * 0.7 ? { x: (last.x + last.w + w) / 2, y: last.y + last.h * 0.35, r: r0 } : null
+  // The large thing: the middle and the radius of the largest circle that is free of cards and words, null where there is only a gap
+  let big = { x: 0, y: 0, r: 0 }
+  for (let py = 0; py <= h; py += 20) for (let px = 0; px <= w; px += 20) {
+    const r = Math.min(at.away(px, py), at.near(px, py).far, px, w - px, py, h - py)
+    if (r > big.r || (r === big.r && px > big.x)) big = { x: px, y: py, r }
+  }
+  if (big.r < 100) big = null
 
   // Sky, the sun with its glow, clouds that are lit from below
-  const sun = big ?? { x: w * 0.8, y: size * 0.6, r: r0 }, sky = sun.y + sun.r * 0.4
+  const sun = big ? { ...big, r: Math.min(size * 0.13, big.r * 0.7) } : { x: w * 0.8, y: size * 0.6, r: size * 0.13 }, sky = sun.y + sun.r * 0.4
   x.fillStyle = "#14212c"
   x.fillRect(0, 0, w, h)
   const glow = x.createRadialGradient(sun.x, sun.y, sun.r * 0.8, sun.x, sun.y, size * 0.95)
@@ -171,10 +177,10 @@ function ground(x, at) {
   x.fillStyle = "#0a1218"
   x.fill(tall)
 
-  calm("#101c25", last ? 60 : 300, 0.85)
+  calm("#101c25", at.cards.length ? 60 : Math.min(300, big ? big.r * 1.6 : 100), 0.85)
 
   // The hut, over the veil
-  const hut = big ? { x: big.x - big.r * 1.1, y: big.y + big.r * 1.25, s: big.r * 0.48 } : { x: w * 0.4, y: h - 20, s: 36 }
+  const hut = big ? { x: sun.x - sun.r * 0.8, y: sun.y + sun.r * 1.25, s: sun.r * 0.48 } : { x: w * 0.4, y: h - 20, s: 36 }
   const shape = (color, points) => {
     x.fillStyle = color
     x.beginPath()
@@ -238,11 +244,14 @@ function ground(x, at) {
   }
 
   // Heaps: a great one with its top in the free place, others cut by the edges, and so on down a tall picture
-  // The large thing, r is its measure: on the free side without cards, else in the empty last place of the grid, else nowhere
-  const last = at.cards[at.cards.length - 1], end = at.title.x + at.title.w, r0 = size * 0.13
-  const big = !last ? (w > h ? { x: end + (w - end) * 0.65, y: h * 0.45, r: Math.min(r0, (w - end) * 0.22) } : { x: w * 0.68, y: at.title.y * 0.5, r: Math.min(r0, at.title.y * 0.22) })
-    : last.x + last.w < w * 0.7 ? { x: (last.x + last.w + w) / 2, y: last.y + last.h * 0.35, r: r0 } : null
-  const heaps = [big ? { x: big.x, y: big.y + big.r * 0.7, r: big.r * 2.8 } : { x: w * 0.77, y: h * 0.76, r: size * 0.36 }, { x: w * 0.42, y: h, r: size * 0.2 }]
+  // The large thing: the middle and the radius of the largest circle that is free of cards and words, null where there is only a gap
+  let big = { x: 0, y: 0, r: 0 }
+  for (let py = 0; py <= h; py += 20) for (let px = 0; px <= w; px += 20) {
+    const r = Math.min(at.away(px, py), at.near(px, py).far, px, w - px, py, h - py)
+    if (r > big.r || (r === big.r && px > big.x)) big = { x: px, y: py, r }
+  }
+  if (big.r < 100) big = null
+  const heaps = [big ? { x: big.x, y: big.y + big.r * 0.6, r: big.r * 2.1 } : { x: w * 0.77, y: h * 0.76, r: size * 0.36 }, { x: w * 0.42, y: h, r: size * 0.2 }]
   for (let y = 0, i = 0; y < h; y += size * 0.45, i++) heaps.push({ x: i % 2 ? w : 0, y, r: size * (0.3 + at.random() * 0.2) }, { x: w * 0.5, y: y + size * 0.1, r: size * 0.16 })
   const heapAt = (px, py) => Math.max(0, ...heaps.map((p) => 1 - Math.hypot(px - p.x, py - p.y) / p.r))
 
@@ -250,7 +259,7 @@ function ground(x, at) {
   const rows = Math.ceil(h / (a / 2)) + 14, cols = Math.ceil(w / (a * 2)) + 2
   x.lineWidth = Math.max(1.5, 0.6 / scale)
   for (let r = 0; r < rows; r++) for (let c = -1; c < cols; c++) {
-    const px = c * a * 2 + (r % 2) * a, py = r * a / 2, far = Math.min(at.away(px, py), at.away(px, py - 100), at.away(px, py - 200)), calm = Math.min(1, Math.max(0, far - 20) / (last ? 80 : 220))
+    const px = c * a * 2 + (r % 2) * a, py = r * a / 2, far = Math.min(at.away(px, py), at.away(px, py - 100), at.away(px, py - 200)), calm = Math.min(1, Math.max(0, far - 20) / (at.cards.length ? 80 : Math.min(220, big ? big.r : 80)))
     const near = heapAt(px, py), heap = near * calm, luck = at.random()
     block(px, py, (4 + luck * 16) * (0.2 + calm * 0.8) + heap * 190 + heap * luck * 40, calm > 0.3 && near > 0.62 + luck * 0.3 ? clay : paper)
   }

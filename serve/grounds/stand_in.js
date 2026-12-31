@@ -141,7 +141,8 @@ var ground$begin = (() => {
   try { performance.now = () => ++ticks * 997 } catch { /* then it stays */ }
   // the first two are the same but for the moment: they must ask for the same. All in one go: the page has loaded when they are over
   const RUNS = [[1600, 1000, 0.2, 7], [1600, 1000, 0.2, 7], [1600, 1000, 2, 7], [1200, 1400, 1, 11], [1600, 6000, 1, 12],
-    [1600, 860, 1, 13, [[96, 78, 981, 672], [96, 784, 150, 36], [1034, 784, 470, 36]]], [1200, 1500, 1, 14, [[72, 652, 1022, 711], [72, 1406, 186, 45], [545, 1406, 583, 45]]]]
+    [1600, 997, 1, 13, [[96, 67, 663, 296], [96, 359, 1235, 237], [96, 620, 1080, 247], [96, 921, 150, 36], [1034, 921, 470, 36]]],
+    [1200, 2007, 1, 14, [[72, 341, 455, 52], [72, 431, 1056, 1222], [72, 1711, 1001, 135], [72, 1913, 186, 45], [545, 1913, 583, 45]]]]
   function run(make, i) {
     const [w, h, scale, seed, report] = RUNS[i], at = places(w, h, scale, seed, report), canvas = { width: Math.round(w * scale), height: Math.round(h * scale) }, { x, seen } = context(canvas, [scale, 0, 0, scale, 0, 0]), began = clock()
     const tell = (what) => say("basalt-touched " + JSON.stringify({ run: i, w, h, cards: at.cards.length, ms: Math.round(clock() - began), read, ...what }))
