@@ -45,16 +45,21 @@ function Scroller({ writing, mark, children, className }: { writing: boolean; /*
 export function Output({ kind, side, view, width, title, zoom, roomy = false }: { kind: Kind; side: Side; view: View; width: Width; title: string; zoom?: number; /** It has the whole window. */ roomy?: boolean }) {
   const writing = !isOver(side.state) && side.state !== "checks", code = useMemo(() => codeOf(side.text, kind, writing), [side.text, kind, writing])
   const fault = useMemo(() => (kind === "svg" && !writing && code ? fileFault(code) : ""), [kind, writing, code])
-  // while a retry has no file yet, that of the try before is what there is
-  const n = side.earlier.length, last = n ? side.earlier[n - 1].text : "", before = useMemo(() => (last ? codeOf(last, kind, false) : ""), [last, kind]), old = writing || !side.text.trim() ? before : ""
-  // the newest try that was seen stays to be seen until a newer one shows something; those between are drawn unseen
-  const [stood, setStood] = useState({ go: side.go, at: code ? n : Math.max(0, n - 1) })
-  if (stood.go !== side.go) setStood({ go: side.go, at: code ? n : Math.max(0, n - 1) })
-  const from = Math.min(stood.at, n), onSeen = useCallback((at: number) => setStood((s) => (at > s.at ? { ...s, at } : s)), []), late = !!code && !writing && from < n
-  useEffect(() => { if (!late) return; const t = setTimeout(() => onSeen(n), 2500); return () => clearTimeout(t) }, [late, n, onSeen])          // one that never shows anything is shown as that
-  const sheets = useMemo(() => { const all = side.earlier.slice(from).map((t, k) => ({ at: from + k, code: codeOf(t.text, kind, false) })).filter((t) => t.code); return code || !all.length ? [...all, { at: n, code }] : all }, [side.earlier, from, n, kind, code])
+  // while a retry has no file yet, what there was before it is what there is
+  const n = side.earlier.length, last = side.drawn ?? (n ? side.earlier[n - 1].text : ""), before = useMemo(() => (last ? codeOf(last, kind, false) : ""), [last, kind]), old = writing || !side.text.trim() ? before : ""
+  // The newest sheet that was seen stays to be seen until a newer one shows something; those between are drawn unseen. Each has its number: that of its try, and a half more when that try had one before it.
+  const top = side.drawn === undefined ? n : n + 0.5, [stood, setStood] = useState({ go: side.go, at: code ? top : Math.max(0, n - 1) })
+  if (stood.go !== side.go) setStood({ go: side.go, at: code ? top : Math.max(0, n - 1) })
+  const from = !code && n && stood.at >= top ? Math.ceil(top) - 1 : Math.min(stood.at, top), onSeen = useCallback((at: number) => setStood((s) => (at > s.at ? { ...s, at } : s)), []), late = !!code && !writing && from < top
+  useEffect(() => { if (!late) return; const t = setTimeout(() => onSeen(top), 2500); return () => clearTimeout(t) }, [late, top, onSeen])          // one that never shows anything is shown as that
+  const sheets = useMemo(() => {
+    const texts = side.earlier.map((t) => t.text), first = Math.floor(from)
+    if (side.drawn !== undefined) texts.push(side.drawn)
+    const all = from === top ? [] : texts.slice(first).map((t, k) => ({ at: k ? first + k : from, code: codeOf(t, kind, false) })).filter((t) => t.code)
+    return code || !all.length ? [...all, { at: top, code }] : all
+  }, [side.earlier, side.drawn, from, top, kind, code])
   const [part, setPart] = useState<"file" | "changes">("file"), patched = side.by === "patch" && !!code && !!before
-  const coming = useMemo(() => (view === "code" && writing && !code ? changesOf(side.patch) : []), [view, writing, code, side.patch])
+  const coming = useMemo(() => (view === "code" && writing && !code && side.by !== "file" ? changesOf(side.patch) : []), [view, writing, code, side.by, side.patch])
   const lines = useMemo(() => (view !== "code" ? null : coming.length ? coming : patched && part === "changes" ? shortened(diffLines(before, code)) : null), [view, code, coming, patched, part, before])
   if (kind === "text" || (!code && !old && (!writing || side.text.length > 400))) {
     return (
@@ -83,7 +88,7 @@ export function Output({ kind, side, view, width, title, zoom, roomy = false }: 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
-        {sheets.map((t, k) => <Sheet key={`${side.go}.${t.at}`} at={t.at} onSeen={onSeen} source={t.code} writing={writing && t.at === n} picture={kind === "svg"} width={width} zoom={zoom} title={t.at === n ? title : `${title}, try ${t.at + 1}`} className={cn("absolute inset-0", k > 0 && "opacity-0")} />)}
+        {sheets.map((t, k) => <Sheet key={`${side.go}.${t.at}`} at={t.at} onSeen={onSeen} source={t.code} writing={writing && t.at === top} picture={kind === "svg"} width={width} zoom={zoom} title={t.at === top ? title : `${title}, try ${Math.floor(t.at) + 1}`} className={cn("absolute inset-0", k > 0 && "opacity-0")} />)}
       </div>
       {fault ? <p role="status" className="line-clamp-2 border-t border-line px-3 py-1.5 text-xs text-warn" title={fault}>It would not open as a file of its own: {fault}</p> : null}
     </div>

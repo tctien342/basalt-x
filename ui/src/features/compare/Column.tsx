@@ -73,14 +73,14 @@ const FAULTS: Record<Fault["kind"], string> = { none: "There is nothing to show 
 const TONE = { once: "ok", mended: "warn", partly: "neutral", faulty: "err" } as const
 /** What the check of a page or drawing found, and its tries to look at. Facts only: whether it is good is for the reader to say. */
 export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: number): void }) {
-  const verdict = verdictOf(side), n = side.earlier.length, { check, by, places } = atTry(side, at), faults = check?.errors ?? [], notes = check?.notes ?? [], count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+  const verdict = verdictOf(side), n = side.earlier.length, { check, by, places, leftOut } = atTry(side, at), faults = check?.errors ?? [], notes = check?.notes ?? [], count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
   if (!verdict && !n) return null
   return (
     <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-line py-1 pr-1.5 pl-3 text-sm">
       {verdict ? <Status tone={TONE[verdict.end]} className="font-medium">{verdict.said}</Status> : <span className="text-fg-3">The try before was faulty</span>}
       {verdict?.because ? <span className="text-fg-2">It {verdict.because}</span> : null}
       {check && !check.browser ? <span className="text-fg-3">Not checked in a browser</span> : null}
-      {places ? <span className="num text-fg-3">{placesSaid(places)}</span> : by === "file" && check ? <span className="text-fg-3">Written again in full</span> : null}
+      {places ? <span className="num text-fg-3">{placesSaid(places, leftOut)}</span> : by === "file" && check ? <span className="text-fg-3">Written again in full</span> : null}
       <span className="ml-auto flex items-center gap-1.5">
         {faults.length || notes.length ? (
           <Pop className="max-h-96 w-96 overflow-y-auto p-3.5" trigger={<Button size="sm" variant="ghost" className={cn(faults.length && "text-err")}>{faults.length ? count(faults.length, "error") : count(notes.length, "note")}</Button>}>
