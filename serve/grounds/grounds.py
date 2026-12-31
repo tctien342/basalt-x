@@ -16,7 +16,8 @@ from serve.train.manager import Conflict
 from serve.train.store import Invalid
 
 GUIDE = Path(__file__).parent / "guide.md"
-MENDINGS = 2                                        # for one wish
+TRIES, TRIES_MOST = 5, 10                           # mendings for one wish, until the owner sets another number
+BROKEN = {"script", "time", "none"}                 # faults of a version that does not draw at all
 ATTEMPTS, AGAIN_S = 3, 5.0                          # an engine that fails to answer
 LOOK_S = 0.5                                        # how often what must wait is looked at
 MOST, PROMPT_MAX, NAME_MAX, CODE_MAX = 100, 4000, 60, 200_000
@@ -25,6 +26,7 @@ BUSY, OWN = ("waiting", "writing", "checking", "mending"), ("hand", "back")
 TOOLS = ("skills",)                                 # of the alias's: what it knows may be read; notes, knowledge, the web, folders and scripts stay off
 KINDS = re.compile(r"[a-z]{1,20}")
 WHOLE = "Answer with the whole code in one code block."
+BEFORE = "Earlier tries had these faults, keep clear of them too:\n{}\n\n"
 CHANGE = "Change the picture: {}\n\nChange only what this needs. {}"
 
 
@@ -39,6 +41,18 @@ def _words(value, field: str, most: int, needed: bool = True) -> str:
     return value.strip()
 
 
+def _tries(asked: dict) -> int | None:
+    n = asked.get("tries")
+    if n is not None and (type(n) is not int or not 0 <= n <= TRIES_MOST):
+        raise Invalid({"tries": f"a whole number from 0 to {TRIES_MOST}"})
+    return n
+
+
+def _marks(v: dict) -> set[tuple]:
+    """Its faults, the same for the same fault at another place or with other figures."""
+    return {(f["kind"], re.sub(r"\d+", "", f["text"])) for f in v["faults"]}
+
+
 def _only(asked: dict, *names: str) -> None:
     if wrong := set(asked) - {*names}:
         raise Invalid({sorted(wrong)[0]: "there is no such field"})
@@ -46,7 +60,7 @@ def _only(asked: dict, *names: str) -> None:
 
 class Grounds:
     """`check`: grounds.check.Check. `job`: who writes them (serve/helper.py), for a ground that names nobody. A ground is a dict as the store keeps it; `task` is what the model is to do: {"kind": "write" | "change" | "mend", "by": "patch" | "file", "on": the version
-    it begins from or None, "since", "failed": how often the engine did not answer, "not_before"}."""
+    it begins from or None, "since", "failed": how often the engine did not answer, "not_before"}. `begun`: the versions behind that number belong to the last wish."""
 
     def __init__(self, store, center, check, job, clock=time.time):
         self.store, self.center, self.check, self.job, self.clock = store, center, check, job, clock
@@ -111,7 +125,14 @@ class Grounds:
         """The newest version, but not one of the model with faults or not yet looked at while there is another."""
         last = g["versions"][-1] if g["versions"] else None
         good = [v for v in g["versions"] if v["by"] in OWN or v["sound"] is not False and not (v is last and g["state"] == "checking")]
-        return good[-1] if good else last
+        return good[-1] if good else _best(g["versions"]) if last else None
+
+    def _most(self, g: dict) -> int:
+        return self.store.setting("tries", TRIES) if g.get("tries") is None else g["tries"]
+
+    def _setting(self) -> dict:
+        writer, missing = self._writer()
+        return {"alias": self.job.choice(), "writer": writer, "gone": missing is not None, "tries": self.store.setting("tries", TRIES)}
 
     def _why(self, g: dict) -> str | None:
         if g["state"] not in ("waiting", "writing", "mending"):
@@ -133,7 +154,7 @@ class Grounds:
     def _row(self, g: dict) -> dict:
         run, now = self.run if self.run is not None and self.run.id == g["id"] else None, self._current(g)
         writer, missing = self._writer(g)
-        return {**{k: g[k] for k in ("id", "name", "prompt", "alias", "state", "error", "wish", "mended", "at", "changed")}, "why": self._why(g), "writer": writer, "missing": missing, "written": len(run.text) if run else 0,
+        return {**{k: g[k] for k in ("id", "name", "prompt", "alias", "state", "error", "wish", "mended", "at", "changed")}, "why": self._why(g), "writer": writer, "missing": missing, "tries": self._most(g), "written": len(run.text) if run else 0,
                 "thought": run.thought if run else 0, "version": now and now["number"], "look": now is not None and now["by"] == "model" and not now["seen"] and g["state"] not in BUSY}
 
     def _add(self, g: dict, by: str, asked: str, code: str, **more) -> dict:
@@ -149,11 +170,24 @@ class Grounds:
     def list(self) -> dict:
         with self.cv:
             rows = sorted(map(self._row, self.all.values()), key=lambda r: -r["at"])
-            (writer, missing), choice = self._writer(), self.job.choice()
-            shown = {"grounds": rows, "alias": choice, "writer": writer, "missing": missing}
+            shown = {"grounds": rows, "setting": self._setting()}
             if shown != self.told:
                 self.told, self.seq = shown, self.seq + 1
             return {**shown, "seq": self.seq}
+
+    def set(self, asked: dict) -> dict:
+        _only(asked, "alias", "tries")
+        tries = _tries(asked)
+        if not asked or "tries" in asked and tries is None:
+            raise Invalid({"tries": "alias or tries"})
+        if "alias" in asked:
+            if asked["alias"] is not None:
+                self._served(asked["alias"])
+            self.job.choose(asked["alias"])
+        with self.cv:
+            if tries is not None:
+                self.store.set("tries", tries)
+            return self._setting()
 
     def get(self, ident: str) -> dict:
         with self.cv:
@@ -169,14 +203,14 @@ class Grounds:
             return {**v, "code": self.store.code(ident, n)}
 
     def add(self, asked: dict) -> dict:
-        _only(asked, "prompt", "alias", "name")
+        _only(asked, "prompt", "alias", "name", "tries")
         prompt, alias, name = _words(asked.get("prompt"), "prompt", PROMPT_MAX), asked.get("alias"), asked.get("name")
         name = None if name is None else _words(name, "name", NAME_MAX)
         self._served(alias)
         with self.cv:
             if len(self.all) >= MOST:
                 raise Conflict(f"there are {MOST} backgrounds already: delete one first")
-            g = {"id": secrets.token_hex(6), "name": name or _short(prompt), "named": name is not None, "prompt": prompt, "alias": alias, "wish": prompt, "mended": 0, "at": self.clock(), "versions": []}
+            g = {"id": secrets.token_hex(6), "name": name or _short(prompt), "named": name is not None, "prompt": prompt, "alias": alias, "tries": _tries(asked), "wish": prompt, "mended": 0, "begun": 0, "at": self.clock(), "versions": []}
             self._task(g, "write", "file", None)
             self.all[g["id"]] = g
             self._save(g)
@@ -194,7 +228,7 @@ class Grounds:
             if code is not None:
                 self._by_hand(g, code)
             now = self._current(g)
-            g.update(wish=wish, mended=0, **({} if now else {"prompt": wish}))
+            g.update(wish=wish, mended=0, begun=len(g["versions"]), **({} if now else {"prompt": wish}))
             self._task(g, *(("change", "patch", now["number"]) if now else ("write", "file", None)))
             self._save(g)
             return self.get(ident)
@@ -210,9 +244,10 @@ class Grounds:
         return True
 
     def save(self, ident: str, asked: dict) -> dict:
-        _only(asked, "code", "name", "alias")
+        _only(asked, "code", "name", "alias", "tries")
         if not asked:
-            raise Invalid({"code": "code, name or alias"})
+            raise Invalid({"code": "code, name, alias or tries"})
+        tries = _tries(asked)
         self._served(asked.get("alias"))
         name = _words(asked["name"], "name", NAME_MAX) if "name" in asked else None
         with self.cv:
@@ -223,6 +258,30 @@ class Grounds:
                 g.update(name=name, named=True)
             if "alias" in asked:
                 g["alias"] = asked["alias"]
+            if "tries" in asked:
+                g["tries"] = tries
+            self._save(g)
+            return self.get(ident)
+
+    def mend(self, ident: str, asked: dict) -> dict:
+        """Go on mending, or with what the engine did not answer."""
+        _only(asked, "tries")
+        tries = _tries(asked)
+        with self.cv:
+            g = self._free(ident)
+            now, over = self._current(g), g["state"] in ("failed", "stopped")
+            mine = [v for v in g["versions"][g.get("begun", 0):] if v["by"] == "model"] if over else []
+            if over and mine and mine[-1]["sound"] is None:
+                g.update(state="checking", why=None, error=None)
+            elif over and not mine:
+                self._task(g, *(g["task"][k] for k in ("kind", "by", "on")))
+            elif over and all(v["faults"] for v in mine) or now is not None and now["faults"]:
+                if not mine:
+                    g["begun"] = now["number"] - 1
+                self._mending(g)
+            else:
+                raise Conflict("there is nothing to mend")
+            g.update(mended=int(g["state"] == "mending"), **({} if tries is None else {"tries": tries}))
             self._save(g)
             return self.get(ident)
 
@@ -254,7 +313,7 @@ class Grounds:
             if rows:
                 now.update(sound=False, faults=[*now["faults"], *(fault(f["kind"], " ".join(f["text"].split())[:FAULT_MAX], f.get("line")) for f in rows)][:FAULTS_MAX])
                 if now["by"] == "model" and g["state"] == "done":
-                    self._faulty(g, now)
+                    self._faulty(g)
             self._save(g)
             return self.get(ident)
 
@@ -346,8 +405,19 @@ class Grounds:
                 messages[-1]["content"] += f"\n\nChanged since: {g['wish']}"
             lines = code.split("\n")
             ask = checks.mending({"errors": [{**f, "source": lines[f["line"] - 1].strip()[:200] if f["line"] and f["line"] <= len(lines) else "", "line": f["line"] if f["line"] and f["line"] <= len(lines) else None} for f in on["faults"]]},
-                                 patches.HOW if task["by"] == "patch" else WHOLE)
+                                 patches.HOW if task["by"] == "patch" else self._before(g, on) + WHOLE)
         return [*messages, {"role": "assistant", "content": checks.fenced(code, "js")}, {"role": "user", "content": ask}]
+
+    @staticmethod
+    def _before(g: dict, on: dict) -> str:
+        """The faults of this wish's other versions, each once, for a mending that begins anew."""
+        seen, rows = _marks(on), []
+        for v in reversed(g["versions"][g.get("begun", 0):]):
+            for f in v["faults"]:
+                if (mark := next(iter(_marks({"faults": [f]})))) not in seen:
+                    seen.add(mark)
+                    rows.append(f"- {f['text']}")
+        return BEFORE.format("\n".join(rows[:FAULTS_MAX])) if rows else ""
 
     def _ask(self, g: dict, run: Run) -> str:
         """The finish of the answer; its text is in `run`."""
@@ -388,24 +458,32 @@ class Grounds:
         if first and not g["named"] and (m := re.match(r"\s*//[ \t]*(\S.{0,59}?)[ \t]*\n", code)):
             g["name"] = m[1]
         g["state"] = "checking"
-        self._add(g, "model", "Mending" if task["kind"] == "mend" else g["wish"], code, alias=alias)
+        self._add(g, "model", "Mending" if task["kind"] == "mend" else g["wish"], code, alias=alias, on=task["on"])
 
     def _again(self, g: dict, wrong: dict) -> None:
         """There is no code to mend: asked once more for the same, as long as there are mendings left."""
-        if g["mended"] >= MENDINGS:
+        if g["mended"] >= self._most(g):
             return self._fail(g, wrong)
         g["mended"] += 1
         g["state"], g["task"]["by"] = "mending", "file"
 
-    def _faulty(self, g: dict, v: dict) -> None:
-        if g["mended"] >= MENDINGS:
-            return self._fail(g, v["faults"][0])
+    def _faulty(self, g: dict) -> None:
+        if g["mended"] >= self._most(g):
+            return self._fail(g, _best(g["versions"][g.get("begun", 0):])["faults"][0])
         g["mended"] += 1
-        self._task(g, "mend", "patch", v["number"])
+        self._mending(g)
+
+    def _mending(self, g: dict) -> None:
+        """From the best version of this wish. By a patch, but whole when one did not help: none twice for the same version, nor after one that left a fault as it was."""
+        rows = g["versions"][g.get("begun", 0):]
+        best, last = _best(rows), rows[-1]
+        was = next((v for v in rows if v["number"] == last.get("on")), None)
+        stuck = any(v.get("on") == best["number"] for v in rows) or was is not None and _marks(was) & _marks(last)
+        self._task(g, "mend", "file" if stuck else "patch", best["number"])
 
     @staticmethod
     def _fail(g: dict, wrong: dict) -> None:
-        g.update(state="failed", why="faulty", error=f"Still faulty after {MENDINGS} mendings: {wrong['text']}")
+        g.update(state="failed", why="faulty", error=f"{f'Still faulty after {g['mended']} mending{'s' * (g['mended'] != 1)}' if g['mended'] else 'Faulty'}: {wrong['text']}")
 
     def _look(self, g: dict) -> None:
         with self.cv:
@@ -419,10 +497,15 @@ class Grounds:
                 return
             v.update(sound=sound, faults=faults[:FAULTS_MAX])
             if sound is False and v["by"] == "model":
-                self._faulty(g, v)
+                self._faulty(g)
             else:
                 g.update(state="done", why=None, error=None)
             self._save(g)
+
+
+def _best(rows: list[dict]) -> dict:
+    """Without faults, else one that draws, with the fewest of them; the newest of several."""
+    return min(rows, key=lambda v: (v["sound"] is False, any(f["kind"] in BROKEN for f in v["faults"]), len(v["faults"]), -v["number"]))
 
 
 def _short(prompt: str) -> str:

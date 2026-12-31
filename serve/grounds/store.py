@@ -22,6 +22,16 @@ class Store:
         self.db.execute("CREATE TABLE IF NOT EXISTS grounds (id TEXT PRIMARY KEY, doc TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS codes (id TEXT NOT NULL, n INTEGER NOT NULL, code TEXT NOT NULL, PRIMARY KEY (id, n))")
 
+        self.db.execute("CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+    def setting(self, key: str, default):
+        with self.lock:
+            row = self.db.execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set(self, key: str, value) -> None:
+        self._all(("INSERT OR REPLACE INTO setting VALUES (?, ?)", (key, json.dumps(value))))
+
     def _all(self, *writes) -> None:
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")

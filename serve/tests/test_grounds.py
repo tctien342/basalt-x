@@ -58,7 +58,7 @@ class Written(Scripted):
         self.assertEqual((got["state"], got["name"], got["version"], got["look"]), ("waiting", "a harbour at dusk", None, False))
         got = self.over(got["id"])
         self.assertEqual((got["state"], got["name"], got["code"], got["look"], got["version"], got["mended"], got["written"], got["text"]), ("done", "Quiet harbour", CODE, True, 1, 0, 0, ""))
-        self.assertEqual({k: v for k, v in got["versions"][0].items() if k != "at"}, {"number": 1, "by": "model", "alias": "flash", "asked": "a harbour at dusk", "sound": True, "faults": [], "seen": False})
+        self.assertEqual({k: v for k, v in got["versions"][0].items() if k != "at"}, {"number": 1, "by": "model", "alias": "flash", "on": None, "asked": "a harbour at dusk", "sound": True, "faults": [], "seen": False})
         body = self.httpd.asked[0]
         self.assertEqual(sorted(body), ["messages", "model", "stream", "stream_options"])       # all else is the alias's own
         self.assertEqual((body["model"], body["messages"]), ("flash", [{"role": "system", "content": GUIDE.read_text()}, {"role": "user", "content": "a harbour at dusk"}]))
@@ -72,8 +72,7 @@ class Written(Scripted):
 
     def test_the_chosen_alias_writes(self):
         self.helper.save({"jobs": {"compare-backgrounds": "a"}})
-        rows = self.grounds.list()
-        self.assertEqual((rows["alias"], rows["writer"], rows["missing"]), ("a", "a", None))
+        self.assertEqual(self.grounds.list()["setting"], {"alias": "a", "writer": "a", "gone": False, "tries": 5})
         one = self.over(self.grounds.add({"prompt": "x"})["id"])
         self.assertEqual((one["alias"], one["writer"], one["versions"][0]["alias"], self.helper.shown()["jobs"][0]["last"]["by"]), (None, "a", "a", "a"))
         self.grounds.save(one["id"], {"alias": "b"})
@@ -81,11 +80,14 @@ class Written(Scripted):
         self.assertEqual((self.over(one["id"])["versions"][1]["alias"], self.httpd.asked[-1]["model"]), ("b", "b"))
         del self.names["a"], self.names["b"]                                    # both are gone: the base model, and it is said
         self.assertEqual([self.grounds.get(one["id"])[k] for k in ("alias", "writer", "missing")], ["b", "flash", "b"])
-        self.assertEqual([self.grounds.list()[k] for k in ("alias", "writer", "missing")], ["a", "flash", "a"])
+        self.assertEqual(self.grounds.list()["setting"], {"alias": "a", "writer": "flash", "gone": True, "tries": 5})
         self.grounds.change(one["id"], {"prompt": "z"})
         self.assertEqual((self.over(one["id"])["state"], self.httpd.asked[-1]["model"]), ("done", "flash"))
-        with self.assertRaises(module.Invalid):
-            self.helper.save({"jobs": {"compare-backgrounds": "@helper"}})
+        self.assertEqual(self.grounds.set({"alias": None, "tries": 2}), {"alias": None, "writer": "flash", "gone": False, "tries": 2})
+        self.fresh()
+        self.assertEqual((self.job.choice(), self.grounds.list()["setting"]["tries"]), (None, 2))
+        for wrong in ({}, {"tries": None}, {"tries": 11}, {"tries": True}, {"alias": "@helper"}, {"alias": 3}):
+            self.assertRaises(module.Invalid, self.grounds.set, wrong)
 
     def test_a_change_is_asked_for_as_a_patch(self):
         ident = self.over(self.grounds.add({"prompt": "a harbour"})["id"])["id"]
@@ -104,23 +106,59 @@ class Written(Scripted):
         self.assertIn("// by hand", self.httpd.asked[-1]["messages"][2]["content"])
         self.assertEqual((got["code"], got["mended"]), (CODE, 0))
 
-    def test_faults_are_mended_twice(self):
+    def test_faults_are_mended(self):
         bad = ANSWER.replace("x.stroke()", "foo()")
-        self.says(bad, change("  foo()", "  foo(1)"), change("  foo(1)", "  x.fill()"))
+        self.says(bad, change("  foo()", "  foo(1)"), ANSWER.replace("stroke", "fill"))
         got = self.over(self.grounds.add({"prompt": "a"})["id"])
         self.assertEqual((got["state"], got["mended"], [(v["sound"], v["asked"]) for v in got["versions"]]), ("done", 2, [(False, "a"), (False, "Mending"), (True, "Mending")]))
         self.assertIn("- foo is not defined (line 4: foo(1))", self.httpd.asked[-1]["messages"][-1]["content"])
-        self.says(change("  x.fill()", "  foo()"), change("  foo()", "  foo(1)"), change("  foo(1)", "  foo(2)"))
+        self.assertIn(module.WHOLE, self.httpd.asked[-1]["messages"][-1]["content"])                  # the patch left the fault as it was
+        self.says(change("  x.fill()", "  foo()"), change("  foo()", "  foo(1)"), bad)
+        self.grounds.set({"tries": 2})
         self.grounds.change(got["id"], {"prompt": "b"})
         got = self.over(got["id"])
-        self.assertEqual((got["state"], got["why"], got["version"], len(got["versions"])), ("failed", "faulty", 3, 6))         # the good one stays the current one
-        self.assertIn("foo is not defined", got["error"])
+        self.assertEqual((got["state"], got["why"], got["version"], len(got["versions"]), got["error"]), ("failed", "faulty", 3, 6, "Still faulty after 2 mendings: foo is not defined"))   # the good one stays the current one
+
+    def test_a_mending_begins_from_the_best_so_far(self):
+        kinds = {"x.one()": ["empty", "holes"], "x.two()": ["empty"], "x.three()": ["script"], "x.stroke()": []}
+        self.look = lambda code, stop=None: next((not k, [checks.fault(x, f"It is {x}") for x in k]) for c, k in kinds.items() if c in code)
+        self.fresh()
+        write = lambda what: ANSWER.replace("x.stroke()", what)      # noqa: E731
+        self.says(write("x.one()"), change("  x.one()", "  x.two()"), write("x.three()"), write("x.stroke()"))
+        self.grounds.set({"tries": 2})
+        got = self.over(self.grounds.add({"prompt": "a"})["id"])
+        self.assertEqual((got["state"], got["mended"], got["tries"], got["version"], got["error"]), ("failed", 2, 2, 2, "Still faulty after 2 mendings: It is empty"))       # the best is the current one
+        got = self.over(self.grounds.mend(got["id"], {"tries": 1})["id"])
+        self.assertEqual((got["state"], got["mended"], got["tries"], [v["on"] for v in got["versions"]]), ("done", 1, 1, [None, 1, 2, 2]))
+        asked = self.httpd.asked[-1]["messages"]
+        self.assertIn("x.two()", asked[2]["content"])
+        for said in ("It is empty", "keep clear of them too:\n- It is script\n- It is holes\n", module.WHOLE):
+            self.assertIn(said, asked[-1]["content"])
+        self.assertRaises(module.Conflict, self.grounds.mend, got["id"], {})
+
+    def test_no_tries_and_going_on(self):
+        self.says(ANSWER.replace("x.stroke()", "foo()"), ANSWER)
+        got = self.over(self.grounds.add({"prompt": "a", "tries": 0})["id"])
+        self.assertEqual((got["state"], got["mended"], got["version"], got["error"]), ("failed", 0, 1, "Faulty: foo is not defined"))
+        self.grounds.save(got["id"], {"tries": None})
+        self.assertEqual(self.grounds.mend(got["id"], {})["tries"], 5)
+        self.assertEqual(self.over(got["id"])["state"], "done")
+        self.httpd.say = lambda body: 400                                                   # an engine that refused
+        ident = self.over(self.grounds.add({"prompt": "a"})["id"])["id"]
+        self.httpd.say = lambda body: ("", ANSWER, "stop")
+        self.grounds.mend(ident, {})
+        self.assertEqual((self.over(ident)["state"], self.grounds.get(ident)["mended"]), ("done", 0))
+        self.grounds.save(ident, {"code": CODE + "\nfoo()"})                                 # by hand: when it is asked for
+        self.over(ident)
+        self.says(ANSWER)
+        self.grounds.mend(ident, {})
+        self.assertEqual((self.over(ident)["version"], self.grounds.get(ident)["code"]), (3, CODE))
 
     def test_an_answer_without_code(self):
         self.says("I cannot.", "```js\n" + CODE, ANSWER)
         got = self.over(self.grounds.add({"prompt": "a"})["id"])
         self.assertEqual((got["state"], got["mended"], len(got["versions"])), ("done", 2, 1))
-        self.says("no", "no", "no")
+        self.says(*["no"] * 6)
         got = self.over(self.grounds.add({"prompt": "a"})["id"])
         self.assertEqual((got["state"], got["version"], got["code"]), ("failed", None, None))
         self.httpd.say = lambda body: ("", ANSWER, "stop")
@@ -219,7 +257,7 @@ class Written(Scripted):
     def test_the_api(self):
         svc = types.SimpleNamespace(grounds=self.grounds)
         post = lambda path, **body: api.post(svc, "/v1/grounds" + path, body)        # noqa: E731
-        for body, field in (({}, "prompt"), ({"prompt": " "}, "prompt"), ({"prompt": "a", "alias": "zz"}, "alias"), ({"prompt": "a", "alias": 3}, "alias"), ({"prompt": "a", "name": ""}, "name"), ({"prompt": "a", "x": 1}, "x")):
+        for body, field in (({}, "prompt"), ({"prompt": " "}, "prompt"), ({"prompt": "a", "alias": "zz"}, "alias"), ({"prompt": "a", "alias": 3}, "alias"), ({"prompt": "a", "name": ""}, "name"), ({"prompt": "a", "x": 1}, "x"), ({"prompt": "a", "tries": 1.5}, "tries")):
             status, got = post("", **body)
             self.assertEqual((status, list(got["error"]["fields"])), (400, [field]))
         ident = post("", prompt="a")[1]["id"]
@@ -227,7 +265,7 @@ class Written(Scripted):
         self.assertEqual(api.get(svc, f"/v1/grounds/{ident}")[1]["code"], CODE)
         self.assertEqual(api.get(svc, f"/v1/grounds/{ident}/versions/1")[1]["code"], CODE)
         self.assertEqual([api.get(svc, "/v1/grounds" + p)[0] for p in ("", "/x", "/" + "0" * 12, f"/{ident}/versions/9")], [200, 404, 404, 404])
-        self.assertEqual([post(f"/{ident}/{x}", **b)[0] for x, b in (("back", {"version": 7}), ("save", {}), ("save", {"code": ""}), ("seen", {"version": 1, "faults": [{"kind": "A B", "text": "x"}]}), ("stop", {}), ("nothing", {}))], [400, 400, 400, 400, 409, 404])
+        self.assertEqual([post(f"/{ident}/{x}", **b)[0] for x, b in (("back", {"version": 7}), ("save", {}), ("save", {"code": ""}), ("seen", {"version": 1, "faults": [{"kind": "A B", "text": "x"}]}), ("stop", {}), ("mend", {}), ("nothing", {}))], [400, 400, 400, 400, 409, 409, 404])
         self.assertEqual(post(f"/{ident}/delete"), (200, {"id": ident, "deleted": True}))
         self.assertEqual(api.get(types.SimpleNamespace(grounds=None), "/v1/grounds")[0], 404)
 

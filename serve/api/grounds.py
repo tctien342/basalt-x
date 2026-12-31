@@ -1,10 +1,11 @@
 """The owner's backgrounds for the shared picture over HTTP (serve/grounds), guarded like /v1/comparisons. `get` and `post` take the shown Service and return (status, JSON). The whole
 contract: serve/grounds/README.md.
 
-    GET  /v1/grounds                         {grounds: [row], seq}, the newest first; cheap, to be asked again and again
+    GET  /v1/grounds                         {grounds: [row], setting, seq}, the newest first; cheap, to be asked again and again
     GET  /v1/grounds/<id>[/versions/<n>]     one with its current code and its versions; the code of a version
-    POST /v1/grounds                         {prompt, alias?, name?}: the model writes one
-    POST /v1/grounds/<id>/change | save | back | seen | stop | delete
+    POST /v1/grounds                         {prompt, alias?, name?, tries?}: the model writes one
+    POST /v1/grounds/setting                 {alias?, tries?} -> {alias, writer, gone, tries}
+    POST /v1/grounds/<id>/change | save | mend | back | seen | stop | delete
 
 400 with `error.fields` for bad input, 404 for what is not there, 409 for what cannot be done now."""
 from __future__ import annotations
@@ -19,7 +20,7 @@ OWN_WHAT = "backgrounds can be read and changed"
 OFF = "this server keeps no backgrounds"
 BODY_MAX = 1 << 20
 ONE = re.compile(r"/v1/grounds/([0-9a-f]{12})(?:/versions/(\d{1,6}))?")
-DO = re.compile(r"/v1/grounds/([0-9a-f]{12})/(change|save|back|seen|stop|delete)")
+DO = re.compile(r"/v1/grounds/([0-9a-f]{12})/(change|save|mend|back|seen|stop|delete)")
 
 
 def owns(path: str) -> bool:
@@ -48,6 +49,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         grounds = _grounds(svc)
         if path == PREFIX:
             return 200, grounds.add(req)
+        if path == PREFIX + "/setting":
+            return 200, grounds.set(req)
         if not (m := DO.fullmatch(path)):
             return _error(404, "not found")
         do = getattr(grounds, m[2])
