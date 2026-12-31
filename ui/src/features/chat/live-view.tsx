@@ -85,11 +85,12 @@ export function Stopped({ title, children, onRun }: { title: string; children: s
 }
 export const PageError = ({ children }: { children: string }) => <p role="status" className="line-clamp-2 border-t border-line px-3 py-1.5 font-mono text-xs text-warn [overflow-wrap:anywhere]" title={children}>{children}</p>
 
-/** Until something of the page can be seen: the end of its code, faint. A page begins with its styles, and an empty white sheet says nothing. */
+/** Until something of the page can be seen: the end of its code, faint. A page begins with its styles, and an empty white sheet says nothing. Whole lines only: so it is not laid out again with every piece that comes, and out of view not at all. */
 export function Cover({ source, gone }: { source: string; gone: boolean }) {
+  const end = source.lastIndexOf("\n"), lines = source.slice(0, end < 0 || source.length - end > 400 ? undefined : end).slice(-900)
   return (
-    <div aria-hidden="true" className={cn("pointer-events-none absolute inset-0 flex flex-col justify-end overflow-hidden bg-surface transition-opacity duration-200", gone && "opacity-0")}>
-      {gone ? null : <pre className="px-3 py-2 font-mono text-xs whitespace-pre-wrap text-fg-3 opacity-70 [mask-image:linear-gradient(transparent,#000_70%)] [overflow-wrap:anywhere]">{source.slice(-1600)}</pre>}
+    <div aria-hidden="true" className={cn("pointer-events-none absolute inset-0 flex flex-col justify-end overflow-hidden bg-surface contain-strict [content-visibility:auto] transition-opacity duration-200", gone && "opacity-0")}>
+      {gone ? null : <pre className="px-3 py-2 font-mono text-xs whitespace-pre-wrap text-fg-3 opacity-70 [mask-image:linear-gradient(transparent,#000_70%)] [overflow-wrap:anywhere]">{lines}</pre>}
     </div>
   )
 }

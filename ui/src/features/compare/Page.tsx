@@ -49,7 +49,7 @@ export function Page({ source, writing, kind, width, title, zoom = 1, large = fa
     <div className={cn("flex min-h-0 flex-col", className)}>
       {wants.length && shown ? <Wants hosts={wants} onAllow={() => run(true)} /> : null}
       <div ref={box} className="group/page relative min-h-0 flex-1 overflow-hidden bg-raised">
-        {grows ? <GrowingView ref={growing} source={source} writing={writing} picture={svg} width={width} title={title} paused={covered && !large} onSeen={() => setGrown(true)} /> : null}
+        {grows ? <GrowingView ref={growing} source={source} writing={writing} picture={svg} width={width} title={title} paused={!writing || (covered && !large)} onSeen={() => setGrown(true)} /> : null}
         {some ? null : <Cover source={source} gone={false} />}
         {shown?.url ? (
           <div aria-hidden={live || undefined} className={cn("absolute inset-0", svg && `${TILES} p-4`)}>
