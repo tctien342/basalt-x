@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-RUNS, LARGE = 5, 2                                  # of stand_in.js: how many, and the finished picture
+RUNS, LARGE = 7, 2                                  # of stand_in.js: how many, and the finished picture
 CORNERS = ("top left", "top right", "bottom right", "bottom left")
 # The names the code shall not have. The page's frame wraps it in the same way (grounds-api, part 4): the code begins in line 2.
 HIDDEN = "document, window, self, globalThis, fetch, XMLHttpRequest, WebSocket, importScripts, setTimeout, setInterval, requestAnimationFrame, postMessage"
@@ -72,7 +72,7 @@ class Check:
                 line = r["line"] - 1 if r["line"] and r["line"] > 1 else None
                 if r["error"] == "ReferenceError: ground is not defined":
                     return False, [fault("none", "There is no function ground(x, at) in the code")]
-                return False, [fault("script", f"{r['error']} (picture of {r['w']} x {r['h']})", line)]
+                return False, [fault("script", f"{r['error']} (picture of {r['w']} x {r['h']}{'' if r.get('cards', 1) else ', where at.cards is empty'})", line)]
         faults = []
         if any(r["words"] for r in runs):
             faults.append(fault("text", "It writes words. A background has none: take fillText and strokeText out"))
