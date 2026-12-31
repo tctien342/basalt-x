@@ -8,6 +8,7 @@ import { api, ApiError } from "@/api/client"
 import type { MetricsRequest, SlotRow } from "@/api/types"
 import { useEngine } from "@/app/engine"
 import { Page } from "@/app/page"
+import { Comes } from "@/components/motion/comes"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { LongList, type LongListHandle } from "@/components/ui/long-list"
@@ -24,7 +25,7 @@ import { useShortcuts } from "@/lib/useShortcuts"
 import { waitingOf } from "@/lib/waiting"
 import { Clients, FindBox, Restored, useFilters } from "./Filters"
 import { Spans } from "./Journey"
-import { ListBox, Older, useOlder } from "./List"
+import { ListBox, Older, useInSight, useOlder } from "./List"
 import { forget, MOST, newest as latest } from "./listed"
 import { Logo } from "./Logo"
 import { ranShort } from "@/features/thinking/modes"
@@ -46,7 +47,7 @@ interface Detail { id: string; rec: Rec | null; seen?: Seen }
 export default function RequestsPage() { return <Restored tab={TAB}><Requests /></Restored> }
 
 function Requests() {
-  const { id } = useParams(), navigate = useNavigate(), location = useLocation(), { asked, set, clear: showAll } = useFilters(TAB)
+  const { id: opened } = useParams(), navigate = useNavigate(), location = useLocation(), { asked, set, clear: showAll } = useFilters(TAB)
   const wide = useMediaQuery("(min-width: 48rem)"), { frame } = useEngine()
   const [view, setView] = useState<View>("conversation"), [clearing, setClearing] = useState(false)
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set())
@@ -69,11 +70,11 @@ function Requests() {
   const shown = feed.data?.groups ? all : filtered(within(all, kind, model), filter, query, base), n = filterCounts(within(every, kind, model, who)), kept = filterCounts(every), finished = kept.all - kept.running
   const to = (rid?: string) => ({ pathname: rid ? `/requests/${rid}` : "/requests", search: location.search })
 
-  // a wide screen has room for a reader, so it never stands empty
-  const newest = shown[0]?.id
+  // a wide screen has room for a reader, so it never stands empty: the newest opens by itself, at once and not only when the address has it
+  const newest = shown[0]?.id, id = opened ?? (wide ? newest : undefined)
   useEffect(() => {
-    if (wide && !id && newest) void navigate({ pathname: `/requests/${newest}`, search: location.search }, { replace: true })
-  }, [wide, id, newest, navigate, location.search])
+    if (wide && !opened && newest) void navigate({ pathname: `/requests/${newest}`, search: location.search }, { replace: true, state: { newest: true } })
+  }, [wide, opened, newest, navigate, location.search])
 
   const last = useRef<Detail | null>(null), rows = useRef<{ slots?: SlotRow[]; at: number }>({ at: 0 })
   useEffect(() => { rows.current = { slots, at: Date.now() } }, [slots])
@@ -96,7 +97,7 @@ function Requests() {
   const got = id && detail.data?.id === id ? detail.data : undefined
 
   const list = useRef<LongListHandle>(null)
-  useEffect(() => { if (id) list.current?.show(id) }, [id])
+  useInSight(TAB, list, id, shown.length > 0)
 
   const copy = async () => {
     if (!got?.rec) return
@@ -266,7 +267,8 @@ function Shortcuts() {
     <Popover.Root>
       <Popover.Trigger asChild><IconButton label="Keyboard shortcuts"><IconKeyboard /></IconButton></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} collisionPadding={8} className="z-50 w-72 hud hud-solid p-3 shadow-float animate-in fade-in-0 duration-100">
+        <Popover.Content align="end" sideOffset={6} collisionPadding={8} className="z-50 w-72 origin-(--radix-popover-content-transform-origin) hud hud-solid p-3 shadow-float">
+          <Comes kind="menu" />
           <p className="mb-2 font-medium">Keyboard shortcuts</p>
           <dl className="grid grid-cols-[3rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
             {KEYS.map(([key, what]) => (

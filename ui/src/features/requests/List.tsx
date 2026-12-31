@@ -1,8 +1,10 @@
 /** What the two lists have in common: their box, and the rows behind the last one. */
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode, type RefObject } from "react"
+import { useLocation } from "react-router"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import type { LongListHandle } from "@/components/ui/long-list"
 import { int } from "@/lib/format"
 import { have, MOST, older, type Listed } from "./listed"
 
@@ -13,6 +15,17 @@ export function ListBox({ late, children }: { late: boolean; children: ReactNode
       <div data-scroll className="h-full overflow-y-auto pb-16 [overflow-anchor:none]">{children}</div>
     </div>
   )
+}
+
+const sighted = new Map<string, string>()
+/** Scrolls the list to the row that was opened: not when it opened by itself, and not when one only comes back. `there`: the list has rows. */
+export function useInSight(tab: string, list: RefObject<LongListHandle | null>, id: string | undefined, there: boolean): void {
+  const itself = !!(useLocation().state as { newest?: boolean } | null)?.newest
+  useEffect(() => {
+    if (!id || !there || sighted.get(tab) === id) return
+    sighted.set(tab, id)
+    if (!itself) list.current?.show(id)
+  }, [tab, list, id, there, itself])
 }
 
 interface More { load(): void; asks: boolean; failed: boolean }

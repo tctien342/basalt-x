@@ -45,7 +45,7 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
   // with room for it the summary stays, and only the text below it scrolls
   const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} seen={seen} ended={ended} state={state} />
   return (
-    <article aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
+    <article data-still aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? summary : null}
       <Follow end={isLive(d)} back={isLive(d) ? "Newest" : undefined}>
         {tall ? null : summary}

@@ -117,9 +117,11 @@ class Placer {
     if (news) this.tops = topsOf(this.keys, this.memory.known, this.guess)
     return news
   }
+  /** How far the top of `a` is below that of `b`. A panel that is still coming in is drawn a little smaller, and all in it is told so. */
+  private below = (a: Element, b: Element) => (a.getBoundingClientRect().top - b.getBoundingClientRect().top) * (this.box.offsetHeight / this.box.getBoundingClientRect().height || 1)
   /** Where the view stands, counted from the top of the list. */
   private view() {
-    const from = this.box.getBoundingClientRect().top - this.list.getBoundingClientRect().top + this.under()
+    const from = this.below(this.box, this.list) + this.under()
     return { from, to: from - this.under() + this.box.clientHeight }
   }
   private under = () => this.box.querySelector<HTMLElement>("[data-over]")?.offsetHeight ?? 0
@@ -128,9 +130,9 @@ class Placer {
   private scrolled = () => {
     const { from } = this.view(), rows = [...this.list.children] as HTMLElement[]
     if (!this.keys.length || !this.box.clientHeight) return
-    const i = rowAt(this.tops, from), at = rows.find((r) => Number(r.dataset.i) === i), top = this.list.getBoundingClientRect().top
+    const i = rowAt(this.tops, from), at = rows.find((r) => Number(r.dataset.i) === i)
     // a list that begins with the newest stays at its beginning, so that one sees them come
-    this.memory.anchor = from <= 1 && !this.props().onStart ? null : { key: this.keys[i], by: from - (at ? at.getBoundingClientRect().top - top : this.tops[i]) }
+    this.memory.anchor = from <= 1 && !this.props().onStart ? null : { key: this.keys[i], by: from - (at ? this.below(at, this.list) : this.tops[i]) }
     this.look()
   }
   /** Draws other rows when the view needs them, says which one is at its top, and asks for more near the ends. */
@@ -154,7 +156,7 @@ class Placer {
     if (atEnd.has(box)) return toEnd(box)
     const i = anchor ? this.keys.indexOf(anchor.key) : -1
     if (!anchor || i < 0 || !box.clientHeight) return
-    const row = this.rowOf(anchor.key), at = row ? row.getBoundingClientRect().top - list.getBoundingClientRect().top : tops[i], off = at + anchor.by - this.view().from
+    const row = this.rowOf(anchor.key), at = row ? this.below(row, list) : tops[i], off = at + anchor.by - this.view().from
     if (Math.abs(off) > 0.5) box.scrollTop += off
   }
   /** The rows of `range` were drawn. */

@@ -122,9 +122,9 @@ it("with a log on the server: its counts, its filters, older ones on demand, and
   expect(screen.getByText(/^20 tokens, 0\.50 s$/)).toBeTruthy()
   fireEvent.click(screen.getByText("Show older")); await settle()
   expect(calls).toContain(`GET /api/monitor?limit=100&before=${records[0].started_at}`)
-  await pickOption(screen.getByLabelText("Kind of request"), "decision"); await settle()
+  await pickOption(screen.getByRole("combobox", { name: "Kind of request" }), "decision"); await settle()
   expect(calls.at(-1)).toBe("GET /api/monitor?limit=100&kind=decision")
-  await pickOption(screen.getByLabelText("Kind of request"), ""); await settle()
+  await pickOption(screen.getByRole("combobox", { name: "Kind of request" }), ""); await settle()
   expect(router.state.location.search).toBe("")                   // or the next list would begin with it
   cleanup(); records = kept; log = {}
 })
@@ -153,6 +153,26 @@ it("filters by client in the address; the old rows stay dimmed until the answer,
   await press(/^Pi/)
   expect(router.state.location.search).toBe("")
   cleanup(); records = kept; log = {}
+})
+
+it("is as it was left when one comes back: its filter and the opened request, but the newest again if that had opened by itself", async () => {
+  const kept = records
+  records = [rec("b1"), rec("b2"), rec("b3")]
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }, { path: "/else", element: <p>elsewhere</p> }], { initialEntries: ["/else"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  const go = async (to: string) => { await act(async () => { await router.navigate(to) }); await settle() }, at = () => router.state.location.pathname + router.state.location.search
+  await go("/requests/b2?show=failed"); await go("/else"); await go("/requests")
+  expect(at()).toBe("/requests/b2?show=failed")
+  fireEvent.click(await screen.findByText("Show all requests", undefined, { timeout: 4000 })); await settle()
+  await waitFor(() => expect(screen.getByRole("list", { name: "Requests, newest first" }).textContent).toContain("model-b1"), { timeout: 4000 })
+  await go("/else"); await go("/requests")
+  expect(at()).toBe("/requests/b2")
+  await go("/requests"); await go("/else")                         // the bare address, once there: the newest opens
+  records = [rec("b0"), ...records]
+  await go("/requests")
+  await waitFor(() => expect(screen.getByRole("list", { name: "Requests, newest first" }).textContent).toContain("model-b0"), { timeout: 4000 })
+  expect(at()).toMatch(/^\/requests\/b[01]$/)
+  cleanup(); records = kept
 })
 
 it("says which template led the thinking, with the tokens of each phase", async () => {

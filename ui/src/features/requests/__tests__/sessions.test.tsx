@@ -48,6 +48,15 @@ it("opens the latest conversation with its steps, and a call shows what it was g
   expect(screen.getByRole("link", { name: /question s2/ }).getAttribute("aria-current")).toBe("true")
 })
 
+it("asks for the conversations of one client, alias or state as the address says", async () => {
+  const where = await open("/requests/sessions/s1?who=codex&model=m&show=failed&find=question")
+  expect(calls.filter((u) => u.includes("sessions=")).at(-1)).toMatch(/find=question.*who=codex|who=codex.*find=question/)
+  expect(calls.filter((u) => u.includes("sessions=")).at(-1)).toMatch(/model=m.*state=failed|state=failed.*model=m/)
+  fireEvent.click(screen.getByRole("button", { name: /^All/ })); await settle()
+  expect(calls.filter((u) => u.includes("sessions=")).at(-1)).not.toContain("state=")
+  expect(where()).toBe("/requests/sessions/s1")
+})
+
 it("says when a conversation is gone, and why there are none", async () => {
   await open("/requests/sessions/old")
   expect(screen.getByText("This conversation is no longer kept")).toBeTruthy()

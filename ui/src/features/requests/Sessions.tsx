@@ -25,7 +25,7 @@ import { counts, endOf, isLive, named, sessionFacets, when, type Filter } from "
 import { Given, Output, Prose, SourceSwitch } from "./Content"
 import { givesBack } from "./kinds"
 import { Clients, FindBox, Restored, useFilters } from "./Filters"
-import { ListBox, Older, useOlder } from "./List"
+import { ListBox, Older, useInSight, useOlder } from "./List"
 import { MOST, newest as latest } from "./listed"
 import { Logo } from "./Logo"
 import { CallLine, OwnCalls } from "./OwnCalls"
@@ -36,11 +36,13 @@ import { Strip } from "./Strip"
 const PAGE = 60, TAB = "sessions"
 
 interface Detail { id: string; session: Session | null; turns: SessionTurn[]; more: boolean }
+/** The one that was read last, as far as it was read: who comes back to it asks only for what is new. */
+const last: { current: Detail | null } = { current: null }
 
 export default function SessionsPage() { return <Restored tab={TAB}><Sessions /></Restored> }
 
 function Sessions() {
-  const { session: id } = useParams(), { search } = useLocation(), navigate = useNavigate(), wide = useMediaQuery("(min-width: 48rem)"), { frame } = useEngine(), base = frame?.engine.model
+  const { session: opened } = useParams(), { search } = useLocation(), navigate = useNavigate(), wide = useMediaQuery("(min-width: 48rem)"), { frame } = useEngine(), base = frame?.engine.model
   const { asked, set, clear } = useFilters(TAB), find = asked.find.trim(), show: Filter = asked.show === "running" || asked.show === "failed" ? asked.show : "all"
   const ask = { find: find || undefined, who: asked.who || undefined, model: asked.model || undefined, state: show === "all" ? undefined : show }, about = JSON.stringify(ask)
   const running = useRef(false)
@@ -52,9 +54,10 @@ function Sessions() {
   const list = feed.data?.rows ?? [], newest = list[0]?.id, late = !!feed.data && feed.data.about !== about, groups = feed.data?.groups ?? [], n = sessionFacets(groups, asked)
   const more = useOlder(TAB, feed.data, (row: Session) => api.sessions({ limit: PAGE, ...ask, before: endOf(row) }).then((got) => ({ rows: got.sessions, more: got.more })), feed.refresh)
   const to = (sid?: string) => ({ pathname: sid ? `/requests/sessions/${sid}` : "/requests/sessions", search })
-  useEffect(() => { if (wide && !id && newest) void navigate({ pathname: `/requests/sessions/${newest}`, search }, { replace: true }) }, [wide, id, newest, search, navigate])
+  // a wide screen has room for one, so the newest opens by itself, at once and not only when the address has it
+  const id = opened ?? (wide ? newest : undefined)
+  useEffect(() => { if (wide && !opened && newest) void navigate({ pathname: `/requests/sessions/${newest}`, search }, { replace: true, state: { newest: true } }) }, [wide, opened, newest, search, navigate])
 
-  const last = useRef<Detail | null>(null)
   const detail = usePoll<Detail>("session", async () => {
     const ident = id as string, had = last.current?.id === ident ? last.current : null
     try {
@@ -82,7 +85,7 @@ function Sessions() {
   const back = () => void navigate(to())
   useShortcuts({ j: move(1), ArrowDown: move(1), k: move(-1), ArrowUp: move(-1), "/": (e) => { e.preventDefault(); document.getElementById("session-filter")?.focus() }, Escape: () => { if (!wide && id) back() } })
   const rows = useRef<LongListHandle>(null)
-  useEffect(() => { if (id) rows.current?.show(id) }, [id])
+  useInSight(TAB, rows, id, list.length > 0)
   const problem = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
 
   return (
@@ -159,7 +162,7 @@ function Reader({ d, base, stale, onEarlier }: { d: Detail & { session: Session 
   const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), head = <Head s={s} turns={turns} whole={!d.more} base={base} live={live} />
   const own = steps.filter((x) => x.kind === "own").length, client = steps.filter((x) => x.kind === "client").length
   return (
-    <article aria-label="Conversation" className="arrive flex min-h-0 flex-1 flex-col">
+    <article data-still aria-label="Conversation" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? head : null}
       <Follow end back="Newest">
         {tall ? null : head}
