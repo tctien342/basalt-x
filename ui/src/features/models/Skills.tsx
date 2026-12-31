@@ -8,12 +8,14 @@ import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Failure, failed, type Failed } from "@/components/ui/failure"
 import { Field, Input } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind, useKept } from "@/components/ui/find"
 import { Confirm, Menu, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { Select } from "@/components/ui/select"
 import { toast } from "@/components/ui/toast"
 import { bytes, int } from "@/lib/format"
 import { Clamp, Markdown } from "./bits"
-import { errorText, packs, pickNames, skillState, type Skill, type SkillChoice } from "./domain"
+import { errorText, originOf, packs, pickNames, skillState, skillTexts, type Skill, type SkillChoice } from "./domain"
 import { RUN_NAMES } from "./skillDraft"
 
 interface Added { added?: Skill[]; skill?: Skill; choices?: SkillChoice[]; truncated?: boolean; total?: number }
@@ -21,13 +23,13 @@ interface Added { added?: Skill[]; skill?: Skill; choices?: SkillChoice[]; trunc
 /** Add from skills.sh or GitHub. A repository with several skills asks which ones. */
 export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange(open: boolean): void; onAdded(ids: string[]): void }) {
   const [source, setSource] = useState(""), [skill, setSkill] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<Failed | null>(null)
-  const [found, setFound] = useState<Added | null>(null), [checked, setChecked] = useState<number[]>([])
+  const [found, setFound] = useState<Added | null>(null), [checked, setChecked] = useState<number[]>([]), find = useFind("skills to add", false)
 
   const send = async (pick?: string[]) => {
     setBusy(true); setError(null)
     try {
       const got = (await api.skills.add({ source: source.trim(), ...(skill.trim() ? { skill: skill.trim() } : {}), ...(pick ? { pick } : {}) })) as Added
-      if (got.choices) { setFound(got); setChecked(got.choices.map((_, i) => i)); return }
+      if (got.choices) { find.set(""); setFound(got); setChecked(got.choices.map((_, i) => i)); return }
       const added = got.added ?? (got.skill ? [got.skill] : [])
       toast(`Added ${added.length} ${added.length === 1 ? "skill" : "skills"} to the library`)
       setSource(""); setSkill(""); setFound(null)
@@ -41,7 +43,7 @@ export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; 
   }
   // The sheet may sit inside another form: React lets a submit bubble through the portal, which would save the alias too.
   const submit = (e: FormEvent) => { e.preventDefault(); e.stopPropagation(); if (found?.choices) void send(pickNames(found.choices, checked)); else void send() }
-  const choices = found?.choices
+  const choices = found?.choices, rows = (choices ?? []).map((c, i) => ({ c, i })).filter(({ c }) => find.hit([c.name, c.path, c.description])), seen = rows.map((r) => r.i)
 
   return (
     <Sheet open={open} onOpenChange={(o) => { if (!busy) { setError(null); onOpenChange(o) } }} title="Add from skills.sh" description="Downloads the skill and pins it to the commit it has now."
@@ -62,9 +64,11 @@ export function AddSkillSheet({ open, onOpenChange, onAdded }: { open: boolean; 
         {choices ? (
           <fieldset className="min-w-0">
             <legend className="mb-1 font-medium">{found.truncated ? `Showing ${choices.length} of ${int(found.total)} skills. Name one above to add it directly.` : `${choices.length} skills found. Choose which to add.`}</legend>
-            <label className="flex items-center gap-2 py-1.5 text-sm"><input type="checkbox" className="size-4 accent-fg" checked={checked.length === choices.length} onChange={(e) => setChecked(e.target.checked ? choices.map((_, i) => i) : [])} />Select all</label>
+            {choices.length > 10 ? <ListSearch find={find} label="Search these skills" shown={rows.length} of={choices.length} className="my-2" /> : null}
+            {rows.length ? <label className="flex items-center gap-2 py-1.5 text-sm"><input type="checkbox" className="size-4 accent-fg" checked={seen.every((i) => checked.includes(i))} onChange={(e) => setChecked(e.target.checked ? [...new Set([...checked, ...seen])].sort((a, b) => a - b) : checked.filter((i) => !seen.includes(i)))} />{find.on ? `Select these ${rows.length}` : "Select all"}</label>
+              : <NothingFound find={find} what="skill" className="py-6" />}
             <ul className="divide-y divide-line border-t border-line">
-              {choices.map((c, i) => (
+              {rows.map(({ c, i }) => (
                 <li key={`${c.path}-${c.name}`}>
                   <label className="flex items-start gap-2 py-2">
                     <input type="checkbox" className="mt-1 size-4 shrink-0 accent-fg" checked={checked.includes(i)} onChange={(e) => setChecked(e.target.checked ? [...checked, i] : checked.filter((x) => x !== i))} />
@@ -103,14 +107,27 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
     }
   }
   // one repository's skills stand together
-  const sorted = packs(skills).flatMap((p) => p.rows), used = sorted.filter((s) => s.users?.length)
+  const find = useFind("skills"), [from, setFrom] = useKept("skills from"), [by, setBy] = useKept("skills by"), counts = new Map<string, number>()
+  for (const s of skills) counts.set(originOf(s), (counts.get(originOf(s)) ?? 0) + 1)
+  const aliases = [...new Set(skills.flatMap((s) => s.users ?? []))].sort(), repos = [...counts].filter(([k]) => k && k !== "own").sort(([a], [b]) => a.localeCompare(b))
+  // what was picked may be gone by now: then it narrows nothing
+  const origin = counts.has(from) ? from : "", user = by === "none" || aliases.some((a) => `@${a}` === by) ? by : ""
+  const found = skills.filter((s) => find.hit(skillTexts(s)) && (!origin || originOf(s) === origin) && (!user || (user === "none" ? !s.users?.length : s.users?.includes(user.slice(1)))))
+  const showAll = () => { find.set(""); setFrom(""); setBy("") }
+  const sorted = packs(found).flatMap((p) => p.rows), used = sorted.filter((s) => s.users?.length)
   const groups = [{ title: "Used by aliases", rows: used }, { title: "In no alias yet", rows: sorted.filter((s) => !s.users?.length) }].filter((g) => g.rows.length)
   return (
     <>
       {skills.length === 0 ? (
         <Panel><Empty icon={<IconBook2 />} title="No skills in the library" action={<div className="flex flex-wrap justify-center gap-2"><Button onClick={() => edit("new")}><IconPencil />New skill</Button><Button onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button></div>}>Skills are instructions an alias can load, with scripts if you like: write one or add one, then attach it on the alias.</Empty></Panel>
       ) : (
-        <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <ListSearch find={{ ...find, on: find.on || !!origin || !!user }} label="Search skills" shown={found.length} of={skills.length} className="sm:w-96" />
+            {counts.size > 1 ? <Select aria-label="Where from" className="min-w-0 max-sm:flex-1 sm:w-52" value={origin} onChange={setFrom} options={[{ value: "", title: "From anywhere" }, ...(counts.has("own") ? [{ value: "own", title: `Yours (${counts.get("own")})` }] : []), ...repos.map(([k, n]) => ({ value: k, title: `${k} (${n})` }))]} /> : null}
+            {aliases.length ? <Select aria-label="Used by" className="min-w-0 max-sm:flex-1 sm:w-52" value={user} onChange={setBy} options={[{ value: "", title: "Used or not" }, { value: "none", title: "In no alias yet" }, ...aliases.map((a) => ({ value: `@${a}`, title: a }))]} /> : null}
+          </div>
+          {found.length ? null : <Panel><NothingFound find={find} what="skill" clear={origin || user ? showAll : undefined}>Names, descriptions, where they come from and the aliases that have them are searched.</NothingFound></Panel>}
           {groups.map((g) => (
             <section key={g.title} aria-label={g.title}>
               <h2 className="mb-2 text-sm font-medium text-fg-2">{g.title} <span className="num font-normal text-fg-3">{g.rows.length}</span></h2>

@@ -12,6 +12,7 @@ import { Rows } from "@/components/motion"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
+import { escEmpties, useKept } from "@/components/ui/find"
 import { Select } from "@/components/ui/select"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
@@ -42,7 +43,7 @@ interface Detail { id: string; rec: Rec | null; seen?: Seen }
 export default function RequestsPage() {
   const { id } = useParams(), navigate = useNavigate(), location = useLocation(), [params, setParams] = useSearchParams()
   const wide = useMediaQuery("(min-width: 48rem)"), { frame } = useEngine()
-  const [query, setQuery] = useState(""), [view, setView] = useState<View>("conversation"), [clearing, setClearing] = useState(false)
+  const [query, setQuery] = useKept("requests"), [view, setView] = useState<View>("conversation"), [clearing, setClearing] = useState(false)
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set())
   const base = frame?.engine.model, slots = frame?.slots, ended = frame?.requests
 
@@ -138,7 +139,7 @@ export default function RequestsPage() {
         {first && !wide ? first : wide || !id ? (
           <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
-              <SearchInput id="request-filter" label="Filter by question, model or id" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <SearchInput id="request-filter" label="Filter by question, model or id" count={query.trim() && feed.data ? `${int(shown.length)}${feed.data.more ? "+" : ""} found` : ""} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={escEmpties(query, () => setQuery(""))} />
               <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => pick("show", v === "all" ? "" : v)} options={[
                 { value: "all", label: "All", count: n.all }, { value: "running", label: "Running", count: n.running }, { value: "failed", label: "Failed", count: n.failed }]} />
               {kinds.length > 1 || models.length > 1 || kind || model ? (

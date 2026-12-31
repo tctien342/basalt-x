@@ -6,6 +6,7 @@ import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorTool
 import type { Tone } from "@/components/ui/badge"
 import { ledName, type Led } from "@/features/thinking/domain"
 import type { RanIn } from "@/features/thinking/modes"
+import { finder } from "@/lib/find"
 import { aliasName, duration, int, isNum, percent } from "@/lib/format"
 
 /** One record of /api/monitor; the text fields come with the detail only. */
@@ -283,8 +284,8 @@ export function facets(list: Counted[], kind: string, model: string): { kinds: [
 export const within = <T extends Counted>(list: T[], kind: string, model: string): T[] => list.filter((r) => (!kind || kindOf(r) === kind) && (!model || r.model === model))
 
 export function filtered(list: Rec[], filter: Filter, query: string, base?: string | null): Rec[] {
-  const q = query.trim().toLowerCase()
-  return list.filter((r) => passes[filter](r) && `${r.asked ?? ""} ${r.task ?? ""} ${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
+  const hit = finder(query)
+  return list.filter((r) => passes[filter](r) && hit([r.asked, r.task, aliasName(r.model, base), r.model, r.path, r.id]))
 }
 
 /* ---------- a request body that was cut short ---------- */

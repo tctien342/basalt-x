@@ -6,6 +6,7 @@ import { IconChevronRight, IconEraser, IconPlus, IconTrash } from "@tabler/icons
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { Field, Input, Textarea } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Confirm } from "@/components/ui/overlay"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
@@ -38,19 +39,23 @@ export function StatePanel({ of, title, mark, empty, typing, children }: { of: s
   }
   // what is being typed stays, also when a run took its entry away
   const rows: Entry[] = data ? [...data.entries, ...Object.keys(typed).filter((k) => !data.entries.some((e) => e.key === k)).map((key) => ({ key, bytes: 0, at: 0 }))] : []
+  // what is being typed is never hidden
+  const find = useFind(`state ${of}`, of === ALL), found = rows.filter((e) => typed[e.key] || find.hit([e.key, JSON.stringify(e.value)])), many = rows.length > 10 || find.on
   return (
     <Panel title={title} note={data?.entries.length ? `${data.entries.length === 1 ? "1 entry" : `${int(data.entries.length)} entries`}, ${size(data.bytes)} of ${bytes(data.max_bytes)}` : undefined}
       actions={data ? <>
         {adding ? null : <Button size="sm" onClick={() => setAdding({ key: "", text: "" })}><IconPlus />Add entry</Button>}
-        {data.entries.length ? <Button size="sm" variant="ghost" onClick={() => setClearing(true)}><IconEraser />Clear all</Button> : null}
+        {data.entries.length && !find.on ? <Button size="sm" variant="ghost" onClick={() => setClearing(true)}><IconEraser />Clear all</Button> : null}
       </> : undefined}>
       {children}
       {feed.error ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>{data ? "This is the last reading." : "The state did not load:"} {errorText(feed.error)}</ErrorNote></div> : null}
       {adding && data ? <Add value={adding} set={setAdding} taken={(k) => data.entries.some((e) => e.key === k)} save={async (key, value) => { await change({ set: { [key]: value } }); setAdding(null) }} /> : null}
+      {many ? <ListSearch find={find} label="Search entries" shown={found.length} of={rows.length} className="mb-3" /> : null}
       {!data ? feed.error ? null : <div aria-busy="true" className="grid gap-2"><Skeleton className="h-11" /><Skeleton className="h-11" /></div>
         : !rows.length ? <p className="text-sm text-pretty text-fg-3">{empty}</p>
-        : <ul aria-label={title} className="divide-y divide-line">{rows.slice(0, most).map((e) => <li key={e.key}><Row of={of} e={e} typed={typed[e.key]} type={(to) => type(e.key, to)} save={async (value) => { await change({ set: { [e.key]: value } }); type(e.key, null) }} remove={(value) => remove(e, value)} /></li>)}</ul>}
-      {rows.length > most ? <Button size="sm" className="mt-2" onClick={() => setMost(most + PAGE)}>Show more, {int(rows.length - most)} are left</Button> : null}
+        : !found.length ? <NothingFound find={find} what="entry">Keys and values are searched.</NothingFound>
+        : <ul aria-label={title} className="divide-y divide-line">{found.slice(0, most).map((e) => <li key={e.key}><Row of={of} e={e} typed={typed[e.key]} type={(to) => type(e.key, to)} save={async (value) => { await change({ set: { [e.key]: value } }); type(e.key, null) }} remove={(value) => remove(e, value)} /></li>)}</ul>}
+      {found.length > most ? <Button size="sm" className="mt-2" onClick={() => setMost(most + PAGE)}>Show more, {int(found.length - most)} are left</Button> : null}
       {data ? <p className="mt-3 text-sm text-pretty text-fg-3">One for all aliases and chats. Anyone who can open this page can read it: no passwords or keys.</p> : null}
       <Confirm open={clearing} onOpenChange={setClearing} title={of === ALL ? "Clear the shared state?" : "Clear the state of this tool?"} action="Clear all" onConfirm={async () => { await change({ clear: true }); toast("The state is empty") }}
         description={`Everything in it goes${of === ALL ? ", for every tool" : ""}. It cannot be brought back.`} />

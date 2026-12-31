@@ -5,6 +5,7 @@ import { IconBulb, IconCopyPlus, IconDots, IconPencil, IconTrash } from "@tabler
 
 import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Menu } from "@/components/ui/overlay"
 import { Empty, Panel } from "@/components/ui/panel"
 import { Clamp } from "@/features/models/bits"
@@ -20,6 +21,7 @@ export const IDEA = "A template leads the thinking of a reply through a few head
 
 export function Library({ data, put }: { data: ThinkData; put: Put }) {
   const drafts = useDrafts(), navigate = useNavigate(), [remove, setRemove] = useState<Row | null>(null), names = data.templates.map((t) => t.name)
+  const find = useFind("thinking"), found = data.templates.filter((t) => find.hit([t.title, t.name, t.about, ...t.phases.map((p) => p.text), ...t.used_by]))
   const drop = (t: Row) => { if (t.used_by.length) setRemove(t); else void deleteAtOnce(t, put) }
   return (
     <>
@@ -31,8 +33,10 @@ export function Library({ data, put }: { data: ThinkData; put: Put }) {
       ) : null}
       {data.templates.length ? <>
         <p className="mb-4 max-w-3xl text-pretty text-fg-2">{IDEA}</p>
+        <ListSearch find={find} label="Search thinking templates" shown={found.length} of={data.templates.length} className="mb-4" />
+        {found.length ? null : <Panel><NothingFound find={find} what="template">Names, what they are for, their headings and the aliases that use them are searched.</NothingFound></Panel>}
         <ul className="grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
-          {data.templates.map((t) => {
+          {found.map((t) => {
             const mine = drafts[t.name], link = templateLink(t.name)
             return (
               <li key={t.name} className="flex min-w-0">

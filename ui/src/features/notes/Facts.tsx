@@ -8,6 +8,7 @@ import type { FactFields, NoteFact } from "@/api/types"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, Input, SearchInput } from "@/components/ui/fields"
+import { escEmpties } from "@/components/ui/find"
 import { Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -15,6 +16,7 @@ import { Select } from "@/components/ui/select"
 import { toast } from "@/components/ui/toast"
 import { useTools } from "@/features/tools/feed"
 import type { Tool } from "@/features/tools/domain"
+import { int } from "@/lib/format"
 import { message, useLoad } from "./data"
 import { Pager } from "./List"
 import { FACTS, FACTS_WHO, factChange, factForm, factsWho, plural, type FactForm } from "./model"
@@ -114,7 +116,7 @@ export function FactsSheet({ open, onOpenChange, version, href, onChanged }: { o
             : <><span>{plural(data.waiting, "note")} not read for facts yet.</span><Button size="sm" onClick={() => void read()}>Read them now</Button></>}
         </div>
       ) : null}
-      <SearchInput label="Search the facts" className="mt-4" value={q} onChange={(e) => { setQ(e.target.value); setOffset(0) }} />
+      <SearchInput label="Search the facts" count={q.trim() && data ? `${int(data.total)} found` : ""} className="mt-4" value={q} onChange={(e) => { setQ(e.target.value); setOffset(0) }} onKeyDown={escEmpties(q, () => { setQ(""); setOffset(0) })} />
       {error ? <div className="mt-3"><ErrorNote>The facts could not be read: {message(error)}</ErrorNote></div> : null}
       {data?.clashes ? <p className="mt-3 text-sm text-warn">{plural(data.clashes, "fact")} contradict each other. None of them is used until you delete or correct one.</p> : null}
       <div className={cn("mt-2 border-t border-line", !data && !error && "border-0")}>

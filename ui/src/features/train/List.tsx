@@ -8,6 +8,7 @@ import { api } from "@/api/client"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Switch } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Meter } from "@/components/ui/meter"
 import { Modal } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
@@ -19,7 +20,7 @@ import { useNow } from "@/lib/useNow"
 import { SmallWay } from "@/features/script"
 import { Prepares } from "./Beside"
 import { JobState, useAct, useOverview } from "./bits"
-import { fieldErrors, fromOwn, isActive, isList, leftText, listProgress, loss, roundText, shortWay, speedText, stepsMade, toOwn, when, type NightWindow, type Overview, type Summary } from "./domain"
+import { fieldErrors, fromOwn, isActive, isList, leftText, listProgress, loss, roundText, shortWay, speedText, stateWord, stepsMade, toOwn, when, type NightWindow, type Overview, type Summary } from "./domain"
 
 export function NewTraining() {
   const { data } = useOverview(), navigate = useNavigate()
@@ -49,7 +50,7 @@ export function TrainingList() {
 }
 
 function Jobs({ jobs }: { jobs: Summary[] }) {
-  const navigate = useNavigate()
+  const navigate = useNavigate(), find = useFind("trainings"), found = jobs.filter((j) => find.hit([j.name, j.id, j.about, j.adapter, j.list?.id, j.data?.source, j.kind === "experts" ? "expert list" : j.pack ? "knowledge pack" : "lora adapter", stateWord(j.state, j.mode, j.kind).word]))
   if (!jobs.length) {
     return (
       <Panel className="self-start">
@@ -60,9 +61,13 @@ function Jobs({ jobs }: { jobs: Summary[] }) {
     )
   }
   return (
-    <Panel className="self-start" bodyClassName="p-0 pt-0">
-      <ul aria-label="Training jobs" className="divide-y divide-line">{jobs.map((j) => <Job key={j.id} job={j} />)}</ul>
-    </Panel>
+    <div className="flex min-w-0 flex-col gap-3">
+      <ListSearch find={find} label="Search trainings" shown={found.length} of={jobs.length} />
+      <Panel bodyClassName="p-0 pt-0">
+        {found.length ? <ul aria-label="Training jobs" className="divide-y divide-line">{found.map((j) => <Job key={j.id} job={j} />)}</ul>
+          : <NothingFound find={find} what="training">Names, descriptions, data and states are searched.</NothingFound>}
+      </Panel>
+    </div>
   )
 }
 

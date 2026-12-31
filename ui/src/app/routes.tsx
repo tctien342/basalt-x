@@ -16,7 +16,7 @@ export const AREAS: readonly Area[] = [
   { entries: [{ to: "/", label: "Overview", icon: <IconLayoutDashboard /> }] },
   { label: "Use", entries: [
     { to: "/chat", label: "Chat", icon: <IconMessageCircle /> },
-    { to: "/compare", label: "Comparation", icon: <IconColumns3 />, also: "comparison compare aliases" },
+    { to: "/compare", label: "Comparison", icon: <IconColumns3 />, also: "comparison compare aliases" },
   ] },
   { label: "Build", entries: [
     { to: "/models", label: "Models", icon: <IconStack2 />, views: [

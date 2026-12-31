@@ -12,11 +12,13 @@ export function Input({ className, ...props }: ComponentProps<"input">) {
 export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
   return <textarea className={cn(box, "min-h-20 px-3 py-2 leading-relaxed", className)} {...props} />
 }
-export function SearchInput({ className, label, ...props }: ComponentProps<"input"> & { label: string }) {
+/** `count`: how many are left, at the end of the field, so that nothing beside it moves. */
+export function SearchInput({ className, label, count, ...props }: ComponentProps<"input"> & { label: string; count?: string }) {
   return (
     <span className={cn("relative block", className)}>
       <IconSearch aria-hidden="true" className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-fg-3" />
-      <input type="search" aria-label={label} placeholder={label} className={cn(box, "h-9 pr-3 pl-8.5 [&::-webkit-search-cancel-button]:hidden")} {...props} />
+      <input type="search" aria-label={label} placeholder={label} className={cn(box, "h-9 pl-8.5 [&::-webkit-search-cancel-button]:hidden", count ? "pr-24" : "pr-3")} {...props} />
+      {count === undefined ? null : <span role="status" className="num pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-fg-3">{count}</span>}
     </span>
   )
 }

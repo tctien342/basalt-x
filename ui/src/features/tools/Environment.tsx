@@ -7,6 +7,7 @@ import { IconClipboardText, IconCopy, IconEye, IconEyeOff, IconKey, IconPencil, 
 import { ApiError, api } from "@/api/client"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, SearchInput, Switch, Textarea } from "@/components/ui/fields"
+import { countOf, escEmpties } from "@/components/ui/find"
 import { Confirm, Modal } from "@/components/ui/overlay"
 import { ErrorNote, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -14,6 +15,7 @@ import { SelectMany } from "@/components/ui/select"
 import { toast } from "@/components/ui/toast"
 import { copyText } from "@/features/engine/copy"
 import { errorText, isMissing } from "@/features/models/domain"
+import { finder } from "@/lib/find"
 import { usePoll } from "@/lib/usePoll"
 import { fromDotenv } from "./dotenv"
 
@@ -80,20 +82,20 @@ function Variables({ typing, leave }: { typing(on: boolean): void; leave(): void
     : <div aria-busy="true" className="grid gap-2"><Skeleton className="h-12" /><Skeleton className="h-12" /></div>
   if (draft) return <Editor draft={draft} set={edit} limits={data.limits} taken={data.entries.map((e) => e.name)} saved={(now) => { took(now); edit(null); toast(`Saved ${draft.name}. The next run has it.`) }} />
   if (paste !== null) return <Paste text={paste} set={(t) => { setPaste(t); typing(!!t) }} data={data} took={took} />
-  const all = data.entries, full = all.length >= data.limits.entries, words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const all = data.entries, full = all.length >= data.limits.entries, hit = finder(query)
   const of: Record<Show, Variable[]> = { all, hidden: all.filter((e) => e.hidden), open: all.filter((e) => !e.hidden), unused: all.filter((e) => !e.used_by.length) }
-  const found = of[show].filter((e) => { const text = [e.name, e.about, e.value, ...e.used_by.map((u) => u.label)].join(" ").toLowerCase(); return words.every((w) => text.includes(w)) })
+  const found = of[show].filter((e) => hit([e.name, e.about, e.value, ...e.used_by.map((u) => u.label)]))
   const add = <><Button disabled={full} title={full ? `There are ${data.limits.entries} already, the most there can be` : undefined} variant="primary" onClick={() => edit({ name: "", value: "", hidden: true, about: "" })}><IconPlus />Add variable</Button><Button disabled={full} onClick={() => setPaste("")}><IconClipboardText />Paste .env</Button></>
   return (
     <div className="flex flex-col gap-3">
       {all.length ? <>
         <div className="flex flex-wrap items-center gap-2">
-          <SearchInput label="Search variables" className="min-w-44 flex-1" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <SearchInput label="Search variables" count={countOf(!!query.trim(), found.length, all.length)} className="min-w-44 flex-1" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={escEmpties(query, () => setQuery(""))} />
           {add}
         </div>
         <Segmented<Show> label="Which variables" className="self-start" value={show} onChange={(v) => setShow(v)} options={[{ value: "all", label: "All", count: all.length }, { value: "hidden", label: "Hidden", count: of.hidden.length }, { value: "open", label: "Readable", count: of.open.length }, { value: "unused", label: "Not used", count: of.unused.length }]} />
         {found.length ? <ul aria-label="Variables" className="divide-y divide-line border-y border-line">{found.map((e) => <Row key={`${e.name} ${e.updated}`} e={e} leave={leave} edit={() => edit({ was: e, name: e.name, value: e.value ?? null, hidden: e.hidden, about: e.about })} remove={() => setGone(e)} />)}</ul>
-          : <p className="py-6 text-center text-fg-3">{words.length ? `Nothing here contains “${query.trim()}”.` : "None of this sort."}</p>}
+          : <p className="py-6 text-center text-fg-3">{query.trim() ? `Nothing here contains “${query.trim()}”.` : "None of this sort."}</p>}
       </> : <>
         <p className="text-pretty text-fg-3">There are none yet. Add an API key here and pick it in a tool or skill. Its script reads it with <code className="font-mono text-sm">os.environ["NAME"]</code>, <code className="font-mono text-sm">process.env.NAME</code> or <code className="font-mono text-sm">$NAME</code>.</p>
         <div className="flex flex-wrap gap-2">{add}</div>

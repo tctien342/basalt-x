@@ -9,12 +9,14 @@ import { Page } from "@/app/page"
 import { Button, IconButton } from "@/components/ui/button"
 import { Failure } from "@/components/ui/failure"
 import { Field, Input, SearchInput } from "@/components/ui/fields"
+import { countOf, escEmpties } from "@/components/ui/find"
 import { Select } from "@/components/ui/select"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { Markdown } from "@/features/models/bits"
 import { errorText, isMissing } from "@/features/models/domain"
+import { finder } from "@/lib/find"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
@@ -155,7 +157,7 @@ function Versions({ source: s }: { source: SourceDetail }) {
 
 function Pages({ source: s, run }: { source: SourceDetail; run: Run }) {
   const [find, setFind] = useState(""), [search, setSearch] = useSearchParams(), open = s.page_list.find((p) => p.key === search.get("page"))
-  const words = find.trim().toLowerCase(), hits = words ? s.page_list.filter((p) => `${p.title} ${p.key}`.toLowerCase().includes(words)) : s.page_list
+  const hit = finder(find), hits = s.page_list.filter((p) => hit([p.title, p.key]))
   const show = (key: string | null) => setSearch(key ? { page: key } : {}, { replace: !key })
   const unread = s.page_list.filter((p) => p.error).length
   // the one page of a dataset of facts is its table: its first rows are shown above
@@ -163,7 +165,7 @@ function Pages({ source: s, run }: { source: SourceDetail; run: Run }) {
   if (only) return reader
   return (
     <Panel title={s.kind === "upload" ? "Files" : s.dataset ? "What was read" : "Pages"} note={unread ? `${count(unread, things(s))} could not be read last time` : undefined}
-      actions={s.page_list.length > 10 ? <SearchInput label="Filter pages" className="w-44" value={find} onChange={(e) => setFind(e.target.value)} /> : null}>
+      actions={s.page_list.length > 10 ? <SearchInput label="Filter pages" count={countOf(!!find.trim(), hits.length, s.page_list.length)} className="w-60" value={find} onChange={(e) => setFind(e.target.value)} onKeyDown={escEmpties(find, () => setFind(""))} /> : null}>
       {hits.length ? (
         <ul aria-label={s.kind === "upload" ? "Files" : "Pages"} className="divide-y divide-line">
           {hits.slice(0, SHOWN).map((p) => (
@@ -177,7 +179,7 @@ function Pages({ source: s, run }: { source: SourceDetail; run: Run }) {
             </li>
           ))}
         </ul>
-      ) : <Empty title={words ? "No page matches" : s.kind === "upload" ? "No files yet" : "No pages yet"} className="py-6">{words ? "The filter looks at titles and addresses." : s.state === "idle" ? undefined : "They appear here while the source is read."}</Empty>}
+      ) : <Empty title={find.trim() ? "No page matches" : s.kind === "upload" ? "No files yet" : "No pages yet"} className="py-6">{find.trim() ? "The filter looks at titles and addresses." : s.state === "idle" ? undefined : "They appear here while the source is read."}</Empty>}
       {hits.length > SHOWN ? <p className="num mt-2 text-sm text-fg-3">The first {SHOWN} of {int(hits.length)}. Filter to find the others.</p> : null}
       {reader}
     </Panel>

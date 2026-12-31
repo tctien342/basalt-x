@@ -6,6 +6,7 @@ import { api } from "@/api/client"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, Input, Switch } from "@/components/ui/fields"
+import type { Find } from "@/components/ui/find"
 import { Select } from "@/components/ui/select"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { ErrorNote, Panel } from "@/components/ui/panel"
@@ -25,8 +26,10 @@ export const usePacks = () => usePoll("knowledge-packs", async () => {
   return got
 }, { intervalMs: () => (loading ? 1500 : 10_000) })
 
+export const packHit = (find: Find, id: string, p: Pack) => find.hit([p.name, id, p.about, originText(p), ...onFor(p)])
+
 /** Nothing on a server whose engine cannot take packs. */
-export function Packs() {
+export function Packs({ find }: { find: Find }) {
   const feed = usePacks(), { data } = feed, [search, setSearch] = useSearchParams(), [importing, setImporting] = useState(false)
   const names = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as { aliases: AliasRow[] }, { intervalMs: 10_000 })
   if (isMissing(feed.error) || (!data && !feed.error)) return null
@@ -42,7 +45,7 @@ export function Packs() {
     </>}>
       {data.operation?.state === "running" ? <Status tone="read" live className="mb-2">Importing a pack</Status> : null}
       {data.operation?.state === "failed" ? <p role="alert" className="mb-2 text-sm text-err [overflow-wrap:anywhere]">The import failed: {data.operation.error}</p> : null}
-      {ids.length && alias ? <OnAlias key={alias} alias={alias} data={data} refresh={feed.refresh} onOpen={(id) => go("pack", id)} />
+      {ids.length && alias ? <OnAlias key={alias} find={find} alias={alias} data={data} refresh={feed.refresh} onOpen={(id) => go("pack", id)} />
         : <p className="text-sm text-fg-3">No packs yet. A pack is trained from a source, or imported from Hugging Face.</p>}
       {ids.length ? <p className="mt-2 text-sm text-pretty text-fg-3">A pack is woken by names: it answers best when the question names the thing it is about. Open a pack to see its names.</p> : null}
       <Beside />
@@ -52,14 +55,14 @@ export function Packs() {
   )
 }
 
-function OnAlias({ alias, data, refresh, onOpen }: { alias: string; data: PacksData; refresh(): void; onOpen(id: string): void }) {
+function OnAlias({ find, alias, data, refresh, onOpen }: { find: Find; alias: string; data: PacksData; refresh(): void; onOpen(id: string): void }) {
   const { run, busy } = useDo(refresh), rows = rowsOf(data, alias), on = rows.filter((p) => p.on && p.strength > 0)
   const set = (id: string, to: { on?: boolean; strength?: number }) => run("change the packs", () => api.packs.setAlias(alias, changed(data, alias, id, to)))
   return (
     <>
       <ul aria-label={`Packs on ${alias}`} className="divide-y divide-line">
         <li className="flex flex-wrap items-baseline gap-x-3 py-2.5"><span className="font-medium">Stock table</span><span className="num text-sm text-fg-3">always on, strength 1</span></li>
-        {rows.map((p) => <Row key={p.id} id={p.id} pack={data.packs[p.id]} place={p} busy={busy} set={(to) => set(p.id, to)} onOpen={() => onOpen(p.id)} />)}
+        {rows.filter((p) => packHit(find, p.id, data.packs[p.id])).map((p) => <Row key={p.id} id={p.id} pack={data.packs[p.id]} place={p} busy={busy} set={(to) => set(p.id, to)} onOpen={() => onOpen(p.id)} />)}
       </ul>
       {on.length > 1 ? <SharedRows alias={alias} on={on} data={data} /> : null}
     </>

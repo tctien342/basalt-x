@@ -7,6 +7,7 @@ import { cn } from "cn"
 import { api } from "@/api/client"
 import { Button, IconButton } from "@/components/ui/button"
 import { Switch } from "@/components/ui/fields"
+import { NothingFound, type Find } from "@/components/ui/find"
 import { Menu } from "@/components/ui/overlay"
 import { Empty, Panel } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
@@ -22,10 +23,12 @@ import { HistorySheet } from "./History"
 export interface Put { (name: string, tool: Tool | null): void }
 export const toolLink = (name: string): string => `/tools/${encodeURIComponent(name)}`
 
-export function ToolList({ tools, query, put }: { tools: Tool[]; query: string; put: Put }) {
+export const foundTools = (tools: Tool[], find: Find) => tools.filter((t) => find.hit([t.label, t.name, t.about, t.description, isOwn(t) ? "made here" : "built in", ...t.aliases]))
+
+export function ToolList({ tools, find, put }: { tools: Tool[]; find: Find; put: Put }) {
   const { data: runs } = useRuns()
   const [busy, setBusy] = useState(""), [remove, setRemove] = useState<Tool | null>(null), [history, setHistory] = useState<Tool | null>(null)
-  const words = query.trim().toLowerCase(), found = tools.filter((t) => !words || [t.label, t.name, t.about, t.description].some((s) => s?.toLowerCase().includes(words)))
+  const found = foundTools(tools, find)
   const flip = async (t: Tool, to: Partial<Pick<Tool, "enabled" | "default">>, undo = false) => {
     setBusy(t.name)
     try {
@@ -47,10 +50,10 @@ export function ToolList({ tools, query, put }: { tools: Tool[]; query: string; 
     setBusy("")
   }
   const groups = [{ title: "Made here", rows: found.filter(isOwn) }, { title: "Built in", rows: found.filter((t) => !isOwn(t)) }]
-  if (words && !found.length) return <Panel><Empty title="No tool matches">Nothing here contains “{query.trim()}”.</Empty></Panel>
+  if (find.on && !found.length) return <Panel><NothingFound find={find} what="tool">Names, what they do and the aliases that have them are searched.</NothingFound></Panel>
   return (
     <div className="flex flex-col gap-6">
-      {groups.map((g) => (g.rows.length || !words) ? (
+      {groups.map((g) => (g.rows.length || !find.on) ? (
         <section key={g.title} aria-label={g.title}>
           <h2 className="mb-2 text-sm font-medium text-fg-2">{g.title} <span className="num font-normal text-fg-3">{g.rows.length}</span></h2>
           {g.rows.length ? (

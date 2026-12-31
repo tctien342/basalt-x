@@ -6,6 +6,7 @@ import { Dialog } from "radix-ui"
 
 import { api } from "@/api/client"
 import type { LoraAdapterRow, LoraAliasRow } from "@/api/types"
+import { plain } from "@/lib/find"
 import { useTheme } from "@/lib/theme"
 import { useEngine } from "./engine"
 import { AREAS, type Area } from "./routes"
@@ -21,7 +22,7 @@ export const placesIn = (area: Area) => area.entries.flatMap((n) => [
 
 /** Every word typed must be in the entry; an entry whose name starts with them comes first. Letters scattered through a long name are no match. */
 export function rank(value: string, search: string, keywords: string[] = []): number {
-  const name = value.toLowerCase(), all = `${name} ${keywords.join(" ").toLowerCase()}`, words = search.toLowerCase().split(/\s+/).filter(Boolean)
+  const name = plain(value), all = `${name} ${plain(keywords.join(" "))}`, words = plain(search).split(/\s+/).filter(Boolean)
   if (!words.every((w) => all.includes(w))) return 0
   const first = words[0] ?? ""
   return name.startsWith(first) ? 1 : name.split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(first)) ? 0.8 : name.includes(first) ? 0.6 : 0.3

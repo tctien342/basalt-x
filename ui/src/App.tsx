@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
+import { lazy, Suspense, use, useEffect, useState, type ComponentType } from "react"
 import { createHashRouter, Navigate, RouterProvider, useLocation, useRouteError, type RouteObject } from "react-router"
 
 import { Joined } from "@/app/joined"
-import { Page } from "@/app/page"
+import { HeadContext, Page } from "@/app/page"
 import { MOVED, movedTo } from "@/app/routes"
 import { Shell } from "@/app/shell"
 import { Button } from "@/components/ui/button"
@@ -14,8 +14,8 @@ function later(load: () => Promise<{ default: ComponentType }>) {
   let ready: ComponentType | null = null
   const fetch = () => load().then((m) => { ready = m.default; return m }), Slow = lazy(fetch)
   function Later() {
-    const [Page] = useState(() => ready ?? Slow)
-    return <Suspense fallback={<div className="p-6"><Skeleton className="h-8 w-48" /></div>}><Page /></Suspense>
+    const [Page] = useState(() => ready ?? Slow), inHead = use(HeadContext)
+    return <Suspense fallback={<div className={inHead ? "" : "p-4"}><Skeleton className="h-8 w-48" /></div>}><Page /></Suspense>
   }
   return { fetch, element: <Later /> }
 }

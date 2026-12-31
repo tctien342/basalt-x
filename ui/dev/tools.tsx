@@ -2,6 +2,7 @@
  * The Tools page and the alias form on a made-up server: http://localhost:5180/dev/tools.html#/tools and #/models/aliases/m-trader
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `slow=2000`: every answer takes so many ms; `broken`: a try fails until the
  * assistant has repaired the tool; `try=8000`: a try takes so long; `away`: the engine has no model; `nosystem`: no System tools; `noq2`: an engine without 2-bit copies.
+ * `skills=150`: so many made-up skills, at #/skills.
  * The assistant runs too, with a script instead of a model (`SAYS`), written out bit by bit as a model would.
  */
 import { StrictMode } from "react"
@@ -21,6 +22,12 @@ const alias = (name: string, over: object = {}) => ({ name, adapters: [], weight
 const MODES = [["auto-128-512", "Auto, as few as it can", "Reads the prompt with all experts, starts the answer with the 256 of each layer that it calls for, and then follows the answer: more when it asks for others, fewer when it does not need them.", 256], ["auto-256", "Auto, 256 a layer", "Reads the prompt with all experts, then answers with the 256 of 512 in each layer that this prompt calls for.", 256], ["code", "Coding", "For code and agents. Knows less of everything else.", 256], ["daily", "General English", "For everyday English.", 320]]
   .map(([id, name, about, n]) => ({ id, name, about, source: "made up", kept: 48 * (n as number), of: 48 * 512, fewest: n, most: n }))
 const ALIASES = [alias("m-base", { protected: "the model's base alias" }), alias("m-trader", { display: "Trader", purpose: "Questions about shares" }), alias("m-writer", { notes: false })]
+const WORK = ["Review", "Test", "Draw", "Translate", "Deploy", "Measure", "Document", "Tiếng Việt cho"], THINGS = ["a pull request", "charts", "a database", "React pages", "letters", "an API", "spreadsheets", "photos", "a shell script", "slides"], REPOS = ["acme/agent-skills", "northwind/toolbox", "umbra/skills", "vercel-like/web-skills"]
+const SKILLS = Array.from({ length: Number(query.get("skills") ?? 0) }, (_, i) => {
+  const name = `${WORK[i % WORK.length]} ${THINGS[i % THINGS.length]}${i >= 40 ? ` ${Math.floor(i / 40) + 1}` : ""}`, own = i % 11 === 3, size = 900 + (i * 733) % 9000
+  return { id: `skill-${i}`, name, description: `How to ${name.toLowerCase()}: what to look at first, what to leave alone, and how to say what was found.`, source: own ? { own: true } : { url: `https://github.com/${REPOS[i % 4]}`, commit: "0123456789" }, pack: own ? undefined : REPOS[i % 4], run: own ? "sandbox" : undefined,
+    files: [{ path: "SKILL.md", size }, { path: "scripts/run.py", size: size / 2 }], bytes: size * 1.5, skill_md_bytes: size, tokens: Math.round(size / 4), users: i % 13 === 0 ? ["m-trader"] : i % 17 === 0 ? ["m-writer", "m-trader"] : [], update: { available: i % 29 === 5 } }
+})
 const ADAPTERS = ["attention, GDN", "output head"].flatMap((targets, i) => Array.from({ length: 6 }, (_, j) => ({ id: `style-${i}${j}`, status: j % 3 ? "live" : "testing", kind: "lora", about: "Writes in the voice of old letters, short and warm.", source: {}, targets, engine_bytes: 5e7, revision: "a1", rank: 16, strength: 1 })))
 const CODE = (at: string) => `import requests
 
@@ -69,7 +76,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path === "/v1/lora/aliases/validate") return json({ errors: [], warnings: [] })
   if (path === "/v1/lora/aliases") return json({ base: "m-base", r_cap: 64, arena: [], aliases: ALIASES, modes: true, missed_q2: !query.has("noq2"), expert_modes: MODES })
   if (path === "/v1/lora") return json({ adapters: ADAPTERS, operation: null, engine_up: true, checked_at: null })
-  if (path === "/v1/skills") return json({ skills: [] })
+  if (path === "/v1/skills") return json({ skills: SKILLS })
   if (path.endsWith("/prompt")) return json({ blocks: [{ name: "rules", text: "Tools whose names start with internal_ are run by the engine.", tokens: 1840 }, { name: "tool", text: "internal_mini_batch", tokens: 960 }] })
   if (path.startsWith("/v1/lora/aliases/") && method === "POST") { const row = ALIASES.find((a) => a.name === decodeURIComponent(path.split("/").pop()!))!; Object.assign(row, body); server.aliases[row.name] = body.tools ?? {}; return json({ alias: row }) }
   if (path === "/v1/models") return json({ data: ALIASES.map((a) => ({ id: a.name, ...(a.protected ? {} : { adapters: a.adapters }) })) })

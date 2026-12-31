@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, Switch } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Panel, Skeleton } from "@/components/ui/panel"
 import { Select } from "@/components/ui/select"
 import { isChanged, isOn, withTool, type AliasTools, type Tool } from "@/features/tools/domain"
@@ -36,12 +37,14 @@ const blocked = (t: Tool): string => (!t.available ? `Not available: ${t.why ?? 
 const CALLS = [4, 8, TOOL_CALLS, 32, 64, 128, 256]
 
 export function ToolsSection({ tools, own, set, calls = TOOL_CALLS, setCalls, children }: { /** How many calls one reply may make. */ calls?: number; setCalls(calls: number): void; tools: Tool[] | undefined; own: AliasTools; set(own: AliasTools): void; children?: ReactNode }) {
+  const find = useFind("alias tools", false), many = (tools?.length ?? 0) > 10, shown = many ? (tools ?? []).filter((t) => find.hit([nameOf(t), t.name, t.about, t.description])) : tools ?? []
   const changed = (tools ?? []).filter((t) => isChanged(t, own))
   return (
     <Panel title="Tools" note="What the server runs for it while it writes">
-      {!tools ? <div aria-busy="true" className="grid gap-2">{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <Skeleton key={i} className="h-13" />)}</div> : (
+      {many ? <ListSearch find={find} label="Search tools" shown={shown.length} of={tools!.length} className="mb-3" /> : null}
+      {!tools ? <div aria-busy="true" className="grid gap-2">{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <Skeleton key={i} className="h-13" />)}</div> : !shown.length ? <NothingFound find={find} what="tool" /> : (
         <ul className="divide-y divide-line border-b border-line">
-          {tools.map((t) => {
+          {shown.map((t) => {
             const why = blocked(t), differs = isChanged(t, own), name = nameOf(t)
             return (
               <li key={t.name} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 first:pt-0">

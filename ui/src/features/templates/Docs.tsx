@@ -5,6 +5,7 @@ import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
+import { escEmpties } from "@/components/ui/find"
 import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
 import { CopyButton, Markdown } from "@/features/models/bits"
 import { errorText } from "@/features/models/domain"
@@ -20,7 +21,7 @@ export function Docs({ at, insert, begin }: { at: { word: string; n: number }; /
   if (feed.data === undefined) return feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>The docs did not load: {errorText(feed.error)}</ErrorNote> : <div aria-busy="true" className="grid gap-3"><Skeleton className="h-9" /><Skeleton className="h-40" /></div>
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <SearchInput label="Search the docs" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <SearchInput label="Search the docs" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={escEmpties(query, () => setQuery(""))} />
       {at.word && !aim && !query ? <p role="status" className="text-sm text-fg-3">Nothing is written about <code className="font-mono">{at.word}</code>.</p> : null}
       {query ? <p role="status" className="sr-only">{found.length} sections found</p> : (
         <nav aria-label="Sections" className="flex max-h-24 flex-wrap gap-x-3 gap-y-0.5 overflow-y-auto text-sm">

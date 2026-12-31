@@ -12,6 +12,7 @@ import { Rows } from "@/components/motion"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
+import { escEmpties, useKept } from "@/components/ui/find"
 import { Legend, Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -34,7 +35,7 @@ interface Detail { id: string; session: Session | null; turns: SessionTurn[]; mo
 
 export default function SessionsPage() {
   const { session: id } = useParams(), navigate = useNavigate(), wide = useMediaQuery("(min-width: 48rem)"), { frame } = useEngine(), base = frame?.engine.model
-  const [query, setQuery] = useState(""), find = query.trim(), [older, setOlder] = useState({ find, limit: PAGE }), limit = older.find === find ? older.limit : PAGE
+  const [query, setQuery] = useKept("sessions"), find = query.trim(), [older, setOlder] = useState({ find, limit: PAGE }), limit = older.find === find ? older.limit : PAGE
   const running = useRef(false)
   const feed = usePoll("sessions", async () => {
     const got = await api.sessions({ limit, find: find || undefined })
@@ -80,7 +81,7 @@ export default function SessionsPage() {
         {wide || !id ? (
           <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
-              <SearchInput id="session-filter" label="Filter by question, alias or id" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <SearchInput id="session-filter" label="Filter by question, alias or id" count={find && feed.data ? `${list.length}${feed.data.more ? "+" : ""} found` : ""} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={escEmpties(query, () => setQuery(""))} />
               {problem && feed.data ? <ErrorNote>Connection lost. This is the last list; trying again.</ErrorNote> : null}
             </div>
             {!feed.data ? (

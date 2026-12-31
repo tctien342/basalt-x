@@ -31,7 +31,7 @@ export function PhoneBar({ here, running }: { here: NavEntry | undefined; runnin
         <Dialog.Trigger data-on={behind ? "" : undefined} aria-label={behind ? `More pages, ${here.label} is open` : "More pages"} className={cell(behind)}><IconDots />More</Dialog.Trigger>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] animate-in fade-in-0 duration-150 md:hidden" />
-          <Dialog.Content aria-describedby={undefined} className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto hud hud-solid px-3 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-float outline-none animate-in fade-in-0 slide-in-from-bottom-8 duration-150 md:hidden">
+          <Dialog.Content aria-describedby={undefined} tabIndex={-1} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }} className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto hud hud-solid px-3 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-float outline-none animate-in fade-in-0 slide-in-from-bottom-8 duration-150 md:hidden">
             <header className="flex items-center justify-between pl-3"><Dialog.Title className="text-lg font-semibold">More pages</Dialog.Title><Dialog.Close asChild><IconButton label="Close"><IconX /></IconButton></Dialog.Close></header>
             {REST.map((a) => (
               <section key={a.label} aria-label={a.label} className="mt-2 border-t border-line pt-2 first-of-type:border-0 first-of-type:pt-0">

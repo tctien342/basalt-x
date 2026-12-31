@@ -39,13 +39,16 @@ function Head({ title, description, beside }: Pick<OverlayProps, "title" | "desc
   )
 }
 
+/** Esc in a search that has something in it empties that, and what is around it stays open. */
+export const keepForSearch = (e: KeyboardEvent) => { if (e.target instanceof HTMLInputElement && e.target.type === "search" && e.target.value) e.preventDefault() }
+
 /** A panel from the right, for forms and detail that belong to the page behind it. */
 export function Sheet({ open, onOpenChange, title, description, children, footer, className, beside = false }: OverlayProps) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
         {beside ? <div aria-hidden="true" className={scrim} /> : <Dialog.Overlay className={scrim} />}
-        <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-120 flex-col border-l border-line bg-surface shadow-float duration-200 animate-in slide-in-from-right-8 fade-in-0 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-8 data-[state=closed]:fade-out-0", className)}>
+        <Dialog.Content onEscapeKeyDown={keepForSearch} {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-120 flex-col border-l border-line bg-surface shadow-float duration-200 animate-in slide-in-from-right-8 fade-in-0 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-8 data-[state=closed]:fade-out-0", className)}>
           <Head title={title} description={description} beside={beside} />
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{children}</div>
           {footer ? <footer className="flex items-center justify-end gap-2 max-sm:flex-wrap border-t border-line px-5 py-3">{footer}</footer> : null}
@@ -61,7 +64,7 @@ export function Modal({ open, onOpenChange, title, description, children, footer
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
         {beside ? <div aria-hidden="true" className={scrim} /> : <Dialog.Overlay className={scrim} />}
-        <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={(e) => { opener.current = document.activeElement; focusInside(e) }} onCloseAutoFocus={beside ? undefined : (e) => { e.preventDefault(); (opener.current as HTMLElement | null)?.focus?.() }} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
+        <Dialog.Content onEscapeKeyDown={keepForSearch} {...(beside ? besides : {})} onOpenAutoFocus={(e) => { opener.current = document.activeElement; focusInside(e) }} onCloseAutoFocus={beside ? undefined : (e) => { e.preventDefault(); (opener.current as HTMLElement | null)?.focus?.() }} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
           <Head title={title} description={description} beside={beside} />
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}
           {footer ? <footer className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">{footer}</footer> : null}

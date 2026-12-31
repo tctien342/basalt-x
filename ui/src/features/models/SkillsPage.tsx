@@ -27,7 +27,7 @@ export default function SkillsPage() {
   return (
     <Page title="Skills" note="Instructions an alias can load, with scripts if you like" counts={{ "/skills": data?.skills.length }} actions={<>
       <EnvironmentButton />
-      <Button disabled={!data} aria-label="Add from skills.sh" onClick={() => setAdding(true)}><IconPlus />Add<span className="max-sm:hidden"> from skills.sh</span></Button>
+      <Button disabled={!data} aria-label="Add from skills.sh" onClick={() => setAdding(true)}><IconPlus /><span>Add<span className="max-sm:hidden"> from skills.sh</span></span></Button>
       <Button variant="primary" disabled={!data} onClick={() => void navigate("/skills/new")}><IconPencil />New skill</Button>
     </>}>
       {skills.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={skills.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(skills.error)}</ErrorNote></div> : null}

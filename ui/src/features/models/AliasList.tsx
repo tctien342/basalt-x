@@ -7,7 +7,7 @@ import { useEngine } from "@/app/engine"
 import { Avatar } from "@/components/avatar"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { SearchInput } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Empty, Panel } from "@/components/ui/panel"
 import { lookOf, type Look } from "@/lib/avatar"
 import { ago, fixed } from "@/lib/format"
@@ -20,18 +20,18 @@ import { Mix } from "./Mix"
 import { layersOf, usageOf, type Use } from "./use"
 
 export function AliasList({ data }: { data: AliasesData }) {
-  const { frame } = useEngine(), [query, setQuery] = useState(""), [showOff, setShowOff] = useState(false)
+  const { frame } = useEngine(), find = useFind("aliases"), { query } = find, [showOff, setShowOff] = useState(false)
   const found = data.aliases.filter((a) => matches(a, query)), { groups, off } = groupAliases(found), looks = aliasLooks(data)
   const offShown = showOff || query.trim() !== ""
   const sections = [...groups, ...(off.length && offShown ? [{ title: "Not served", rows: off }] : [])]
   return (
     <div className="flex flex-col gap-4">
-      <SearchInput label="Search aliases, adapters and purposes" value={query} onChange={(e) => setQuery(e.target.value)} className="max-w-96" />
+      {data.aliases.length ? <ListSearch find={find} label="Search aliases" shown={found.length} of={data.aliases.length} /> : null}
       {found.length === 0 ? (
         <Panel>
           {data.aliases.length === 0
             ? <Empty icon={<IconStack2 />} title="No aliases yet">An alias is a model name that adds adapters, instructions or skills to the base model.</Empty>
-            : <Empty title={`No alias matches “${query.trim()}”`} action={<Button onClick={() => setQuery("")}>Clear search</Button>}>Names, purposes and adapter ids are searched.</Empty>}
+            : <NothingFound find={find} what="alias">Names, purposes, adapters and skills are searched.</NothingFound>}
         </Panel>
       ) : (
         <>

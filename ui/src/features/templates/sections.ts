@@ -1,4 +1,6 @@
 /** The docs of the server's (docs/chat-templates.md) cut into sections, to search them and to open one at a word. */
+import { plain } from "@/lib/find"
+
 export type Bit = { text: string } | { code: string; lang: string; /** A template from its first to its last line. */ whole: boolean }
 export interface Section { id: string; title: string; depth: number; bits: Bit[]; /** All of it, to search in. */ plain: string }
 
@@ -25,7 +27,6 @@ export function sectionsOf(markdown: string): Section[] {
   flush()
   return out.filter((s) => s.bits.length || s.depth > 1)
 }
-const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 /** Those with every word that is looked for, those that have them in their title first. */
 export function searched(sections: readonly Section[], query: string): Section[] {
   const words = plain(query).split(/\s+/).filter(Boolean)

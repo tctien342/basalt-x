@@ -5,6 +5,7 @@ import { Link } from "react-router"
 import { Button } from "@/components/ui/button"
 import { Status } from "@/components/ui/badge"
 import { Switch } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { useOverview } from "@/features/knowledge/bits"
 import type { Source } from "@/features/knowledge/domain"
@@ -25,6 +26,7 @@ export function AliasKnowledge({ alias, look, setLook, edits, setEdits, children
   const rows: Row[] = [...sources.map((s) => ({ key: s.id, name: s.name, source: s, pack: packFrom(data?.packs, s.id) }))]
   for (const id of look) if (feed.data && !sources.some((s) => s.id === id)) rows.push({ key: id, name: id, gone: true })
   for (const [id, p] of Object.entries(data?.packs ?? {})) if (!rows.some((r) => r.pack?.[0] === id)) rows.push({ key: `pack ${id}`, name: p.name || id, pack: [id, p] })
+  const find = useFind("alias knowledge", false), many = rows.length > 10, shown = many ? rows.filter((r) => find.hit([r.name, r.key, r.source?.about, r.source?.link, r.pack?.[1].about])) : rows
   const toggle = (id: string, on: boolean) => setLook(on ? [...look, id] : look.filter((x) => x !== id))
   const packsOn = Object.values(places).some((p) => p.on && p.strength > 0)
   const unread = !!packs.error && !data && !isMissing(packs.error)
@@ -34,10 +36,11 @@ export function AliasKnowledge({ alias, look, setLook, edits, setEdits, children
         <p><span className="font-medium text-fg">Look up</span>: the model searches the set while it answers and reads the passages. Good for exact answers with their place, on anything the set says. It takes one more step.</p>
         <p className="mt-1.5"><span className="font-medium text-fg">Pack</span>: short facts trained into the model’s table. Good for names and values that should come at once, when the question says the name.</p>
       </Explained></div>
+      {many ? <ListSearch find={find} label="Search sets" shown={shown.length} of={rows.length} className="mb-3" /> : null}
       {!feed.data ? feed.error && !isMissing(feed.error) ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the sets: {errorText(feed.error)}</ErrorNote> : <div aria-busy="true" className="grid gap-2"><Skeleton className="h-14" /><Skeleton className="h-14" /></div>
-        : rows.length ? (
+        : rows.length && !shown.length ? <NothingFound find={find} what="set" /> : rows.length ? (
           <ul aria-label="Knowledge sets" className="divide-y divide-line border-y border-line">
-            {rows.map((r) => <SetRow key={r.key} r={r} on={look.includes(r.key)} setOn={(on) => toggle(r.key, on)} place={r.pack && places[r.pack[0]]} setPack={(to) => data && r.pack && setEdits(edited(data, alias, edits, r.pack[0], to))} />)}
+            {shown.map((r) => <SetRow key={r.key} r={r} on={look.includes(r.key)} setOn={(on) => toggle(r.key, on)} place={r.pack && places[r.pack[0]]} setPack={(to) => data && r.pack && setEdits(edited(data, alias, edits, r.pack[0], to))} />)}
           </ul>
         ) : <p className="text-sm text-fg-3">There are no sets yet.</p>}
       {unread ? <p className="mt-2 text-sm text-warn">The packs did not load: {errorText(packs.error)}</p> : null}

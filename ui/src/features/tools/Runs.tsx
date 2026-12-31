@@ -4,6 +4,7 @@ import { IconChevronRight } from "@tabler/icons-react"
 
 import { Rows } from "@/components/motion"
 import { Button } from "@/components/ui/button"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Select } from "@/components/ui/select"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
@@ -16,15 +17,18 @@ import { useRuns } from "./feed"
 export function RunsView({ tools }: { tools: Tool[] | undefined }) {
   const [params, setParams] = useSearchParams(), of = params.get("name") ?? "", feed = useRuns(of)
   const label = (name: string) => tools?.find((t) => t.name === name)?.label || name, keys = runKeys(feed.data ?? [])
+  const find = useFind("runs"), rows = (feed.data ?? []).map((r, i) => ({ r, key: keys[i] })).filter(({ r }) => find.hit([r.name, label(r.name), r.alias, argsText(r.args), r.error, r.result]))
   return (
     <Panel title="Last runs" note="Newest first, at most 50" actions={
       <Select aria-label="Which tool" className="max-w-56" value={of} onChange={(name) => setParams(name ? { name } : {}, { replace: true })} options={[
         { value: "", title: "All tools" }, ...(of && !tools?.some((t) => t.name === of) ? [{ value: of, title: of, about: "Not among the tools now." }] : []),
         ...(tools ?? []).map((t) => ({ value: t.name, title: t.label || t.name, about: t.about || t.description }))]} />}>
+      {feed.data?.length ? <ListSearch find={find} label="Search runs" shown={rows.length} of={feed.data.length} className="mb-3" /> : null}
       {feed.error ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>{feed.data ? "Cannot reach the engine, so this is the last reading." : "The runs did not load:"} {errorText(feed.error)}</ErrorNote></div> : null}
       {!feed.data ? feed.error ? null : <div className="grid gap-2">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
         : !feed.data.length ? <Empty title="No runs in the list">{of ? `${label(of)} was not called lately.` : "A call appears here when a model uses a tool while it writes."}</Empty>
-        : <Rows className="divide-y divide-line" label="Runs, newest first">{feed.data.map((r, i) => <li key={keys[i]}><Row r={r} label={label(r.name)} /></li>)}</Rows>}
+        : !rows.length ? <NothingFound find={find} what="run">Tools, aliases, parameters and what came out are searched.</NothingFound>
+        : <Rows className="divide-y divide-line" label="Runs, newest first">{rows.map(({ r, key }) => <li key={key}><Row r={r} label={label(r.name)} /></li>)}</Rows>}
     </Panel>
   )
 }

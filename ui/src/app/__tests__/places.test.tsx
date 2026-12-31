@@ -32,7 +32,7 @@ const lit = () => menu().getAllByRole("link").filter((l) => l.getAttribute("aria
 /** Address, where it is now ("" = the same), the entry of the menu, the view; `one`: something opened from the view, with a head of its own. */
 const PLACES: [string, string, string, string?, "one"?][] = [
   ["/", "", "Overview"],
-  ["/chat", "", "Chat"], /* gone from this browser */ ["/chat/c1", "/chat", "Chat"], /* begun and taken out of the address */ ["/chat?new=1", "/chat", "Chat"], ["/compare", "", "Comparation"],
+  ["/chat", "", "Chat"], /* gone from this browser */ ["/chat/c1", "/chat", "Chat"], /* begun and taken out of the address */ ["/chat?new=1", "/chat", "Chat"], ["/compare", "", "Comparison"],
   ["/models", "", "Models", "Aliases"], ["/models/aliases", "", "Models", "Aliases"], ["/models/aliases/new", "", "Models", "Aliases", "one"], ["/models/aliases/new?from=m-coder", "", "Models", "Aliases", "one"], ["/models/aliases/m-coder?part=knowledge", "", "Models", "Aliases", "one"],
   ["/models/adapters", "", "Models", "Adapters"], ["/models/training", "", "Models", "Training"], ["/models/training/new", "", "Models", "Training", "one"], ["/models/training/t1?step=data", "", "Models", "Training", "one"],
   ["/models/knowledge", "/knowledge", "Knowledge", "Sources"], ["/models/knowledge?pack=react", "/knowledge?pack=react", "Knowledge", "Sources"], ["/models/knowledge?ask=stop", "/knowledge?ask=stop", "Knowledge", "Sources"],
@@ -82,7 +82,7 @@ test("the head stays where it is while the view changes, and the view that comes
 test("the menu has its areas, and what is behind More on a phone is the rest of them", async () => {
   await open("/skills")
   expect(menu().getAllByRole("group").map((g) => [g.getAttribute("aria-label"), ...within(g).getAllByRole("link").map((l) => l.getAttribute("aria-label"))])).toEqual([
-    ["Use", "Chat", "Comparation"], ["Build", "Models", "Prompting", "Tools", "Knowledge"], ["Run", "Requests", "Engine"]])
+    ["Use", "Chat", "Comparison"], ["Build", "Models", "Prompting", "Tools", "Knowledge"], ["Run", "Requests", "Engine"]])
   const bar = within(screen.getAllByRole("navigation", { name: "Pages" })[1])
   expect(bar.getAllByRole("link").map((l) => l.textContent)).toEqual(["Overview", "Chat", "Requests", "Engine"])
   fireEvent.click(bar.getByRole("button", { name: "More pages, Tools is open" }))

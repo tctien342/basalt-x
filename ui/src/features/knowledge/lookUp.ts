@@ -1,5 +1,6 @@
 /** Looking things up in a source: what the server finds, and how a call of the model stands in its thinking. No React. */
 import type { Indexing } from "@/api/types"
+import { plain as flat } from "@/lib/find"
 import { duration, int } from "@/lib/format"
 import { doneText, paceText, stillText, waitsFor } from "@/lib/indexing"
 import { count, type Index, type Source } from "./domain"
@@ -46,7 +47,6 @@ export const foundLine = (f: Found): string => `${f.passages.length ? count(f.pa
 
 /* ---- the found words ---- */
 
-const flat = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").replace(/[đĐ]/g, "d").toLowerCase()
 /** Words that stand everywhere: marked, they would hide the others. */
 const COMMON = new Set("a an and are as at be by can do does for from how i in is it its my of on or that the this to use what when where which who why will with you your la co cua va cho voi cac mot nhung thi nao gi khi de bi duoc trong".split(" "))
 /** The words of a question that are worth marking, without accents and capitals. */

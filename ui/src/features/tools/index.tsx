@@ -1,23 +1,22 @@
 /** The server's own tools: all of them with their switches, the ones made here with their editor, and what was run. */
-import { useState } from "react"
 import { useNavigate, useParams } from "react-router"
 import { IconPlus, IconTool } from "@tabler/icons-react"
 
 import { Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
-import { SearchInput } from "@/components/ui/fields"
+import { ListSearch, useFind } from "@/components/ui/find"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ALL, isOwn, OWN_MAX } from "./domain"
 import { useTools } from "./feed"
 import { EnvironmentButton } from "./Environment"
-import { ToolList } from "./List"
+import { foundTools, ToolList } from "./List"
 import { RunsView } from "./Runs"
 import { SharedView } from "./State"
 import { ToolEditor } from "./ToolEditor"
 
 export default function ToolsPage() {
-  const { name } = useParams(), navigate = useNavigate(), feed = useTools(), [query, setQuery] = useState("")
+  const { name } = useParams(), navigate = useNavigate(), feed = useTools(), find = useFind("tools")
   const data = feed.data?.available === false ? undefined : feed.data, view = name === "runs" || name === ALL ? name : "tools"
   const missing = isMissing(feed.error) || feed.data?.available === false
   const waiting = missing ? <Panel><Empty icon={<IconTool />} title="This server has no tools to manage">A newer server is needed for this page.</Empty></Panel>
@@ -29,13 +28,11 @@ export default function ToolsPage() {
   const full = (data?.tools.filter(isOwn).length ?? 0) >= OWN_MAX
   return (
     <Page title="Tools" note="What the server runs for a model while it writes" actions={<><EnvironmentButton /><Button variant="primary" disabled={!data || full} title={full ? `There are ${OWN_MAX} already, the most there can be` : undefined} onClick={() => void navigate("/tools/new")}><IconPlus />New tool</Button></>} counts={{ "/tools": data?.tools.length }}>
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        {view === "tools" ? <SearchInput label="Search tools" className="min-w-48 flex-1 sm:max-w-80" value={query} onChange={(e) => setQuery(e.target.value)} /> : null}
-      </div>
+      {view === "tools" && data ? <ListSearch find={find} label="Search tools" shown={foundTools(data.tools, find).length} of={data.tools.length} className="mb-4" /> : null}
       {feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
       {waiting ?? (
         <>
-          {view === "runs" ? <RunsView tools={data?.tools} /> : view === ALL ? <SharedView data={data} /> : data ? <ToolList tools={data.tools} query={query} put={feed.put} />
+          {view === "runs" ? <RunsView tools={data?.tools} /> : view === ALL ? <SharedView data={data} /> : data ? <ToolList tools={data.tools} find={find} put={feed.put} />
             : <div aria-busy="true" className="grid gap-4 pt-7 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">{[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-60" />)}</div>}
         </>
       )}

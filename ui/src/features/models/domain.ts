@@ -2,6 +2,7 @@
 import { ApiError } from "@/api/client"
 import type { Limit } from "@/components/ui/failure"
 import { looksOf, type Look, type Named } from "@/lib/avatar"
+import { finder, type Texts } from "@/lib/find"
 import { familyStem, isNum } from "@/lib/format"
 import type { Auto } from "@/features/thinking/modes"
 import type { AliasTools } from "@/features/tools/domain"
@@ -177,9 +178,7 @@ export function withDraft(data: AliasesData, d: Pick<Draft, "name" | "avatar">):
 }
 
 export function matches(a: AliasRow, query: string): boolean {
-  const q = query.trim().toLowerCase()
-  if (!q) return true
-  return [a.name, a.display, a.purpose, a.about, ...a.adapters].some((s) => s?.toLowerCase().includes(q))
+  return finder(query)([a.name, a.display, a.purpose, a.about, ...a.adapters, ...a.skills.map((s) => (typeof s === "string" ? s : s.id))])
 }
 
 /** "qwen4-35b-" of the base "qwen4-35b-base": repeated on nearly every id, so it is shown quietly. */
@@ -435,6 +434,10 @@ export function packs(skills: Skill[]): { pack: string; rows: Skill[] }[] {
   for (const s of skills) by.set(s.pack ?? "", [...(by.get(s.pack ?? "") ?? []), s])
   return [...by].map(([pack, rows]) => ({ pack, rows: rows.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id)) }))
 }
+
+/** Where a skill comes from, as one can pick it: "own", or the repository. */
+export const originOf = (s: Skill): string => (s.source?.own ? "own" : s.pack ?? "")
+export const skillTexts = (s: Skill): Texts => [s.name, s.id, s.description, s.pack, s.source?.url, s.source?.own && "yours", ...(s.users ?? [])]
 
 export function skillState(s: Skill): { word: string; tone: "neutral" | "warn" | "err" } {
   const u = s.update ?? {}

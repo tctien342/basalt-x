@@ -10,11 +10,13 @@ import { still } from "@/components/motion/clock"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
+import { countOf, escEmpties } from "@/components/ui/find"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { clock, int } from "@/lib/format"
 import { paced } from "@/lib/paced"
 import { slotBg } from "@/lib/slots"
+import { useShortcuts } from "@/lib/useShortcuts"
 import { copyText } from "./copy"
 import { addFrames, asText, filterLines, foldLines, followLog, LEVEL, moments, troubles, wordsOf, type Entry, type Kind, type Line, type Show } from "./log-data"
 
@@ -33,6 +35,8 @@ export default function LogView() {
 
   // the filter is in the address, so a link can open the errors
   const [params, setParams] = useSearchParams()
+  const search = useRef<HTMLInputElement>(null)
+  useShortcuts({ "/": (e) => { e.preventDefault(); search.current?.select() } })
   const show: Show = params.get("show") === "warn" ? "warn" : params.get("show") === "err" ? "err" : "all", query = params.get("q") ?? ""
   const set = (key: "show" | "q", value: string) => {
     setLimit(PAGE); setHeld(null)
@@ -67,7 +71,7 @@ export default function LogView() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <SearchInput label="Filter the log" value={query} onChange={(e) => set("q", e.target.value)} className="min-w-52 flex-1 md:max-w-96" />
+        <SearchInput ref={search} label="Filter the log" count={countOf(!!query.trim(), matched.length, source.length)} value={query} onChange={(e) => set("q", e.target.value)} onKeyDown={escEmpties(query, () => set("q", ""))} className="min-w-52 flex-1 md:max-w-96" />
         <Segmented label="Show" value={show} onChange={(v) => set("show", v === "all" ? "" : v)}
           options={[{ value: "all", label: "Everything" }, { value: "warn", label: "Warnings", count: counts.warn }, { value: "err", label: "Errors", count: counts.err }]} />
         <span className="ml-auto flex items-center gap-3">

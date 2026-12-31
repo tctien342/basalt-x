@@ -27,12 +27,12 @@ function WithViews({ entry, view, detail }: { entry: NavEntry; view: View; detai
   return (
     <div className={bare ? "contents" : cn("mx-auto flex w-full max-w-440 flex-col px-4 pt-4", fill ? "h-full min-h-0 pb-4" : "min-h-full pb-20")}>
       {bare ? null : (
-        <header className="arrive mb-3 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
-          <h1 className="border-l border-ember pl-3 text-xl font-semibold tracking-tight">{entry.label}</h1>
+        <div className="arrive mb-3 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-4">
+          <div className="flex min-h-9 items-center"><h1 className="border-l border-ember pl-3 text-xl font-semibold tracking-tight">{entry.label}</h1></div>
           <div className="order-3 w-full lg:order-1 lg:w-auto"><Views entry={entry} at={view} counts={counts} /></div>
           <div ref={setActions} className="order-2 ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden" />
           <div ref={setNote} className="order-4 w-full min-w-0 text-sm text-fg-3 empty:hidden" />
-        </header>
+        </div>
       )}
       <HeadContext value={bare ? null : head}>
         <Swap id={view.to} order={entry.views!.indexOf(view)} className={bare ? "contents" : fill ? "min-h-0 flex-1" : undefined}><Outlet /></Swap>

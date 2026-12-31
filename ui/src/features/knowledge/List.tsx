@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { api } from "@/api/client"
 import { Button, IconButton } from "@/components/ui/button"
 import { Failure } from "@/components/ui/failure"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, percent } from "@/lib/format"
@@ -15,23 +16,26 @@ import { WhoDoes } from "@/features/engine/helper-panel"
 import { SmallWay } from "@/features/script"
 import { canLookUp, hasPassages } from "./lookUp"
 import { onFor, packFrom, type Pack } from "./packData"
-import { Packs, usePacks } from "./Packs"
+import { packHit, Packs, usePacks } from "./Packs"
 import { TrySearch } from "./Search"
 import { SmallUses } from "./Uses"
 import { count, foundText, nextText, things, wayOf, type Source } from "./domain"
 
 export function KnowledgeList() {
-  const feed = useOverview(), { data } = feed, packs = usePacks()
+  const feed = useOverview(), { data } = feed, packs = usePacks(), find = useFind("sources")
   if (isMissing(feed.error)) return <Panel><Empty icon={<IconBook2 />} title="This server cannot keep sources yet">A newer engine server shows its documentation sources here.</Empty></Panel>
   if (data && !data.available) return <Panel><Empty icon={<IconBook2 />} title="Knowledge is not set up">{data.reason}</Empty></Panel>
   if (!data) return feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the sources: {errorText(feed.error)}</ErrorNote>
     : <div aria-busy="true"><Skeleton className="h-72" /></div>
+  const aliasesOf = (id: string) => { const p = packFrom(packs.data?.packs, id)?.[1]; return p ? onFor(p) : [] }
+  const ids = Object.entries(packs.data?.packs ?? {}), sources = data.sources.filter((s) => find.hit([s.name, s.id, s.link, s.about, s.subject, s.note, s.kind === "upload" ? "files" : s.kind, ...(s.looked_up_by ?? []), ...aliasesOf(s.id)])), hits = ids.filter(([id, p]) => packHit(find, id, p)).length
   return (
     <div className="flex flex-col gap-3">
+      {data.sources.length || ids.length ? <ListSearch find={find} label={ids.length ? "Search sources and packs" : "Search sources"} shown={sources.length + hits} of={data.sources.length + ids.length} /> : null}
       {feed.stale ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote> : null}
-      {data.sources.length ? (
+      {data.sources.length && !sources.length ? hits ? null : <Panel><NothingFound find={find} what={ids.length ? "source or pack" : "source"}>Names, links, what they are good for and the aliases that use them are searched.</NothingFound></Panel> : data.sources.length ? (
         <Panel bodyClassName="p-0 pt-0">
-          <ul aria-label="Knowledge sources" className="divide-y divide-line">{data.sources.map((s) => <Row key={s.id} source={s} pack={packFrom(packs.data?.packs, s.id)?.[1]} refresh={feed.refresh} />)}</ul>
+          <ul aria-label="Knowledge sources" className="divide-y divide-line">{sources.map((s) => <Row key={s.id} source={s} pack={packFrom(packs.data?.packs, s.id)?.[1]} refresh={feed.refresh} />)}</ul>
         </Panel>
       ) : (
         <Panel>
@@ -42,7 +46,7 @@ export function KnowledgeList() {
       )}
       {data.sources.some(hasPassages) ? <TrySearch /> : null}
       <WhoDoes jobs={["knowledge-reader", "knowledge-writer", "knowledge-checker"]} />
-      <Packs />
+      <Packs find={find} />
     </div>
   )
 }

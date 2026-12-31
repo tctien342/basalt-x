@@ -9,6 +9,7 @@ import { Badge, Status } from "@/components/ui/badge"
 import { Outcome, Progress, Rows } from "@/components/motion"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Textarea } from "@/components/ui/fields"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Confirm, Menu, Modal, Sheet, type MenuItem } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -38,7 +39,9 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
   // by id: the dialog follows the readings while the engine converts
   const [sizing, setSizing] = useState<string | null>(null), sized = data.adapters.find((a) => a.id === sizing)
   const seats = seatsLine(data.seats)
-  const busy = isRunning(data.operation), used = data.adapters.filter(inUse), rows = mode === "all" ? data.adapters : used
+  // a search goes through all of them, also those that are not in use
+  const find = useFind("adapters"), found = data.adapters.filter((a) => find.hit([a.id, a.about, a.kind, a.targets, a.changes, a.license, a.source.repo, a.source.subfolder, a.source.job, ...a.aliases]))
+  const busy = isRunning(data.operation), used = data.adapters.filter(inUse), rows = find.on ? found : mode === "all" ? data.adapters : used
   const room = data.engine_up ? roomOf(data.adapters, aliases?.arena) : null
   // one scale for all plates, so that a longer bar is a larger adapter
   const top = Math.max(1, ...rows.map((a) => { const z = bitsSizes(a); return z ? Math.max(z[16], z[8]) : tableBytes(a) ?? 0 }))
@@ -66,18 +69,19 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
       {data.engine_up ? null : <ErrorNote>The engine is not up, so what is on the cards is unknown.</ErrorNote>}
       {data.operation && data.operation.id !== dismissed && showOperation(data.operation, now * 1000) ? <OperationStrip op={data.operation} onClose={() => setDismissed(data.operation!.id)} /> : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Segmented<"used" | "all"> label="Which adapters" value={mode} onChange={setMode} options={[{ value: "used", label: "In use", count: used.length }, { value: "all", label: "All", count: data.adapters.length }]} />
+        {data.adapters.length ? <ListSearch find={find} label="Search adapters" shown={found.length} of={data.adapters.length} className="sm:w-80" /> : null}
+        <Segmented<"used" | "all"> label="Which adapters" value={find.on ? "all" : mode} onChange={(m) => { find.set(""); setMode(m) }} options={[{ value: "used", label: "In use", count: used.length }, { value: "all", label: "All", count: data.adapters.length }]} />
         <p className="text-sm text-fg-3">{[seats, updates ? `${updates} ${updates === 1 ? "update" : "updates"} available` : "", checked ? `checked ${ago(checked, now)}` : "never checked for updates"].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())}</p>
-        {blank.length || writing?.length ? (
+        {(blank.length && !find.on) || writing?.length ? (
           <Button size="sm" className="ml-auto" disabled={!!writing?.length} onClick={() => void describe()}>
             {writing?.length ? `Writing ${writing.length} ${writing.length === 1 ? "description" : "descriptions"}…` : `Describe ${blank.length} ${blank.length === 1 ? "adapter" : "adapters"}`}
           </Button>
         ) : null}
-        <Button size="sm" className={cn(!(blank.length || writing?.length) && "ml-auto")} disabled={busy} onClick={() => void check()}>Check for updates</Button>
+        <Button size="sm" className={cn(!((blank.length && !find.on) || writing?.length) && "ml-auto")} disabled={busy} onClick={() => void check()}>Check for updates</Button>
       </div>
       {room && room.parts.length ? <Room room={room} working={new Set(data.adapters.filter((a) => a.aliases.some((n) => working.has(n))).map((a) => a.id))} /> : null}
       {rows.length === 0 ? (
-        <Panel><Empty icon={<IconStack2 />} title={data.adapters.length ? "No adapter is in use" : "The library is empty"}>{data.adapters.length ? "All shows the planned and removed ones." : "Add an adapter from Hugging Face to build aliases with it."}</Empty></Panel>
+        <Panel>{find.on ? <NothingFound find={find} what="adapter">Names, descriptions, where they come from and the aliases that use them are searched.</NothingFound> : <Empty icon={<IconStack2 />} title={data.adapters.length ? "No adapter is in use" : "The library is empty"}>{data.adapters.length ? "All shows the planned and removed ones." : "Add an adapter from Hugging Face to build aliases with it."}</Empty>}</Panel>
       ) : (
         <ul className="grid items-start gap-4 xl:grid-cols-2">
           {rows.map((a) => <Plate key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} top={top} atWork={a.aliases.filter((n) => working.has(n)).length > 0} writing={!!writing?.includes(a.id)} failed={data.describe_errors?.[a.id]}

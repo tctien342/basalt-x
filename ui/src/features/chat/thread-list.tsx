@@ -5,7 +5,8 @@ import { IconChevronRight, IconMessages, IconPlus, IconTrash } from "@tabler/ico
 import { cn } from "cn"
 
 import { Button, IconButton } from "@/components/ui/button"
-import { Confirm } from "@/components/ui/overlay"
+import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
+import { Confirm, keepForSearch } from "@/components/ui/overlay"
 import { ago } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { ORB_WORDS, type OrbState } from "./status"
@@ -53,10 +54,13 @@ function Line({ row, on, fork = false, forks = 0, then }: { row: Row; on: boolea
 
 function List({ then }: { then?(): void }) {
   const rows = useThreads((t) => t.rows), current = useThreads((t) => t.current), unsaved = useThreads((t) => t.unsaved), none = useThreads((t) => t.kept === false)
+  // a chat stands there with all its forks when one of them is found
+  const find = useFind("chats", false), many = rows.length > 10, all = families(rows), found = many ? all.filter((f) => find.hit([f.row.title]) || f.forks.some((x) => find.hit([x.title]))) : all
   useEffect(() => { void threads.load() }, [])
   return (
     <>
-      {rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto">{families(rows).map((f) => <Family key={f.row.id} {...f} current={current} then={then} />)}</ul> : <p className="px-2.5 py-2 text-sm text-fg-3">No chats yet.</p>}
+      {many ? <ListSearch find={find} label="Search chats" shown={found.length} of={all.length} className="mb-2" /> : null}
+      {rows.length && !found.length ? <NothingFound find={find} what="chat" className="px-2 py-6" /> : rows.length ? <ul className="min-h-0 flex-1 overflow-y-auto">{found.map((f) => <Family key={f.row.id} {...f} current={current} then={then} />)}</ul> : <p className="px-2.5 py-2 text-sm text-fg-3">No chats yet.</p>}
       {unsaved ? <p role="status" className="px-2.5 pt-2 text-sm text-pretty text-warn">Not all is saved: the server does not answer. It is tried again.</p>
         : none ? <p className="px-2.5 pt-2 text-sm text-pretty text-fg-3">This server keeps no chats: only the open one stays, in this browser.</p> : null}
     </>
@@ -77,7 +81,7 @@ export function ThreadsButton({ short = false }: { short?: boolean }) {
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild><Button size="sm" variant={short ? "ghost" : "secondary"} aria-label={label}><IconMessages />{short ? null : "Chats"}{dot}</Button></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} collisionPadding={8} className="arrive-plate z-50 flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] flex-col hud hud-solid p-2 shadow-float outline-none">
+        <Popover.Content onEscapeKeyDown={keepForSearch} align="end" sideOffset={6} collisionPadding={8} className="arrive-plate z-50 flex max-h-[min(28rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] flex-col hud hud-solid p-2 shadow-float outline-none">
           <List then={() => setOpen(false)} />
         </Popover.Content>
       </Popover.Portal>

@@ -4,13 +4,13 @@ import { cn } from "cn"
 import { Command } from "cmdk"
 import { Popover } from "radix-ui"
 
+import { plain } from "@/lib/find"
 import { box } from "./fields"
 
 export interface Option { value: string; title: string; /** What picking it means, in a line or two. */ about?: ReactNode; /** Options with the same group stand together under this heading. */ group?: string; disabled?: boolean }
 
 /** From this many on, the list has a search. */
 const SEARCH_FROM = 9
-const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/gi, "d").toLowerCase()
 /** Those with every word of `query` in their title, value, group or description; accents and case do not matter. */
 export function matching(options: readonly Option[], query: string): Option[] {
   const words = plain(query).split(/\s+/).filter(Boolean)

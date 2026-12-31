@@ -2,7 +2,7 @@
  * The Settings view: every engine setting in groups, each folded to its state. What can change now is drafted here and
  * sent together; what is fixed at the start is listed below it as facts. The address keeps what is open and searched.
  */
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useSearchParams } from "react-router"
 import { IconChevronRight } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -14,6 +14,7 @@ import { Glider, Swap } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput, Switch } from "@/components/ui/fields"
+import { countOf, escEmpties } from "@/components/ui/find"
 import { Empty, ErrorNote, InPanel, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { before, change, edits, inLargerUnit } from "@/lib/engineSettings"
@@ -21,6 +22,7 @@ import { int } from "@/lib/format"
 import { deviceName, guarding } from "@/lib/guard"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
+import { useShortcuts } from "@/lib/useShortcuts"
 import { CopiesStrip } from "./copies-strip"
 import { message } from "./copy"
 import { GuardPanel } from "./guard-panel"
@@ -56,6 +58,8 @@ export default function SettingsView() {
 export function Settings({ frame, live }: { frame: Frame | null; live: boolean }) {
   const [params, setParams] = useSearchParams()
   const query = params.get("q") ?? "", words = query.toLowerCase().split(/\s+/).filter(Boolean), onlyChanged = params.get("changed") === "1"
+  const search = useRef<HTMLInputElement>(null)
+  useShortcuts({ "/": (e) => { e.preventDefault(); search.current?.select() } })
   const open = (params.get("open") ?? "").split(",").filter(Boolean)
   const set = (key: string, value: string) => setParams((p) => { if (value) p.set(key, value); else p.delete(key); return p }, { replace: true })
   const narrowed = !!words.length || onlyChanged, wide = useMediaQuery("(min-width: 70rem)")
@@ -183,7 +187,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   return (
     <Panel title="Settings" note="Changes work at once and are kept after a restart" className={cn(!live && "opacity-60")}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line pb-3">
-        <SearchInput label="Search settings" value={query} onChange={(e) => set("q", e.target.value)} className="min-w-52 flex-1 md:max-w-96" />
+        <SearchInput ref={search} label="Search settings" count={countOf(!!words.length, groups.reduce((n, g) => n + g.hits.length, 0), settings.length)} value={query} onChange={(e) => set("q", e.target.value)} onKeyDown={escEmpties(query, () => set("q", ""))} className="min-w-52 flex-1 md:max-w-96" />
         <label className="flex min-h-9 items-center gap-2 text-sm text-fg-2">
           <Switch label="Only changed" checked={onlyChanged} onCheckedChange={(on) => set("changed", on ? "1" : "")} />
           Only changed <span className="num text-fg-3">{changed}</span>

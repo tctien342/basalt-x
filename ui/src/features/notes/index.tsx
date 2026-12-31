@@ -295,7 +295,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
         <Button onClick={() => setAskOpen(true)}>Ask</Button>
         <Button onClick={() => setFactsOpen(true)}>Facts</Button>
         {dream ? <Button className="max-md:hidden" onClick={() => setDreamOpen(true)}>Dream</Button> : null}
-        <Button variant={busyKeys ? "secondary" : "primary"} onClick={newNote}><IconPlus />New note</Button>
+        <Button aria-label="New note" variant={busyKeys ? "secondary" : "primary"} onClick={newNote}><IconPlus /><span>New<span className="max-sm:hidden"> note</span></span></Button>
       </>}>
       <div className="flex h-full min-h-0 flex-col gap-3">
         {failed ? <ErrorNote>{ov ? "Notes may be out of date: " : "Notes cannot be read: "}{message(failed)}. Trying again every few seconds.</ErrorNote> : null}
