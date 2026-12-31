@@ -12,7 +12,7 @@ class Refused extends Error {
   constructor(status: number, message: string, fields?: object) { super(message); this.status = status; this.fields = fields }
 }
 
-export function comparisons({ models, base = "flash-next", slots = Infinity, play }: { models: string[]; base?: string; /** So many answers are asked at once. */ slots?: number; play?(id: string, n: number, go: number): void }) {
+export function comparisons({ models, base = "flash-next", slots = Infinity, was, play }: { models: string[]; /** What an alias is set to. */ was?(model: string): object; base?: string; /** So many answers are asked at once. */ slots?: number; play?(id: string, n: number, go: number): void }) {
   const all = new Map<string, Whole>(), files = new Map<string, Files>(), order: string[] = [], watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>(), goes = new Map<string, number>(), calls: { method: string; path: string; body: unknown }[] = [], text = new TextEncoder()
   let paused = false, request = false, away = false, count = 0, able = true, setting: Pick<Setting, "when_busy" | "limit"> = { when_busy: "share", limit: null }
   const WHY_NOT = "The engine that runs now cannot hold comparisons to a limit. A newer one can."
@@ -91,7 +91,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     files.set(id, kept)
     const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", temperature: null, seed: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
     const w: Whole = {
-      id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, seq: 0, base, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "" } })),
+      id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, seq: 0, base, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "", ...was?.(a.model) } })),
       answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c): Answer => ({ n: asked.order === "measured" ? c * asked.repeats + r : r * asked.aliases.length + c, speed: null, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", by: null, patch: "", places: null, left_out: null, finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE }))).flat().sort((a, b) => a.n - b.n), measured_on: null,
     }
     all.set(id, w)

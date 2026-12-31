@@ -5,6 +5,7 @@ import { cn } from "cn"
 
 import { Avatar } from "@/components/avatar"
 import { Button } from "@/components/ui/button"
+import { tried } from "@/components/ui/failure"
 import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
@@ -17,7 +18,7 @@ import { aliasName } from "@/lib/format"
 import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, RETRIES, TIMES, type Kind, type Run } from "./domain"
 import { KIND_ICON } from "./choices"
 import { Holds } from "./Setting"
-import { compare, FILES_MOST, tried, useCompare } from "./store"
+import { compare, FILES_MOST, useCompare } from "./store"
 import type { Order } from "./wire"
 
 const PLACEHOLDER: Record<Kind, string> = { text: "Ask all of them the same", html: "Describe a page to build", svg: "Describe a picture to draw" }

@@ -2,9 +2,10 @@
 import { useState } from "react"
 import { cn } from "cn"
 
+import { words } from "@/components/ui/failure"
 import { Segmented } from "@/components/ui/segmented"
 import { Num } from "@/features/thinking/Num"
-import { compare, useCompare, words } from "./store"
+import { compare, useCompare } from "./store"
 import type { Setting, WhenBusy } from "./wire"
 
 type Unit = "none" | "percent" | "tokens"

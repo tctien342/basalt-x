@@ -1,6 +1,6 @@
 // The grounds that a model wrote for the reader (serve/grounds): the list as the server has it, asked for while somebody looks at it, and what this page sees of a new one. No React.
 import { api, type Api } from "@/api/client"
-import { demo, type Fault } from "./ground"
+import { demo, tall, type Fault } from "./ground"
 import { paintCode, Unpainted, type Painted } from "./run"
 import type { Spec } from "./ground"
 
@@ -39,8 +39,8 @@ export function createOwn({ client = api, paint = paintCode, every = { moving: 1
     try {
       const { code, version } = await whole(row.id)
       if (!code || version !== row.version) return
-      const wide = demo(1, 1), faults: Fault[] = []
-      for (const spec of [wide, { ...wide, w: 1200, h: 1500, title: { x: 60, y: 60, w: 900, h: 200 }, foot: [{ x: 60, y: 1420, w: 120, h: 16 }, { x: 890, y: 1420, w: 250, h: 16 }], cards: wide.cards.map((c, i) => ({ ...c, x: 60 + (i % 2) * 555, y: 320 + (i >> 1) * 540, w: 525, h: 500 })) }]) {
+      const faults: Fault[] = []
+      for (const spec of [demo(1, 1), tall(1, 1)]) {
         try { const p = await paint(code, spec, new AbortController().signal); p.picture.close(); faults.push(...p.faults) } catch (e) { if (!(e instanceof Unpainted)) throw e; faults.push(...e.faults) }
         if (faults.length) break
       }

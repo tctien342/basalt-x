@@ -5,7 +5,7 @@ import { cn } from "cn"
 import { RadioGroup } from "radix-ui"
 
 import { IconButton } from "@/components/ui/button"
-import { tried } from "../store"
+import { tried } from "@/components/ui/failure"
 import { GROUNDS } from "./grounds"
 import { moves, own, saidOf, type Row } from "./own"
 import { tiles } from "./tiles"

@@ -3,24 +3,24 @@ import { expect, test } from "bun:test"
 
 import { grounds } from "../../../../dev/compare-grounds"
 import type { Api } from "@/api/client"
-import { atOf, demo, judged, type Fault, type Pixels } from "../poster/ground"
-import { GROUNDS } from "../poster/grounds"
-import { createOwn, moves, saidOf, type Row } from "../poster/own"
-import { script } from "../poster/run"
+import { atOf, demo, judged, type Fault, type Pixels } from "../ground"
+import { GROUNDS } from "../grounds"
+import { createOwn, moves, saidOf, type Row } from "../own"
+import { script } from "../run"
 
 const pixels = (w: number, h: number, at: (x: number, y: number) => number | [number, number]): Pixels => {
   const data: number[] = []
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = at(x, y), [grey, full] = Array.isArray(v) ? v : [v, 255]; data.push(grey, grey, grey, full) }
   return { data, width: w, height: h }
 }
-const flat = (v: number) => pixels(20, 10, () => v), words = (title: number, foot = title) => [{ name: "title", pixels: flat(title) }, { name: "foot", pixels: flat(foot) }]
+const flat = (v: number) => pixels(20, 10, () => v), words = (one: number, other = one) => [flat(one), flat(other)]
 const stripes = pixels(160, 100, (x) => (x % 8 < 4 ? 20 : 90)), kinds = (f: Fault[]) => f.map((x) => x.kind)
 
 test("the same seed gives the same numbers, and it knows how far words and cards are", () => {
   const spec = demo(7, 1), a = atOf(spec), b = atOf(spec)
   expect([a.random(), a.random()]).toEqual([b.random(), b.random()])
   expect(atOf({ ...spec, seed: 8 }).random()).not.toBe(atOf(spec).random())
-  expect(a.away(spec.title.x + 5, spec.title.y + 5)).toBe(0)
+  expect([a.away(spec.foot[0].x + 5, spec.foot[0].y + 5), a.away(spec.foot[0].x + 5, spec.foot[0].y - 9)]).toEqual([0, 9])
   expect(a.near(spec.cards[2].x - 30, spec.cards[2].y + 9)).toEqual({ far: 30, card: 2 })
 })
 test("it chooses the letters and says what is wrong, in words a model can act on", () => {

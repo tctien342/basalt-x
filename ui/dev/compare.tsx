@@ -26,7 +26,8 @@ const kind = query.get("kind"), n = Number(query.get("n") ?? 0)
 if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, way: query.has("measured") ? "measured" : "all", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 const rest = (ms: number) => new Promise((r) => setTimeout(r, ms / speed))
-const server = comparisons({ models: NAMES.map(([id]) => id), slots: places, play: (id, n, go) => void play(id, n, go) })
+const WAS: Record<string, object> = { "flash-coder": { defaults: { reasoning_effort: "high", temperature: 0.2 }, adapters: [{ id: "coder-lora", strength: 1 }] }, "flash-writer": { defaults: { reasoning_effort: "high", temperature: 0.9, expert_mode: "auto-192" }, adapters: [{ id: "vietnamese-natural", strength: 0.8 }] } }
+const server = comparisons({ models: NAMES.map(([id]) => id), slots: places, was: (m) => (query.has("alike") ? {} : WAS[m] ?? { defaults: { reasoning_effort: "high", temperature: 0.6 }, adapters: [] }), play: (id, n, go) => void play(id, n, go) })
 
 server.set({ when_busy: query.get("busy") === "pause" ? "pause" : "share", limit: query.has("limit") ? { unit: "percent", value: Number(query.get("limit")) } : query.has("rate") ? { unit: "tokens", value: Number(query.get("rate")) } : null }, !query.has("unable"))
 

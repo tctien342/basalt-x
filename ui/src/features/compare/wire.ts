@@ -18,7 +18,8 @@ export type RunState = "queued" | "running" | "paused" | "done" | "stopped"
 export type Why = "hand" | "request" | "busy" | "limit" | "queue" | "model" | "engine" | null
 /** `agent`: the web agent, in this chat. */
 export interface By { who: "hand" | "agent"; chat: string | null }
-interface Was { display?: string | null; avatar?: string | null }
+/** An alias as it was when it was asked. */
+export interface Was { display?: string | null; avatar?: string | null; defaults?: Record<string, unknown>; adapters?: { id: string; strength: number }[] }
 interface Head { id: string; title: string; kind: Kind; state: RunState; why: Why; place: number | null; by: By; at: number; started: number | null; ended: number | null; base?: string | null }
 /** One in the history. */
 export interface Row extends Head { prompt: string; repeats: number; /** Set by hand for all; null: each alias kept its own. */ temperature: number | null; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null; speed?: Speeds | null }[]; order?: Order; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
@@ -75,7 +76,7 @@ const head = (w: Omit<Whole, "answers">): Omit<Told, "sides" | "columns"> => ({
 export function toldOf(w: Whole, had?: Told | null): Told {
   const same = had?.id === w.id ? had : null
   return {
-    ...head(w), columns: same?.columns ?? w.columns.map((c) => ({ model: c.model, effort: c.effort ?? "", avatar: c.was?.avatar ?? undefined })),
+    ...head(w), columns: same?.columns ?? w.columns.map((c) => ({ model: c.model, effort: c.effort ?? "", avatar: c.was?.avatar ?? undefined, was: c.was })),
     // round after round, whatever the order they are asked in
     sides: [...w.answers].sort((a, b) => a.repeat - b.repeat || a.column - b.column).map((a, i) => {
       const was = same?.sides[i], earlier = a.earlier.map((t) => triedOf(t, { ...t, patch: t.patch ?? "" })), first = a.earlier[0]?.text ?? a.text

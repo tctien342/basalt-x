@@ -3,6 +3,7 @@ import { Link } from "react-router"
 
 import { ApiError } from "@/api/client"
 import { clock } from "@/lib/format"
+import { toast } from "./toast"
 
 /** `limit` of serve/github.py: until when, and whether a token was used. */
 export interface Limit { until: number; named: boolean }
@@ -23,3 +24,8 @@ export function Failure({ error, limit }: Failed) {
     </>
   )
 }
+
+/** An error for people. */
+export const words = (e: unknown): string => (e instanceof TypeError ? "The server does not answer." : e instanceof ApiError && e.status === 404 ? "It is not there any more." : e instanceof Error ? e.message : String(e))
+/** Does it, and says so when it cannot be done. */
+export const tried = (act: Promise<unknown>): void => { act.catch((e) => toast(words(e), { tone: "err" })) }
