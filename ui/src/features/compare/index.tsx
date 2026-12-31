@@ -18,7 +18,7 @@ import { aliasName } from "@/lib/format"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
 import { Column, Head, type Who } from "./Column"
 import { Composer, Gives, Strip } from "./Composer"
-import { EXAMPLES, isOpen, isOver, letter, levelName, scaleOf, sideAt, type Run } from "./domain"
+import { EXAMPLES, isOpen, isOver, letter, levelName, scaleOf, sideAt, tallyOf, type Run } from "./domain"
 import { Large, type At } from "./Large"
 import { createTogether, Together, type View } from "./Output"
 import { Line, Lists, QueueList } from "./Lists"
@@ -53,9 +53,9 @@ export default function ComparePage() {
 
 /** How it goes on, in one line. */
 function Course({ run }: { run: Run }) {
-  const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, done = `${over} of ${all} done`
+  const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, sound = tallyOf(run.sides), done = `${over} of ${all} done`
   const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
-    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : done : run.state === "stopped" ? "Stopped" : failed ? `Finished, ${failed} of ${all} failed` : "All done"
+    : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
   return (
     <p role="status" className="flex min-w-0 flex-1 items-center gap-x-2.5 text-sm text-fg-2">
       {away ? <span className="text-warn">The server does not answer. What is here stays, and it is asked again.</span> : <><span className="num whitespace-nowrap">{said}</span>{isOpen(run.state) ? <span className="truncate text-fg-3 max-xl:hidden">You may close this page, it goes on.</span> : null}</>}
@@ -69,6 +69,9 @@ const GRID: Record<number, string> = {
   5: "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:last-child]:col-span-full", 6: "@2xl:grid-cols-2 @5xl:grid-cols-3",
 }
 
+/** The round button of the chat stands over the last corner: the figures there keep clear of it. */
+const CORNER = "[&>:last-child_[data-foot]]:pr-16"
+
 function Results({ run }: { run: Run }) {
   const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [large, setLarge] = useState<At | null>(null), [shares, setShares] = useState(false), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
   useEffect(() => { scrolls.turn(together) }, [scrolls, together])
@@ -81,7 +84,7 @@ function Results({ run }: { run: Run }) {
   const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), large: (place: number, round: number) => setLarge({ place, round }) }), [])
   const cell = (place: number, r: number, className: string) => {
     const k = sideAt(run, place, r)
-    return <div key={k} className={className}><Column kind={run.kind} side={run.sides[k]} who={whos[place]} round={r} scale={scale} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onLarge={acts.large} /></div>
+    return <div key={k} className={className}><Column kind={run.kind} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onLarge={acts.large} /></div>
   }
   const scrolling = run.kind === "text" || view === "code"
   return (
@@ -99,7 +102,7 @@ function Results({ run }: { run: Run }) {
       <Together value={scrolls}>
         {round === "all" ? (
           <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
-            <div className="grid min-h-full gap-3" style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
+            <div className={cn("grid min-h-full gap-3", CORNER)} style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
               {whos.map((w, place) => <div key={run.order[place]} className="sticky top-0 z-10 min-w-0"><Head kind={run.kind} who={w} scale={scale} sides={Array.from({ length: times }, (_, r) => run.sides[sideAt(run, place, r)])} onStop={acts.stop} onAgain={acts.again} /></div>)}
               {Array.from({ length: times }, (_, r) => run.order.map((_, place) => cell(place, r, "min-h-0 min-w-0")))}
             </div>
@@ -108,7 +111,7 @@ function Results({ run }: { run: Run }) {
           <>
             <Dots run={run} whos={whos} row={row} />
             <div className="@container min-h-0 flex-1 overflow-y-auto @max-2xl:overflow-hidden">
-              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full md:auto-rows-[minmax(20rem,1fr)]", GRID[n])}>
+              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full md:auto-rows-[minmax(20rem,1fr)]", GRID[n], CORNER)}>
                 {run.order.map((_, place) => cell(place, round, "min-h-0 min-w-0 max-md:w-full max-md:shrink-0 max-md:snap-center"))}
               </div>
             </div>

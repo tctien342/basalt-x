@@ -8,8 +8,8 @@ import { IconButton } from "@/components/ui/button"
 import { int } from "@/lib/format"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-view"
-import { codeOf, isOver, letter, sideAt, type Run } from "./domain"
-import { Doing, Name, type Who } from "./Column"
+import { atTry, codeOf, isOver, letter, sideAt, type Run } from "./domain"
+import { Doing, Name, Verdict, type Who } from "./Column"
 import { Output, type View } from "./Output"
 import { ViewChoice, WidthChoice } from "./choices"
 
@@ -18,7 +18,7 @@ export interface At { place: number; round: number }
 const ZOOMS = [1, 1.5, 2, 3, 4, 6, 8]
 
 export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClose }: { run: Run; whos: Who[]; at: At; onAt(at: At): void; view: View; onView(v: View): void; width: Width; onWidth(w: Width): void; onClose(): void }) {
-  const [been, setBeen] = useState<At[]>([at]), [zoom, setZoom] = useState(0), n = run.order.length, times = run.times, side = run.sides[sideAt(run, at.place, at.round)]
+  const [been, setBeen] = useState<At[]>([at]), [zoom, setZoom] = useState(0), [looks, setLooks] = useState<Record<number, number>>({}), n = run.order.length, times = run.times, side = run.sides[sideAt(run, at.place, at.round)]
   const go = (x: number, y: number) => {
     const next = { place: (at.place + x + n) % n, round: (at.round + y + times) % times }
     setBeen((b) => (b.some((a) => a.place === next.place && a.round === next.round) ? b : [...b, next]))
@@ -30,7 +30,8 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
     if (times > 1 && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); go(0, e.key === "ArrowDown" ? 1 : -1) }
   }
   if (!side) return null
-  const code = run.kind === "text" ? side.text : codeOf(side.text, run.kind, !isOver(side.state)) || side.text
+  const sees = (k: number) => Math.min(looks[k] ?? Infinity, run.sides[k].earlier.length), here = sideAt(run, at.place, at.round), seen = atTry(side, sees(here))
+  const code = run.kind === "text" ? side.text : codeOf(seen.text, run.kind, !isOver(side.state)) || seen.text
   return (
     <Dialog.Root open onOpenChange={(o) => { if (!o) onClose() }}>
       <Dialog.Portal>
@@ -38,7 +39,7 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
         <Dialog.Content aria-describedby={undefined} onKeyDown={keys} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus() }} className="fixed inset-0 z-50 flex flex-col hud hud-solid shadow-float outline-none duration-150 animate-in fade-in-0 zoom-in-98 sm:inset-3">
           <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5">
             <Dialog.Title asChild><h2 className="flex min-w-0 items-center"><Name who={whos[at.place]} /></h2></Dialog.Title>
-            <Doing side={side} hidden={run.hidden} />
+            <Doing side={side} hidden={run.hidden} retries={run.retries} />
             {run.hidden || side.figures.tokens === undefined ? null : <span className="num text-sm text-fg-2 max-md:hidden">{int(side.figures.tokens)} tokens{side.figures.thought ? <span className="text-fg-3">, {int(side.figures.thought)} of them thinking</span> : null}{side.figures.prompt === undefined ? null : <span className="text-fg-3">, prompt {int(side.figures.prompt)}</span>}{side.cut ? <span className="text-warn">, cut at the limit</span> : null}</span>}
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={onView} />}
@@ -55,9 +56,10 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
           <div className="relative min-h-0 flex-1">
             {been.map((p) => {
               const k = sideAt(run, p.place, p.round), s = run.sides[k], on = p.place === at.place && p.round === at.round
-              return s ? <div key={k} aria-hidden={!on || undefined} className={cn("absolute inset-0", !on && "invisible")}><Output kind={run.kind} side={s} view={view} width={width} title={`Output ${letter(p.place)}${p.round ? `, answer ${p.round + 1}` : ""}, large`} zoom={ZOOMS[zoom]} roomy /></div> : null
+              return s ? <div key={k} aria-hidden={!on || undefined} className={cn("absolute inset-0", !on && "invisible")}><Output kind={run.kind} side={atTry(s, sees(k))} view={view} width={width} title={`Output ${letter(p.place)}${p.round ? `, answer ${p.round + 1}` : ""}, large`} zoom={ZOOMS[zoom]} roomy /></div> : null
             })}
           </div>
+          {run.kind === "text" ? null : <Verdict side={side} at={sees(here)} onAt={(k) => setLooks((l) => { const { [here]: _, ...rest } = l; return k === side.earlier.length ? rest : { ...rest, [here]: k } })} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

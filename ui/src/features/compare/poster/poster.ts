@@ -9,10 +9,10 @@ export type Shape = "wide" | "tall" | "full"
 
 /** An output as an image; `lines`: how many it has, when it is a text. */
 export interface Shown { image: CanvasImageSource; w: number; h: number; lines?: number }
-export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; cut: boolean } | null }
+export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; answer: number; more: number; cut: boolean } | null; /** What its check found; null for a text. */ verdict: { said: string; end: "once" | "mended" | "faulty" } | null }
 /** An alias with the answers that are shown. `gave`: how many it gave. */
 export interface Plate { name: string; /** Empty while names are hidden. */ colour: string; avatar?: CanvasImageSource; level: string; /** Its figures over all its answers, the longest way to say them first. */ figures: string[]; outs: Out[]; gave: number }
-export interface Poster { seed: number; prompt: string; kind: Kind; about: string; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number }
+export interface Poster { seed: number; prompt: string; kind: Kind; about: string; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number; /** Pages and drawings were checked. */ checked: boolean }
 
 export interface Place { /** The slab. */ slab: Box; /** The answers in it. */ outs: Box[] }
 export interface Plan { w: number; h: number; head: Box; size: number; lines: string[]; places: Place[]; foot: number; margin: number; /** Where words stand on the ground itself: it is calm there. */ calm: Box[] }
@@ -52,8 +52,8 @@ function headline(x: Ctx, prompt: string, box: { w: number; h: number }, most: n
 }
 
 export const CAPTION = 58, PAD = 12
-/** Under each answer: its bar and its tokens. */
-export const COUNT = 26
+/** Under each answer: its bar and its tokens, and what its check found. */
+export const COUNT = 26, FOUND = 20
 /** How large an answer has to be, so that one can still tell what it is; `want`: how high one should be for its width. */
 const LEAST: Record<Kind, number> = { text: 285, html: 330, svg: 190 }
 export interface Grid { /** Slabs beside each other. */ cols: number; /** Answers beside each other in a slab. */ across: number }
@@ -74,8 +74,8 @@ export function gridOf(n: number, times: number, shape: Shape, want: number, roo
  * Where everything stands. `counts`: how many answers of each alias are shown. `high`: how high one is at a width, in the picture's own pixels; 0 for one that has nothing to show.
  * A picture in which the answers would be too small to tell apart gets taller than its shape.
  */
-export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale">, counts: number[], shape: Shape, want: number, high: (i: number, k: number, width: number) => Promise<number>): Promise<Plan> {
-  const n = counts.length, times = Math.max(...counts), W = shape === "tall" ? 1200 : 1600, margin = shape === "tall" ? 60 : 64, gap = shape === "tall" ? 34 : 36, foots = 44, count = p.scale ? COUNT : 0
+export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale" | "checked">, counts: number[], shape: Shape, want: number, high: (i: number, k: number, width: number) => Promise<number>): Promise<Plan> {
+  const n = counts.length, times = Math.max(...counts), W = shape === "tall" ? 1200 : 1600, margin = shape === "tall" ? 60 : 64, gap = shape === "tall" ? 34 : 36, foots = 44, count = (p.scale ? COUNT : 0) + (p.checked ? FOUND : 0)
   const beside = shape === "wide" && times === 1 && (n >= 4 || (n === 2 && want > 0.7))
   let H = shape === "wide" ? 900 : 1500
   const headW = beside ? 372 : W - 2 * margin, headH = beside ? H - 2 * margin - foots - 90 : shape === "tall" ? 230 : 150
@@ -107,15 +107,15 @@ export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale">,
   // what is left over stands above and below in equal parts
   if (shape !== "full") { const spare = Math.max(0, room.y + room.h - end), by = spare / (beside ? 2 : 2.6); for (const q of places) { q.slab.y += by; for (const o of q.outs) o.y += by } if (!beside) head.y += by * 0.6 }
   font(x, p.prompt, line.size, 600, -0.022)
-  const said: Box = { ...head, w: Math.max(150, ...line.lines.map((t) => x.measureText(t).width)) }, calm = [said, { x: margin, y: all - margin - 20, w: 120, h: 16 }, { x: W - margin - 250, y: all - margin - 20, w: 250, h: 16 }, ...(count ? [{ x: W / 2 - 170, y: all - margin - 20, w: 340, h: 16 }] : [])]
+  const said: Box = { ...head, w: Math.max(150, ...line.lines.map((t) => x.measureText(t).width)) }, calm = [said, { x: margin, y: all - margin - 20, w: 120, h: 16 }, { x: W - margin - 250, y: all - margin - 20, w: 250, h: 16 }, ...(p.scale ? [{ x: W / 2 - 190, y: all - margin - 20, w: 400, h: 16 }] : [])]
   return { w: W, h: all, head, size: line.size, lines: line.lines, places, foot: all - margin, margin, calm }
 }
 
-interface Paint { ink: string; quiet: string; slab: string; slabInk: string; slabQuiet: string; edge: string; accent: string; /** Theme of a text in a slab. */ theme: "dark" | "light" }
+interface Paint { ink: string; quiet: string; slab: string; slabInk: string; slabQuiet: string; edge: string; accent: string; /** Theme of a text in a slab. */ theme: "dark" | "light"; ok: string; warn: string; err: string }
 export const PAINT: Record<Look, Paint> = {
-  ember: { ink: "#f4ede4", quiet: "#b5a99c", slab: "#1b1715", slabInk: "#f1e9df", slabQuiet: "#a2968a", edge: "#3a322c", accent: "#ff8a45", theme: "dark" },
-  stone: { ink: "#1e1a17", quiet: "#6b6259", slab: "#fffdf9", slabInk: "#1e1a17", slabQuiet: "#756b61", edge: "#1e1a17", accent: "#c4501f", theme: "light" },
-  blueprint: { ink: "#e6eef5", quiet: "#8fa9bf", slab: "#0d2134", slabInk: "#e6eef5", slabQuiet: "#8fa9bf", edge: "#9dbdd6", accent: "#ffb46b", theme: "dark" },
+  ember: { ink: "#f4ede4", quiet: "#b5a99c", slab: "#1b1715", slabInk: "#f1e9df", slabQuiet: "#a2968a", edge: "#3a322c", accent: "#ff8a45", theme: "dark", ok: "#7fc58c", warn: "#e8bd5a", err: "#ff7d6e" },
+  stone: { ink: "#1e1a17", quiet: "#6b6259", slab: "#fffdf9", slabInk: "#1e1a17", slabQuiet: "#756b61", edge: "#1e1a17", accent: "#c4501f", theme: "light", ok: "#2c7a44", warn: "#8a6100", err: "#b3261e" },
+  blueprint: { ink: "#e6eef5", quiet: "#8fa9bf", slab: "#0d2134", slabInk: "#e6eef5", slabQuiet: "#8fa9bf", edge: "#9dbdd6", accent: "#ffb46b", theme: "dark", ok: "#8fd6a0", warn: "#ecd07a", err: "#ff9a8a" },
 }
 const tint = (hex: string, a: number) => `${hex}${Math.round(Math.min(1, Math.max(0, a)) * 255).toString(16).padStart(2, "0")}`
 
@@ -222,13 +222,29 @@ function answer(x: Ctx, d: Poster, look: Look, o: Box, q: Out) {
 }
 
 const int = (n: number) => Math.round(n).toLocaleString("en-US")
+function hatch(x: Ctx, left: number, top: number, w: number, hue: string) {
+  x.save(); x.beginPath(); x.rect(left, top, w, 4); x.clip(); x.strokeStyle = hue; x.lineWidth = 1.6; x.beginPath()
+  for (let a = left - 4; a < left + w + 4; a += 4) { x.moveTo(a, top + 5); x.lineTo(a + 3, top - 1) }
+  x.stroke(); x.restore()
+}
+/** What the check found, on every answer; one that is still faulty has an edge of that colour. */
+function found(x: Ctx, c: Paint, o: Box, { verdict: v }: Out) {
+  if (!v) return
+  const hue = { once: c.ok, mended: c.warn, faulty: c.err }[v.end]
+  if (v.end === "faulty") { x.strokeStyle = hue; x.lineWidth = 2.5; x.strokeRect(o.x, o.y, o.w, o.h) }
+  x.fillStyle = hue; x.beginPath(); x.arc(o.x + 4, o.y + o.h + 14, 4, 0, 7); x.fill()
+  font(x, "0", 13.5, 600); x.fillStyle = c.slabInk; x.fillText(short(x, v.said, o.w - 16), o.x + 15, o.y + o.h + 18.5)
+}
 /** The bar of an answer on the scale of all, split into thinking and answer, and the numbers under it: as many words as there is room for. */
 function counted(x: Ctx, d: Poster, c: Paint, o: Box, { tokens: t }: Out) {
-  const y = o.y + o.h + 7, k = o.w / d.scale
+  const y = o.y + o.h + (d.checked ? FOUND : 0) + 7, k = o.w / d.scale
   x.fillStyle = tint(c.slabQuiet, 0.22); x.fillRect(o.x, y, o.w, 4)
-  if (t) { x.fillStyle = c.accent; x.fillRect(o.x, y, t.thought * k, 4); x.fillStyle = c.slabInk; x.fillRect(o.x + t.thought * k, y, (t.all - t.thought) * k, 4) }
+  let at = o.x
+  if (t) for (const [v, hue] of [[t.thought, c.accent], [t.answer, c.slabInk]] as const) { x.fillStyle = hue; x.fillRect(at, y, v * k, 4); at += v * k }
+  if (t?.more) hatch(x, at, y, t.more * k, c.warn)
   font(x, "0", 12.5, 500)
-  const cut = t?.cut ? ", cut" : "", all = t ? [`${int(t.all)} tokens${t.cut ? ", cut at its limit" : ""}: ${int(t.thought)} thinking, ${int(t.all - t.thought)} answer`, `${int(t.all)}${cut}: ${int(t.thought)} thinking, ${int(t.all - t.thought)} answer`, `${int(t.all)}${cut}: ${int(t.thought)} + ${int(t.all - t.thought)}`] : ["tokens not known"]
+  const parts = t ? [t.thought, t.answer, ...(t.more ? [t.more] : [])] : [], names = ["thinking", "answer", "retries"], split = parts.map((v, i) => `${int(v)} ${names[i]}`).join(", ")
+  const all = t ? [`${int(t.all)} tokens${t.cut ? ", cut at its limit" : ""}: ${split}`, `${int(t.all)}${t.cut ? ", cut" : ""}: ${split}`, `${int(t.all)}${t.cut ? ", cut" : ""}: ${parts.map(int).join(" + ")}`, `${int(t.all)} tokens`] : ["tokens not known"]
   const said = all.find((s) => x.measureText(s).width <= o.w) ?? all[all.length - 1]
   x.fillStyle = c.slabQuiet; x.fillText(said, o.x, y + 17)
 }
@@ -262,6 +278,7 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   outs.forEach((o, k) => {
     answer(x, d, look, o, q.outs[k])
     // texts under each other have no edge of their own on a dark slab
+    if (d.checked) found(x, c, o, q.outs[k])
     if (d.scale) counted(x, d, c, o, q.outs[k])
     if (k && d.kind === "text" && look !== "stone") { x.fillStyle = tint(c.slabQuiet, 0.4); if (o.y > outs[0].y) x.fillRect(o.x, o.y - PAD / 2 - 0.5, o.w, 1); else x.fillRect(o.x - PAD / 2 - 0.5, o.y, 1, o.h) }
   })
@@ -302,9 +319,9 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, look: Look, 
   const y = p.foot
   if (d.scale) {
     font(x, "0", 14, 400)
-    let at = p.w / 2 - 150
-    for (const [said, hue] of [["Output tokens:", ""], ["thinking", c.accent], ["answer", c.ink], ["one scale for all", ""]]) {
-      if (hue) { x.fillStyle = hue; x.fillRect(at, y - 10, 14, 4); at += 20 }
+    let at = p.w / 2 - 180
+    for (const [said, hue] of [["Output tokens:", ""], ["thinking", c.accent], ["answer", c.ink], ...(d.plates.some((q) => q.outs.some((o) => o.tokens?.more)) ? [["retries", c.warn]] : []), ["one scale for all", ""]]) {
+      if (hue) { x.fillStyle = hue; if (said === "retries") hatch(x, at, y - 10, 14, hue); else x.fillRect(at, y - 10, 14, 4); at += 20 }
       x.fillStyle = c.quiet; x.fillText(said, at, y - 3); at += x.measureText(said).width + 14
     }
   }

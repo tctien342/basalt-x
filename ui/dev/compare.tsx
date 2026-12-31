@@ -3,7 +3,7 @@
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `n=4`: so many aliases are chosen; `kind=text|html|svg`; `times=3`; `speed=3`: so many times faster; `go`: one is started at once;
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
  * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `anew`: the first answer was asked again;
- * `file`: a picture goes with it; `away`: the server is lost after a moment, for some seconds.
+ * `faulty`: some pages have an error at first, one of them to the end; `file`: a picture goes with it; `away`: the server is lost after a moment, for some seconds.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -36,6 +36,10 @@ async function play(id: string, n: number, go: number) {
   for (let i = 0; i < said.length && alive(); i += step) { server.say(id, n, said.slice(i, i + step)); await wait((step / 4 / pace) * 1000 * (what === "html" ? 0.35 : 1)) }
   const round = Math.floor(n / w.columns.length)
   if (alive()) server.end(id, n, { thinking: Math.round((thinking.length / 4) * (1 + round * 0.7)), answer: Math.round(said.length / 3.6) + round * 41, finish: query.has("cut") && column === 0 ? "length" : "stop" })
+  if (what === "text") return
+  await rest(900)
+  const tried = w.answers[n].try, bad = query.has("faulty") && ((column === 1 && tried < 3 - round) || (column === 2 && round < 2))
+  if (alive()) server.check(id, n, bad ? [{ kind: "script", text: "Uncaught TypeError: Cannot read properties of null (reading 'getContext')", line: 41, source: "const ctx = document.getElementById('cup').getContext('2d')" }, ...(tried < 2 ? [{ kind: "outside" as const, text: "https://fonts.googleapis.com/css2?family=Lora", line: 7, source: "<link href=\"https://fonts.googleapis.com/css2?family=Lora\" rel=\"stylesheet\">" }] : [])] : [], column !== 3)
 }
 const flow = (lines: AsyncIterable<unknown> | Iterable<unknown>, stay = false, signal?: AbortSignal | null) => new Response(new ReadableStream({
   async start(c) {
@@ -63,7 +67,8 @@ for (let i = Number(query.get("old") ?? 0); i > 0; i--) {
   const kinds = ["html", "text", "svg", "html", "text", "svg", "text", "html"] as const, k = (i * 5) % 8, what = kinds[k], size = 2 + (i % 5)
   server.old({ prompt: EXAMPLES[what][i % 4].prompt, title: `${TITLES[k]}${i > 8 ? ` ${i}` : ""}`, kind: what, instruction: NOTES[what], repeats: 1 + (i % 3), aliases: Array.from({ length: size }, (_, c) => ({ model: NAMES[(c + i) % 6][0] })), by: i % 4 === 2 ? { who: "agent", chat: "tea" } : undefined }, (w) => {
     w.at = Date.now() / 1000 - i * 5400; w.started = w.at + 60; w.ended = w.at + 900
-    for (const a of w.answers) { const m = made(what, a.column); Object.assign(a, { state: "done", finish: "stop", ...m, figures: { prompt_tokens: 900, tokens: 700 + a.n * 90, thinking_tokens: 200 + a.n * 30, answer_tokens: 500 + a.n * 60 } }) }
+    for (const a of w.answers) { const m = made(what, a.column); Object.assign(a, { state: "done", finish: "stop", ...m, figures: { prompt_tokens: 900, tokens: 700 + a.n * 90, thinking_tokens: 200 + a.n * 30, answer_tokens: 500 + a.n * 60 }, ...(what === "text" ? {} : { check: { sound: true, browser: true, errors: [], notes: [] } }) }) }
+    if (what !== "text" && i % 3 === 0) w.answers[0].try = 3
     if (i % 5 === 3) Object.assign(w.answers[1], { state: "failed", text: "", error: "The alias flash-coder is gone.", figures: { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null } })
     if (i % 11 === 7) { w.state = "stopped"; for (const a of w.answers.slice(1)) a.state = "stopped" }
   })

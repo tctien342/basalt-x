@@ -6,7 +6,7 @@ import { modelOf, type Model } from "@/features/chat/store"
 import { toast } from "@/components/ui/toast"
 import { address, partOf, readFile, type Attachment } from "@/features/chat/attach"
 import { paced } from "@/lib/paced"
-import { firstPicks, FEWEST, isOver, MOST, NOTES, shuffled, sideAt, TIMES, type Kind, type Pick, type Run } from "./domain"
+import { firstPicks, FEWEST, isOver, MOST, NOTES, RETRIES, shuffled, sideAt, TIMES, type Kind, type Pick, type Run } from "./domain"
 import { after, toldOf, type Event, type Queue, type Row, type Start, type WhenBusy, type Whole } from "./wire"
 
 /** What the server takes with one prompt. */
@@ -16,7 +16,7 @@ const FILES_LONG = 28_000_000, DRAW_MS = 60, PAGE = 30, KEY = "basalt.compare", 
 /** `kept`: it lies with an older comparison, from where the server takes it. */
 export interface Chosen extends Attachment { kept?: { from: string; file: number } }
 export interface Compare {
-  prompt: string; kind: Kind; picks: Pick[]; /** Answers of each alias. */ times: number; oneByOne: boolean; temperature: number | null; seed: number | null; whenBusy: WhenBusy
+  prompt: string; kind: Kind; picks: Pick[]; /** Answers of each alias. */ times: number; oneByOne: boolean; temperature: number | null; seed: number | null; whenBusy: WhenBusy; /** How often a faulty page or drawing goes back. */ retries: number
   /** What goes with a prompt of each kind, where it was changed. */ notes: Partial<Record<Kind, string>>
   /** They go with the prompt. */ files: Chosen[]; /** Files that are being read. */ reading: number
   /** It is on its way to the server. */ starting: boolean
@@ -27,7 +27,7 @@ export interface Compare {
   /** null: not asked yet. */ models: Model[] | null; /** Why there is no list. */ noModels: string
   /** What an alias is, in its owner's words. */ about: Record<string, string>
 }
-type Choice = globalThis.Pick<Compare, "kind" | "picks" | "times" | "oneByOne" | "temperature" | "seed" | "whenBusy" | "notes">
+type Choice = globalThis.Pick<Compare, "kind" | "picks" | "times" | "oneByOne" | "temperature" | "seed" | "whenBusy" | "retries" | "notes">
 /** How this browser shows one: whether the names are hidden, and its columns from left to right. */
 type View = globalThis.Pick<Run, "hidden" | "order">
 
@@ -36,7 +36,7 @@ const keep = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON
 function lastChoice(): Partial<Choice> {
   const v = kept<Choice>(KEY), picks = Array.isArray(v.picks) ? v.picks.filter((p) => typeof p?.model === "string" && typeof p.effort === "string").slice(0, MOST) : []
   const num = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n : null)
-  return { kind: v.kind && v.kind in NOTES ? v.kind : "text", picks, times: TIMES.includes(v.times!) ? v.times : 1, oneByOne: v.oneByOne === true, temperature: num(v.temperature), seed: num(v.seed), whenBusy: v.whenBusy === "pause" ? "pause" : "share", notes: v.notes && typeof v.notes === "object" ? v.notes : {} }
+  return { kind: v.kind && v.kind in NOTES ? v.kind : "text", picks, times: TIMES.includes(v.times!) ? v.times : 1, oneByOne: v.oneByOne === true, temperature: num(v.temperature), seed: num(v.seed), whenBusy: v.whenBusy === "pause" ? "pause" : "share", retries: RETRIES.includes(v.retries!) ? v.retries : 2, notes: v.notes && typeof v.notes === "object" ? v.notes : {} }
 }
 
 /** An error for people. */
@@ -47,15 +47,15 @@ const rest = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => { co
 
 export function createCompare({ client = api, random = Math.random, again = 500 }: { client?: globalThis.Pick<Api, "models" | "lora" | "comparisons">; random?(): number; /** ms until a lost connection is tried again, twice as long each time. */ again?: number } = {}) {
   const calls = client.comparisons
-  let state: Compare = { prompt: "", kind: "text", picks: [], times: 1, oneByOne: false, temperature: null, seed: null, whenBusy: "share", notes: {}, files: [], reading: 0, starting: false, run: null, link: "", queue: null, rows: null, more: null, find: "", noRows: "", models: null, noModels: "", about: {}, ...lastChoice() }
+  let state: Compare = { prompt: "", kind: "text", picks: [], times: 1, oneByOne: false, temperature: null, seed: null, whenBusy: "share", retries: 2, notes: {}, files: [], reading: 0, starting: false, run: null, link: "", queue: null, rows: null, more: null, find: "", noRows: "", models: null, noModels: "", about: {}, ...lastChoice() }
   const listeners = new Set<() => void>(), views = new Map(Object.entries(kept<Record<string, View>>(VIEWS)) as [string, View][])
   let asks = 0, turns = 0
 
   const set = (p: Partial<Compare>) => { state = { ...state, ...p }; for (const f of listeners) f() }
   const choose = (p: Partial<Choice>) => {
     set(p)
-    const { kind, picks, times, oneByOne, temperature, seed, whenBusy, notes } = state
-    keep(KEY, { kind, picks, times, oneByOne, temperature, seed, whenBusy, notes })
+    const { kind, picks, times, oneByOne, temperature, seed, whenBusy, retries, notes } = state
+    keep(KEY, { kind, picks, times, oneByOne, temperature, seed, whenBusy, retries, notes })
   }
   function viewOf(id: string, columns: number): View {
     const v = views.get(id)
@@ -119,7 +119,7 @@ export function createCompare({ client = api, random = Math.random, again = 500 
 
   /** What was asked once, as it is asked again; its files are taken from there. */
   const same = (r: Run): Start => ({
-    prompt: r.prompt, kind: r.kind, instruction: r.note, title: r.title, aliases: r.columns.map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: r.times, order: r.oneByOne ? "one" : "all", when_busy: r.whenBusy,
+    prompt: r.prompt, kind: r.kind, instruction: r.note, title: r.title, aliases: r.columns.map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: r.times, order: r.oneByOne ? "one" : "all", when_busy: r.whenBusy, ...(r.kind === "text" ? {} : { retries: r.retries }),
     ...(r.temperature === null ? {} : { temperature: r.temperature }), ...(r.seed === null ? {} : { seed: r.seed }), ...(r.files.length ? { files: r.files.map((f) => ({ type: "kept", from: r.id, file: f.file })) } : {}),
   })
   async function send(body: Start): Promise<Whole | null> {
@@ -133,9 +133,9 @@ export function createCompare({ client = api, random = Math.random, again = 500 
   }
   const showNow = (w: Whole | null) => { if (w) set({ run: shown(toldOf(w)), link: "" }); return w?.id ?? null }
   const form = (): Start => {
-    const { prompt, kind, picks, times, oneByOne, temperature, seed, whenBusy, notes, files } = state
+    const { prompt, kind, picks, times, oneByOne, temperature, seed, whenBusy, retries, notes, files } = state
     return {
-      prompt: prompt.trim(), kind, instruction: (notes[kind] ?? NOTES[kind]).trim(), aliases: picks.map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: times, order: oneByOne ? "one" : "all", when_busy: whenBusy,
+      prompt: prompt.trim(), kind, instruction: (notes[kind] ?? NOTES[kind]).trim(), aliases: picks.map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: times, order: oneByOne ? "one" : "all", when_busy: whenBusy, ...(kind === "text" ? {} : { retries }),
       ...(temperature === null ? {} : { temperature }), ...(seed === null ? {} : { seed }), ...(files.length ? { files: files.map((f) => (f.kept ? { type: "kept", ...f.kept } : partOf(f))) } : {}),
     }
   }
@@ -223,7 +223,7 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     /** What was asked, with all its settings, in the form again. */
     reuse(run: Run) {
       const known = state.models ?? [], picks = run.columns.map(({ model, effort }) => ({ model, effort })).filter((p) => !known.length || known.some((m) => m.id === p.model))
-      choose({ kind: run.kind, times: run.times, oneByOne: run.oneByOne, temperature: run.temperature, seed: run.seed, whenBusy: run.whenBusy, notes: { ...state.notes, [run.kind]: run.note }, ...(picks.length >= FEWEST ? { picks } : {}) })
+      choose({ kind: run.kind, times: run.times, oneByOne: run.oneByOne, temperature: run.temperature, seed: run.seed, whenBusy: run.whenBusy, ...(run.kind === "text" ? {} : { retries: run.retries }), notes: { ...state.notes, [run.kind]: run.note }, ...(picks.length >= FEWEST ? { picks } : {}) })
       set({ prompt: run.prompt, files: [] })
       if (run.files.length) void filesOf(run).then((files) => set({ files: [...files, ...state.files] }), () => toast("The files of this comparison did not come", { tone: "err" }))
     },

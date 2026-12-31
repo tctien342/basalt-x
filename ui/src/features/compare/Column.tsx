@@ -1,27 +1,31 @@
 // An answer: whose it is, what it does now, its output and its figures; and the head over all answers of one alias.
-import { memo } from "react"
+import { memo, useState } from "react"
 import { IconArrowsMaximize, IconCopy, IconPlayerStopFilled, IconReload } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { Avatar } from "@/components/avatar"
+import { Pop } from "@/features/chat/send-while"
 import { Badge, Status, type Tone } from "@/components/ui/badge"
-import { IconButton } from "@/components/ui/button"
+import { Button, IconButton } from "@/components/ui/button"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-view"
 import { int } from "@/lib/format"
-import { codeOf, isOver, letter, spread, type Kind, type Side, type State } from "./domain"
+import { atTry, codeOf, isOver, letter, spread, tallyOf, verdictOf, type Kind, type Side, type State } from "./domain"
 import { Output, type View } from "./Output"
+import type { Fault } from "./wire"
 
 const SAID: Record<State, { word: string; tone: Tone; live?: boolean }> = {
   waits: { word: "Waits", tone: "neutral" }, paused: { word: "Paused", tone: "warn" }, reads: { word: "Reads", tone: "read", live: true }, thinks: { word: "Thinks", tone: "ember", live: true },
-  writes: { word: "Writes", tone: "ember", live: true }, done: { word: "Done", tone: "ok" }, stopped: { word: "Stopped", tone: "neutral" }, failed: { word: "Failed", tone: "err" },
+  writes: { word: "Writes", tone: "ember", live: true }, checks: { word: "Checking", tone: "read", live: true }, done: { word: "Done", tone: "ok" }, stopped: { word: "Stopped", tone: "neutral" }, failed: { word: "Failed", tone: "err" },
 }
 /** Who a column is, as far as it may be said. */
 export interface Who { name: string; look?: string; level: string; /** The names are hidden: `name` is a letter and nothing else tells who it is. */ hidden: boolean; place: number }
 
 /** What it does now. With the names hidden, reading and thinking are not told apart: an alias that never thinks would show itself. */
-export function Doing({ side, hidden }: { side: Side; hidden: boolean }) {
-  const s = SAID[side.state], shy = hidden && !isOver(side.state) && side.state !== "paused" && side.state !== "waits"
+export function Doing({ side, hidden, retries }: { side: Side; hidden: boolean; retries: number }) {
+  const s = SAID[side.state], shy = hidden && !isOver(side.state) && side.state !== "paused" && side.state !== "waits" && side.state !== "checks"
+  // said with the names hidden too: it is what the check found, and tells of no alias
+  if (side.earlier.length && !isOver(side.state) && side.state !== "paused" && side.state !== "checks") return <Status tone="warn" live className="num text-sm text-fg-2">Mending, {side.earlier.length} of {retries}</Status>
   return <Status tone={shy ? "ember" : s.tone} live={s.live} className="text-sm text-fg-2">{shy ? "At work" : s.word}</Status>
 }
 export function Name({ who, size = 26 }: { who: Who; size?: number }) {
@@ -37,24 +41,25 @@ export function Name({ who, size = 26 }: { who: Who; size?: number }) {
 const HELD = { hand: "Paused by you. It goes on from here.", request: "Stands still while a request has its place. It goes on from here." }
 const ANEW = { restart: "the server was restarted.", dropped: "it stood still too long, or the model was changed.", skipped: "another comparison went first." }
 
-export const Column = memo(function Column({ kind, side, who, round, scale, bare = false, view, width, onStop, onAgain, onLarge }: {
-  kind: Kind; side: Side; who: Who; round: number; /** Tokens of the longest answer. */ scale: number; /** The head over it says whose it is. */ bare?: boolean; view: View; width: Width; onStop(place: number, round: number): void; onAgain(place: number, round: number): void; onLarge(place: number, round: number): void
+export const Column = memo(function Column({ kind, side, who, round, retries, scale, bare = false, view, width, onStop, onAgain, onLarge }: {
+  kind: Kind; side: Side; who: Who; round: number; /** How many it may have. */ retries: number; /** Tokens of the longest answer. */ scale: number; /** The head over it says whose it is. */ bare?: boolean; view: View; width: Width; onStop(place: number, round: number): void; onAgain(place: number, round: number): void; onLarge(place: number, round: number): void
 }) {
-  const over = isOver(side.state), has = !!side.text.trim()
+  const over = isOver(side.state), has = !!side.text.trim() || side.earlier.length > 0, [look, setLook] = useState<number | null>(null), at = Math.min(look ?? side.earlier.length, side.earlier.length), shown = atTry(side, at)
   const title = `Output ${letter(who.place)}${round ? `, answer ${round + 1}` : ""}`, name = who.hidden ? `Alias ${who.name}` : `${who.name}${who.level ? `, ${who.level}` : ""}`
   return (
     <section aria-label={bare ? `${name}, answer ${round + 1}` : name} className="arrive relative flex h-full min-h-0 min-w-0 flex-col hud hud-solid">
       <header className={cn("flex shrink-0 items-center gap-2 border-b border-line pr-1.5 pl-3", bare ? "h-10" : "h-12")}>
         {bare ? <span className="num font-semibold text-fg-2">{round + 1}</span> : <Name who={who} />}
-        <span className="ml-auto flex shrink-0 items-center pl-1"><span className="mr-1.5"><Doing side={side} hidden={who.hidden} /></span>
+        <span className="ml-auto flex shrink-0 items-center pl-1"><span className="mr-1.5"><Doing side={side} hidden={who.hidden} retries={retries} /></span>
           {over ? <IconButton label="Run again" size="sm" onClick={() => onAgain(who.place, round)}><IconReload /></IconButton> : <IconButton label="Stop" size="sm" onClick={() => onStop(who.place, round)}><IconPlayerStopFilled /></IconButton>}
-          <IconButton label={kind === "text" ? "Copy text" : "Copy code"} size="sm" disabled={!has} onClick={() => void copy(kind === "text" ? side.text : codeOf(side.text, kind, !over) || side.text)}><IconCopy /></IconButton>
+          <IconButton label={kind === "text" ? "Copy text" : "Copy code"} size="sm" disabled={!has} onClick={() => void copy(kind === "text" ? side.text : codeOf(shown.text, kind, !over) || shown.text)}><IconCopy /></IconButton>
           <IconButton label="Open large" size="sm" disabled={!has} onClick={() => onLarge(who.place, round)}><IconArrowsMaximize /></IconButton>
         </span>
       </header>
-      {who.hidden || !side.thinking ? null : <Thinking side={side} />}
-      <div className="relative min-h-0 flex-1">{has ? <Output kind={kind} side={side} view={view} width={width} title={title} /> : <Before side={side} hidden={who.hidden} />}</div>
-      {side.why && has ? <p role="status" className={cn("border-t border-line px-3 py-1.5 text-sm text-pretty", side.state === "failed" ? "text-err" : side.cut ? "text-warn" : "text-fg-2")}>{who.hidden ? "It was not finished. Why is said with the names." : side.why}</p> : null}
+      {who.hidden || !shown.thinking ? null : <Thinking side={shown} />}
+      <div className="relative min-h-0 flex-1">{has ? <Output kind={kind} side={shown} view={view} width={width} title={title} /> : <Before side={side} hidden={who.hidden} />}</div>
+      {kind === "text" ? null : <Verdict side={side} at={at} onAt={(k) => setLook(k === side.earlier.length ? null : k)} />}
+      {side.why && has && !side.faulty ? <p role="status" className={cn("border-t border-line px-3 py-1.5 text-sm text-pretty", side.state === "failed" ? "text-err" : side.cut ? "text-warn" : "text-fg-2")}>{who.hidden ? "It was not finished. Why is said with the names." : side.why}</p> : null}
       {side.held && has ? <p role="status" className="border-t border-line px-3 py-1.5 text-sm text-fg-2">{HELD[side.held]}</p> : null}
       {side.anew ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Asked again from its start: {ANEW[side.anew]}</p> : null}
       {side.changed && !who.hidden ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Changed on the alias after this was added: {side.changed.join(", ").replaceAll("_", " ")}.</p> : null}
@@ -63,12 +68,40 @@ export const Column = memo(function Column({ kind, side, who, round, scale, bare
   )
 })
 
+const FAULTS: Record<Fault["kind"], string> = { none: "There is nothing to show in the answer", cut: "It stops before its end", form: "It is not well formed", script: "A script fails", outside: "It asks for something from outside", empty: "Nothing is to be seen", endless: "It never comes to rest" }
+const TONE = { once: "ok", mended: "warn", faulty: "err" } as const
+/** What the check of a page or drawing found, and its tries to look at. Facts only: whether it is good is for the reader to say. */
+export function Verdict({ side, at, onAt }: { side: Side; at: number; onAt(k: number): void }) {
+  const verdict = verdictOf(side), n = side.earlier.length, check = atTry(side, at).check, faults = check?.errors ?? []
+  if (!verdict && !n) return null
+  return (
+    <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-line py-1 pr-1.5 pl-3 text-sm">
+      {verdict ? <Status tone={TONE[verdict.end]} className="font-medium">{verdict.said}</Status> : <span className="text-fg-3">The try before was faulty</span>}
+      {check && !check.browser ? <span className="text-fg-3">Not checked in a browser</span> : null}
+      <span className="ml-auto flex items-center gap-1.5">
+        {faults.length ? (
+          <Pop className="max-h-96 w-96 overflow-y-auto p-3.5" trigger={<Button size="sm" variant="ghost" className="text-err">{faults.length} {faults.length === 1 ? "error" : "errors"}</Button>}>
+            <p className="font-medium">What was wrong{n ? ` with try ${at + 1}` : ""}</p>
+            <ul className="mt-2 grid gap-3">
+              {faults.map((f, i) => (
+                <li key={i} className="text-sm"><p>{FAULTS[f.kind] ?? "It is faulty"}{f.line === null ? "" : `, line ${f.line}`}.</p>
+                  <p className="mt-0.5 font-mono text-xs text-fg-2 [overflow-wrap:anywhere]">{f.text}</p>{f.source ? <p className="mt-1 rounded-sm bg-raised px-2 py-1 font-mono text-xs text-fg-3 [overflow-wrap:anywhere]">{f.source}</p> : null}</li>
+              ))}
+            </ul>
+          </Pop>
+        ) : null}
+        {n ? <span role="group" aria-label="Tries" className="flex items-center gap-0.5"><span className="mr-1 text-fg-3">Try</span>{[...side.earlier, side].map((_, k) => <button key={k} type="button" aria-pressed={k === at} onClick={() => onAt(k)} className={cn("num grid size-6.5 place-items-center rounded-sm", k === at ? "bg-raised font-semibold" : "text-fg-3 hover:text-fg")}>{k + 1}</button>)}</span> : null}
+      </span>
+    </div>
+  )
+}
+
 /** Over the answers of one alias: who it is, their figures together, and what is done with all of them. */
 export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind; sides: Side[]; who: Who; scale: number; onStop(place: number): void; onAgain(place: number): void }) {
   const over = sides.every((s) => isOver(s.state))
   // read out of the replies only when it is asked for: this is drawn with every piece that comes
   const all = () => sides.map((s) => (kind === "text" ? s.text : codeOf(s.text, kind, !isOver(s.state)) || s.text).trim()).filter(Boolean).join("\n\n")
-  const tokens = spread(sides.map((s) => s.figures.tokens)), thought = spread(sides.map((s) => s.figures.thought)), answer = spread(sides.map((s) => s.figures.answer)), counted = sides.filter((s) => s.figures.tokens !== undefined).length, cut = sides.filter((s) => s.cut).length
+  const tokens = spread(sides.map((s) => s.figures.tokens)), thought = spread(sides.map((s) => s.figures.thought)), answer = spread(sides.map((s) => s.figures.answer)), more = spread(sides.map((s) => s.figures.more ?? (s.figures.tokens === undefined ? undefined : 0))), sound = tallyOf(sides), counted = sides.filter((s) => s.figures.tokens !== undefined).length, cut = sides.filter((s) => s.cut).length
   return (
     <div className="flex min-w-0 flex-col hud hud-solid">
       <div className="flex h-11 items-center gap-2 pr-1.5 pl-3">
@@ -78,11 +111,12 @@ export function Head({ kind, sides, who, scale, onStop, onAgain }: { kind: Kind;
           <IconButton label="Copy all of them" size="sm" disabled={!sides.some((s) => s.text.trim())} onClick={() => void copy(all())}><IconCopy /></IconButton>
         </span>
       </div>
+      {sound ? <p className="num border-t border-line px-3 py-1.5 text-sm font-medium">{sound}</p> : null}
       {who.hidden ? null : (
         <div className="border-t border-line px-3 pt-2 pb-1.5">
-          <Bar scale={scale} thought={thought?.mean} tokens={tokens?.mean} />
+          <Bar scale={scale} thought={thought?.mean} answer={answer?.mean} more={more?.mean} />
           <p className="num mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs text-fg-2">
-            {tokens ? <><span className="font-medium text-fg">{sides.length > 1 ? "mean " : ""}{int(tokens.mean)} tokens{tokens.low === tokens.high ? null : <span className="font-normal text-fg-3"> ({int(tokens.low)} to {int(tokens.high)})</span>}</span><Split thought={thought?.mean} answer={answer?.mean} /></> : <span className="text-fg-3">{over ? "No token counts" : "Tokens are counted at the end"}</span>}
+            {tokens ? <><span className="font-medium text-fg">{sides.length > 1 ? "mean " : ""}{int(tokens.mean)} tokens{tokens.low === tokens.high ? null : <span className="font-normal text-fg-3"> ({int(tokens.low)} to {int(tokens.high)})</span>}</span><Split thought={thought?.mean} answer={answer?.mean} more={more?.mean} /></> : <span className="text-fg-3">{over ? "No token counts" : "Tokens are counted at the end"}</span>}
             {tokens && counted < sides.length ? <span className="text-fg-3">of {counted} of {sides.length} answers</span> : null}{cut ? <span className="text-warn">{cut} cut at the limit</span> : null}
           </p>
         </div>
@@ -117,23 +151,23 @@ function Before({ side, hidden }: { side: Side; hidden: boolean }) {
   )
 }
 
-/** How long it is beside the longest of all, and how much of that was thinking. The numbers stand with it. */
-function Bar({ tokens = 0, thought = 0, scale }: { tokens?: number; thought?: number; scale: number }) {
-  return <div aria-hidden="true" className="flex h-1 overflow-hidden rounded-full bg-raised"><i className="h-full bg-ember transition-[width] duration-300" style={{ width: `${(thought / scale) * 100}%` }} /><i className="h-full bg-fg-2 transition-[width] duration-300" style={{ width: `${(Math.max(0, tokens - thought) / scale) * 100}%` }} /></div>
+/** How long it is beside the longest of all: its thinking, its answer, and what the retries took. The numbers stand with it. */
+const RETRY = "bg-[repeating-linear-gradient(115deg,var(--warn)_0_2px,transparent_2px_4px)]"
+function Bar({ thought = 0, answer = 0, more = 0, scale }: { thought?: number; answer?: number; more?: number; scale: number }) {
+  return <div aria-hidden="true" className="flex h-1 overflow-hidden rounded-full bg-raised">{([[thought, "bg-ember"], [answer, "bg-fg-2"], [more, RETRY]] as const).map(([v, look]) => <i key={look} className={cn("h-full transition-[width] duration-300", look)} style={{ width: `${(v / scale) * 100}%` }} />)}</div>
 }
-const Split = ({ thought, answer }: { thought?: number; answer?: number }) => (
+const Split = ({ thought, answer, more }: { thought?: number; answer?: number; more?: number }) => (
   <>
-    {thought === undefined ? null : <span className="flex items-center gap-1.5"><i aria-hidden="true" className="size-1.5 rounded-full bg-ember" />{int(thought)} thinking</span>}
-    {answer === undefined ? null : <span className="flex items-center gap-1.5"><i aria-hidden="true" className="size-1.5 rounded-full bg-fg-2" />{int(answer)} answer</span>}
+    {([[thought, "thinking", "bg-ember"], [answer, "answer", "bg-fg-2"], [more || undefined, "retries", RETRY]] as const).map(([v, said, look]) => (v === undefined ? null : <span key={said} className="flex items-center gap-1.5 whitespace-nowrap"><i aria-hidden="true" className={cn("size-1.5 rounded-full", look)} />{int(v)} {said}</span>))}
   </>
 )
 export function Foot({ side, scale }: { side: Side; scale: number }) {
   const f = side.figures
   return (
-    <div className="shrink-0 border-t border-line px-3 pt-2 pb-1.5" title={f.prompt === undefined ? undefined : `The prompt with the alias's instructions: ${int(f.prompt)} tokens`}>
-      <Bar tokens={f.tokens} thought={f.thought} scale={scale} />
+    <div data-foot className="shrink-0 border-t border-line px-3 pt-2 pb-1.5" title={[f.prompt !== undefined && `The prompt with the alias's instructions: ${int(f.prompt)} tokens.`, f.more && "Thinking and answer are those of the first try."].filter(Boolean).join(" ") || undefined}>
+      <Bar thought={f.thought} answer={f.answer} more={f.more} scale={scale} />
       <p className="num mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs text-fg-2">
-        {f.tokens === undefined ? <span className="text-fg-3">{isOver(side.state) ? "Tokens not known" : "Tokens are counted at the end"}</span> : <><span className="font-medium text-fg">{int(f.tokens)} tokens</span><Split thought={f.thought} answer={f.answer} /></>}
+        {f.tokens === undefined ? <span className="text-fg-3">{isOver(side.state) ? "Tokens not known" : "Tokens are counted at the end"}</span> : <><span className="font-medium text-fg">{int(f.tokens)} tokens</span><Split thought={f.thought} answer={f.answer} more={f.more} /></>}
       </p>
     </div>
   )

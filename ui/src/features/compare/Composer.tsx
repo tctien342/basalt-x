@@ -14,7 +14,7 @@ import { Pop } from "@/features/chat/send-while"
 import type { Attachment } from "@/features/chat/attach"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
-import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, TIMES, type Kind, type Run } from "./domain"
+import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, RETRIES, TIMES, type Kind, type Run } from "./domain"
 import { KIND_ICON } from "./choices"
 import { compare, FILES_MOST, tried, useCompare } from "./store"
 import type { WhenBusy } from "./wire"
@@ -186,7 +186,7 @@ export function Gives({ value, onChange }: { value: WhenBusy; onChange(v: WhenBu
 }
 
 function More() {
-  const oneByOne = useCompare((s) => s.oneByOne), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), whenBusy = useCompare((s) => s.whenBusy), said = [oneByOne && "one by one", whenBusy === "pause" && "pauses for requests", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
+  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), oneByOne = useCompare((s) => s.oneByOne), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), whenBusy = useCompare((s) => s.whenBusy), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), oneByOne && "one by one", whenBusy === "pause" && "pauses for requests", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
   const num = (v: string, low: number, high: number) => (v.trim() && Number.isFinite(Number(v)) ? Math.min(high, Math.max(low, Number(v))) : null)
   return (
     <Pop className="grid w-84 gap-4 p-3.5" trigger={<Button variant="ghost" aria-label={`More${said ? `: ${said}` : ""}`} className={cn(said && "text-fg")}><IconAdjustmentsHorizontal /><span className="max-sm:hidden">{said ? said.charAt(0).toUpperCase() + said.slice(1) : "More"}</span></Button>}>
@@ -195,6 +195,13 @@ function More() {
         <Segmented label="Order" value={oneByOne ? "one" : "all"} onChange={(v) => compare.choose({ oneByOne: v === "one" })} options={[{ value: "all", label: "All at once" }, { value: "one", label: "One after another" }]} />
         <p className="mt-1.5 text-sm text-pretty text-fg-3">One after another leaves more of the engine to others.</p>
       </div>
+      {kind === "text" ? null : (
+        <div>
+          <p className="mb-1.5 text-sm font-medium text-fg-2">Retries for a faulty {kind === "html" ? "page" : "drawing"}</p>
+          <Segmented<string> label="Retries" value={String(retries)} onChange={(v) => compare.choose({ retries: Number(v) })} options={RETRIES.map((n) => ({ value: String(n), label: String(n) }))} />
+          <p className="mt-1.5 text-sm text-pretty text-fg-3">{retries ? "Each answer is checked for errors. A faulty one goes back to its alias with what is wrong, so many times at most." : "Each answer is checked for errors, and stays as it is."}</p>
+        </div>
+      )}
       <Gives value={whenBusy} onChange={(v) => compare.choose({ whenBusy: v })} />
       <div className="grid grid-cols-2 gap-3">
         <Field label="Temperature">{(c) => <Input {...c} key={temperature} type="number" min={0} max={2} step={0.1} placeholder="Usual" defaultValue={temperature ?? ""} className="num" onBlur={(e) => compare.choose({ temperature: num(e.target.value, 0, 2) })} />}</Field>

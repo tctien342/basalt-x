@@ -242,7 +242,7 @@ export const url = {
 
   /** The comparisons that the server runs and keeps (serve/comparisons.py). */
   comparisons: {
-    list: (query: { limit?: number; before?: string; q?: string } = {}) => withQuery("/v1/comparisons", query),
+    list: (query: { ids?: string; limit?: number; before?: string; q?: string } = {}) => withQuery("/v1/comparisons", query),
     queue: (verb?: "pause" | "resume" | "skip") => `/v1/comparisons/queue${verb ? `/${verb}` : ""}`,
     file: (id: string, k: number) => `/v1/comparisons/${encodeURIComponent(id)}/files/${k}`,
     one: (id: string, verb?: "events" | "pause" | "resume" | "stop" | "move" | "set" | "delete") => `/v1/comparisons/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`,

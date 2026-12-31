@@ -2,10 +2,10 @@
  * Comparisons on a made-up server, for the development page and the tests: it keeps them, runs the queue and sends the events as serve/comparisons.py does. What the aliases say is given by hand (`say`, `end`, ...)
  * or by `play`, which is called for each answer that begins.
  */
-import type { Answer, Asked, Queue, Row, Start, Whole } from "../src/features/compare/wire"
+import type { Answer, Asked, Check, Fault, Queue, Row, Start, Whole } from "../src/features/compare/wire"
 
 type Files = { name: string; type: string; bytes: string }[]
-const ACTIVE = new Set(["reading", "writing", "paused"]), over = (s: string) => s === "done" || s === "stopped" || s === "failed", NONE = { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null }
+const ACTIVE = new Set(["reading", "writing", "checking", "paused"]), over = (s: string) => s === "done" || s === "stopped" || s === "failed", NONE = { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null }, FIRST = { try: 1, check: null, earlier: [], total: null }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 class Refused extends Error {
   status: number; fields?: object
@@ -16,7 +16,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
   const all = new Map<string, Whole>(), files = new Map<string, Files>(), order: string[] = [], watchers = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>(), goes = new Map<string, number>(), calls: { method: string; path: string; body: unknown }[] = [], text = new TextEncoder()
   let paused = false, request = false, away = false, count = 0
 
-  const strip = (a: Answer) => { const { text: _, thinking: __, ...rest } = a; return rest }
+  const strip = (a: Answer) => { const { text: _, thinking: __, earlier, ...rest } = a; return { ...rest, earlier: earlier.map(({ text: _t, thinking: _k, ...t }) => t) } }
   const head = (w: Whole) => { const { answers: _, ...rest } = w; return { ...rest, place: placeOf(w) } }
   const placeOf = (w: Whole) => (w.state === "queued" ? order.filter((id) => all.get(id)!.state === "queued").indexOf(w.id) + 1 : null)
   const emit = (w: Whole, event: string, data: object) => { w.seq++; for (const c of watchers.get(w.id) ?? []) c.enqueue(text.encode(`event: ${event}\nid: ${w.seq}\ndata: ${JSON.stringify({ seq: w.seq, ...data })}\n\n`)) }
@@ -24,9 +24,10 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
   const answer = (w: Whole, a: Answer, cleared = false) => emit(w, "answer", { answer: strip(a), cleared })
   const now = () => Date.now() / 1000
   const row = (w: Whole): Row => {
-    const counts = { all: w.answers.length, waiting: 0, reading: 0, writing: 0, paused: 0, done: 0, stopped: 0, failed: 0 }
+    const counts = { all: w.answers.length, waiting: 0, reading: 0, writing: 0, checking: 0, paused: 0, done: 0, stopped: 0, failed: 0 }
     for (const a of w.answers) counts[a.state]++
-    return { ...head(w), prompt: w.asked.prompt.slice(0, 300), repeats: w.asked.repeats, files: w.asked.files.length, columns: w.columns.map((c) => ({ model: c.model, effort: c.effort, display: c.was.display, avatar: c.was.avatar })), counts, error: w.answers.find((a) => a.state === "failed")?.error ?? null } as Row
+    const ended = w.answers.filter((a) => a.check && (a.state === "done" || a.why === "faulty")), checked = w.kind === "text" ? null : { at_once: ended.filter((a) => a.state === "done" && a.try === 1).length, mended: ended.filter((a) => a.state === "done" && a.try > 1).length, faulty: ended.filter((a) => a.why === "faulty").length, no_browser: ended.filter((a) => !a.check!.browser).length, retries: w.answers.reduce((n, a) => n + a.try - 1, 0) }
+    return { checked, ...head(w), prompt: w.asked.prompt.slice(0, 300), repeats: w.asked.repeats, files: w.asked.files.length, columns: w.columns.map((c) => ({ model: c.model, effort: c.effort, display: c.was.display, avatar: c.was.avatar })), counts, error: w.answers.find((a) => a.state === "failed")?.error ?? null } as Row
   }
   const runs = () => order.map((id) => all.get(id)!).find((w) => w.state !== "queued")
   const queue = (): Queue => { const r = runs(); return { paused, running: r ? row(r) : null, waiting: order.map((id) => all.get(id)!).filter((w) => w.state === "queued").map(row) } }
@@ -47,7 +48,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     const still = paused ? "hand" : request ? "request" : null, on = w.answers.filter((a) => ACTIVE.has(a.state)), gives = still === "hand" || (still && w.when_busy === "pause") ? on : still ? on.slice(-1) : []
     for (const a of on) {
       if (gives.includes(a) && a.why !== still) { a.state = "paused"; a.why = still; answer(w, a) }
-      if (!gives.includes(a) && a.state === "paused") { a.state = a.text || a.thinking ? "writing" : "reading"; a.why = null; answer(w, a) }
+      if (!gives.includes(a) && a.state === "paused") { a.state = a.figures.tokens !== null ? "checking" : a.text || a.thinking ? "writing" : "reading"; a.why = null; answer(w, a) }
     }
     const state = still === "hand" || (still && w.when_busy === "pause") ? "paused" : "running"
     if (w.state !== state || w.why !== (state === "paused" ? still : null)) { w.state = state; w.why = state === "paused" ? still : null; told(w) }
@@ -73,10 +74,10 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
       return { name: f.filename ?? (f.file as { filename: string }).filename, type: /^data:([^;,]*)/.exec(url)?.[1] ?? "", bytes: url.slice(url.indexOf(",") + 1) }
     })
     files.set(id, kept)
-    const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", when_busy: "share", temperature: null, seed: null, ...s, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
+    const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", when_busy: "share", temperature: null, seed: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
     const w: Whole = {
       id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, when_busy: asked.when_busy, seq: 0, base, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "" } })),
-      answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c): Answer => ({ n: r * asked.aliases.length + c, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", finish: null, error: null, anew: null, changed: [], started: null, ended: null, figures: NONE }))).flat(),
+      answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c): Answer => ({ n: r * asked.aliases.length + c, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE }))).flat(),
     }
     all.set(id, w)
     order.push(id)
@@ -128,14 +129,15 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     if (verb === "answers") {
       const a = w.answers[Number(n)]
       if (what === "stop") stop(w, a)
-      else { if (!over(a.state)) throw new Refused(409, "It is not over yet."); clear(w, a); if (!order.includes(id)) { w.state = "queued"; w.why = "queue"; w.ended = null; order.splice(runs() ? 1 : 0, 0, id); told(w) } }
+      else { if (!over(a.state)) throw new Refused(409, "It is not over yet."); Object.assign(a, FIRST); clear(w, a); if (!order.includes(id)) { w.state = "queued"; w.why = "queue"; w.ended = null; order.splice(runs() ? 1 : 0, 0, id); told(w) } }
     }
     step()
     return json({ ...w, place: placeOf(w) })
   }
 
+  const spent = (a: Answer) => { const all = [...a.earlier.map((t) => t.figures), a.figures], sum = (k: "tokens" | "thinking_tokens" | "answer_tokens") => all.reduce((v, f) => v + (f[k] ?? 0), 0); return { tokens: sum("tokens"), thinking_tokens: sum("thinking_tokens"), answer_tokens: sum("answer_tokens") } }
   const at = (id: string, n: number) => { const w = all.get(id); return w ? { w, a: w.answers[n] } : null }
-  const more = (id: string, n: number, k: "text" | "thinking", said: string) => { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; if (f.a.state !== "writing") { f.a.state = "writing"; f.a.why = null; answer(f.w, f.a) } f.a[k] += said; emit(f.w, "text", { n, thinking: "", text: "", [k]: said }) }
+  const more = (id: string, n: number, k: "text" | "thinking", said: string) => { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; if (f.a.state === "checking") return; if (f.a.state !== "writing") { f.a.state = "writing"; f.a.why = null; answer(f.w, f.a) } f.a[k] += said; emit(f.w, "text", { n, thinking: "", text: "", [k]: said }) }
   return {
     calls,
     /** A `fetch` for its addresses; null for any other. */
@@ -151,7 +153,18 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, pla
     /** One from another day, as it was left. */
     old(s: Parameters<typeof add>[0], change: (w: Whole) => void) { const w = add(s); order.splice(order.indexOf(w.id), 1); Object.assign(w, { state: "done", why: null, started: w.at, ended: w.at }); change(w); return w.id },
     think: (id: string, n: number, t: string) => more(id, n, "thinking", t), say: (id: string, n: number, t: string) => more(id, n, "text", t),
-    end(id: string, n: number, { thinking = 10, answer: said = 30, finish = "stop" } = {}) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; Object.assign(f.a, { state: "done", why: null, finish, ended: now(), figures: { prompt_tokens: 812, tokens: thinking + said, thinking_tokens: thinking, answer_tokens: said } }); answer(f.w, f.a); step() },
+    end(id: string, n: number, { thinking = 10, answer: said = 30, finish = "stop" } = {}) { const f = at(id, n); if (!f || !ACTIVE.has(f.a.state)) return; Object.assign(f.a, { why: null, finish, figures: { prompt_tokens: 812, tokens: thinking + said, thinking_tokens: thinking, answer_tokens: said }, ...(f.w.kind === "text" ? { state: "done", ended: now() } : { state: "checking" }) }); if (f.w.kind === "text") f.a.total = spent(f.a); answer(f.w, f.a); step() },
+    /** A page or drawing at its end was checked: sound, faulty and back to its alias, or faulty for good. */
+    check(id: string, n: number, errors: Partial<Fault>[] = [], browser = true) {
+      const f = at(id, n)
+      if (f?.a.state !== "checking") return
+      const { w, a } = f, check: Check = { sound: !errors.length, browser, errors: errors.map((e) => ({ kind: "script", text: "", line: null, source: null, ...e })), notes: [] }
+      a.check = check
+      if (check.sound) Object.assign(a, { state: "done", total: spent(a), ended: now() })
+      else if (a.try > w.asked.retries) Object.assign(a, { state: "failed", why: "faulty", error: `Still faulty after ${a.try - 1} retries.`, total: spent(a), ended: now() })
+      else { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, finish: a.finish, figures: a.figures, check }]; a.try++; a.check = null; clear(w, a); return step() }
+      answer(w, a); step()
+    },
     fail(id: string, n: number, error: string) { const f = at(id, n); if (!f) return; Object.assign(f.a, { state: "failed", why: null, error, ended: now() }); answer(f.w, f.a); step() },
     /** It was cut, and is asked again from its start. */
     cut(id: string, n: number, why: "restart" | "dropped") { const f = at(id, n)!; clear(f.w, f.a, { why, at: now(), times: 1 }); step() },

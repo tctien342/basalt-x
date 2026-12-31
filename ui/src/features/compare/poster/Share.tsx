@@ -15,7 +15,7 @@ import { pageStill, still, stillImage } from "@/features/chat/still"
 import { COLOURS, hash, partsOf } from "@/lib/avatar"
 import { int } from "@/lib/format"
 import type { Who } from "../Column"
-import { codeOf, scaleOf, sideAt, spread, type Run, type Side } from "../domain"
+import { codeOf, scaleOf, sideAt, spread, verdictOf, type Run, type Side } from "../domain"
 import { draw, PAINT, plan, sans, type Look, type Out, type Plate, type Poster, type Shape, type Shown } from "./poster"
 
 const HIGH = { desktop: 800, phone: 780 }
@@ -37,7 +37,7 @@ async function picture(run: Run, side: Side, width: Width, signal: AbortSignal):
 }
 const loaded = async (src: string) => { const i = new Image(); i.src = src; await i.decode(); return i }
 
-const tokensOf = ({ figures: f, cut }: Side): Out["tokens"] => (f.tokens === undefined ? null : { all: f.tokens, thought: f.thought ?? 0, cut: !!cut })
+const tokensOf = ({ figures: f, cut }: Side): Out["tokens"] => (f.tokens === undefined ? null : { all: f.tokens, thought: f.thought ?? 0, answer: f.answer ?? f.tokens - (f.thought ?? 0), more: f.more ?? 0, cut: !!cut })
 
 export function Share({ run, whos, width, onClose }: { run: Run; whos: Who[]; width: Width; onClose(): void }) {
   const [look, setLook] = useState<Look>(() => (document.documentElement.dataset.theme === "light" ? "stone" : "ember")), [shape, setShape] = useState<Shape>("wide")
@@ -64,7 +64,7 @@ export function Share({ run, whos, width, onClose }: { run: Run; whos: Who[]; wi
       const set = (at: number, w: number) => { const el = texts.current!.children[at] as HTMLElement; el.dataset.theme = theme; el.style.fontFamily = sans(run.sides[at].text); el.style.width = `${w / LETTERS}px`; return el }
       const high = async (at: number, w: number) => { const g = all[at]; return g.text ? set(at, w).offsetHeight * LETTERS : g.shown ? (g.shown.h / g.shown.w) * w : 0 }
       const canvas = document.createElement("canvas"), x = canvas.getContext("2d")!, ratio = run.kind === "svg" ? Math.max(...await Promise.all(wants.flat().map((at) => high(at, 1)))) || 1 : wide ? 0.64 : run.kind === "text" ? 0.9 : 1.15
-      const scale = run.hidden || !run.sides.some((s) => s.figures.tokens) ? 0 : scaleOf(run), p = await plan(x, { ...run, scale }, wants.map((w) => w.length), shape, ratio, (i, k, w) => high(wants[i][k], w))
+      const checked = run.sides.some((s) => verdictOf(s)), scale = run.hidden || !run.sides.some((s) => s.figures.tokens) ? 0 : scaleOf(run), p = await plan(x, { ...run, scale, checked }, wants.map((w) => w.length), shape, ratio, (i, k, w) => high(wants[i][k], w))
       const plates = await Promise.all(wants.map(async (ats, i): Promise<Plate> => {
         const who = whos[i], tokens = spread(ats.map((at) => run.sides[at].figures.tokens))
         const outs = await Promise.all(ats.map(async (at, k): Promise<Out> => {
@@ -74,7 +74,7 @@ export function Share({ run, whos, width, onClose }: { run: Run; whos: Who[]; wi
             const el = set(at, p.places[i].outs[k].w), s = still(el), row = parseFloat(getComputedStyle(el).lineHeight) || 22
             of = { image: await stillImage(s, true), w: s.w, h: s.h, lines: Math.round(s.h / row) }
           }
-          return { shown: of, why: who.hidden && g.why === run.sides[at].why ? "It was not finished." : g.why, size: run.kind === "html" && of ? `${of.w} px` : run.kind === "svg" ? /viewBox\s*=\s*["']\s*\S+?[\s,]+\S+?[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(run.sides[at].text)?.slice(1).join(" × ") ?? "" : "", tokens: tokensOf(run.sides[at]) }
+          return { shown: of, why: who.hidden && g.why === run.sides[at].why ? "It was not finished." : g.why, size: run.kind === "html" && of ? `${of.w} px` : run.kind === "svg" ? /viewBox\s*=\s*["']\s*\S+?[\s,]+\S+?[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(run.sides[at].text)?.slice(1).join(" × ") ?? "" : "", tokens: tokensOf(run.sides[at]), verdict: run.kind === "text" ? null : verdictOf(run.sides[at]) }
         }))
         return {
           name: who.hidden ? `Alias ${who.name}` : who.name, colour: who.look ? COLOURS[partsOf(who.look)[1]] : "", avatar: who.look ? await avatarOf(who.look).then(loaded).catch(() => undefined) : undefined, level: who.level, outs, gave: times,
@@ -82,7 +82,7 @@ export function Share({ run, whos, width, onClose }: { run: Run; whos: Who[]; wi
         }
       }))
       if (gone) return
-      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale }
+      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale, checked }
       draw(canvas, d, p, look, Math.min(2, SIDE / p.h, Math.sqrt(AREA / (p.w * p.h))))
       const png = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"))
       if (gone) return

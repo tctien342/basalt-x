@@ -9,8 +9,8 @@ import { livePage, type LivePage, type PageState } from "./live-page"
 export const WIDTHS = { desktop: 1280, phone: 390 }
 export type Width = keyof typeof WIDTHS
 
-export function LiveView({ source, writing, picture = false, width, title, zoom = 1, className }: {
-  source: string; /** More of it may come. */ writing: boolean; /** It is an SVG. */ picture?: boolean; width?: Width; title: string; /** Of a picture: 1 shows all of it. */ zoom?: number; className?: string
+export function LiveView({ source, writing, picture = false, width, title, zoom = 1, onSeen, className }: {
+  source: string; /** More of it may come. */ writing: boolean; /** It is an SVG. */ picture?: boolean; width?: Width; title: string; /** Of a picture: 1 shows all of it. */ zoom?: number; /** Something of it can be seen now. */ onSeen?(): void; className?: string
 }) {
   const area = useRef<HTMLDivElement>(null), host = useRef<HTMLDivElement>(null), page = useRef<LivePage>(null), name = useRef(title)
   const [state, setState] = useState<PageState | null>(null), [size, setSize] = useState({ w: 0, h: 0 })
@@ -33,6 +33,8 @@ export function LiveView({ source, writing, picture = false, width, title, zoom 
     el.scrollLeft = (el.scrollLeft + el.clientWidth / 2) * by - el.clientWidth / 2
     el.scrollTop = (el.scrollTop + el.clientHeight / 2) * by - el.clientHeight / 2
   }, [zoom])
+  const shown = !!state?.seen || !!state?.stopped
+  useEffect(() => { if (shown) onSeen?.() }, [shown, onSeen])
   const wide = picture || !width ? 0 : WIDTHS[width], scale = wide && size.w ? Math.min(1, size.w / wide) : 1, narrow = width === "phone" && size.w > WIDTHS.phone
   const box = picture ? { width: `${zoom * 100}%`, height: `${zoom * 100}%` }
     : { width: narrow ? WIDTHS.phone : scale < 1 ? wide : "100%", height: scale < 1 ? size.h / scale : "100%", transform: scale < 1 ? `scale(${scale})` : undefined }

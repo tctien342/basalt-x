@@ -1,7 +1,7 @@
 // What a comparison is made of, and how the code is found in a reply. No React.
 import type { Model } from "@/features/chat/store"
 import type { Kind } from "./kinds"
-import type { By, RunState, WhenBusy, Why } from "./wire"
+import type { By, Check, RunState, WhenBusy, Why } from "./wire"
 
 export { NOTES, type Kind } from "./kinds"
 export const KINDS: { value: Kind; label: string }[] = [{ value: "text", label: "Text" }, { value: "html", label: "HTML" }, { value: "svg", label: "SVG" }]
@@ -12,17 +12,21 @@ export const FEWEST = 2, MOST = 6
 /** How often each alias answers the same prompt. */
 export const TIMES = [1, 2, 3]
 
-export type State = "waits" | "reads" | "thinks" | "writes" | "paused" | "done" | "stopped" | "failed"
+export type State = "waits" | "reads" | "thinks" | "writes" | "checks" | "paused" | "done" | "stopped" | "failed"
 export const isOver = (s: State): boolean => s === "done" || s === "stopped" || s === "failed"
 
 /** Tokens, counted by the engine; what is not known is left out. Time and speed are not here on purpose: they tell of the server and the moment, not of the alias. */
 export interface Figures { /** All it put out. */ tokens?: number; thought?: number; answer?: number; prompt?: number }
-export interface Side { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Figures; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still. */ held?: "hand" | "request"; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew. */ go: number }
+/** What an alias spent on an answer: `tokens` over all its tries, `thought` and `answer` of the first one, `more` for the retries. */
+export interface Spent extends Figures { more?: number }
+/** One try at an answer; `check` null: a text, or not checked yet. */
+export interface Try { text: string; thinking: string; figures: Figures; check: Check | null }
+export interface Side { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still. */ held?: "hand" | "request"; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
 /** A file that goes with the prompt, by its number. */
 export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
   id: string; title: string; state: RunState; why: Why; /** In the queue; null when it does not wait. */ place: number | null; by: By; /** Seconds. */ at: number; kind: Kind; prompt: string; /** What went behind the prompt. */ note: string; files: Kept[]
-  /** How often each alias was asked. */ times: number; oneByOne: boolean; temperature: number | null; seed: number | null; whenBusy: WhenBusy; /** The model that was served, for the signature of its picture. */ model?: string
+  /** How often each alias was asked. */ times: number; oneByOne: boolean; temperature: number | null; seed: number | null; whenBusy: WhenBusy; /** How often a faulty page or drawing goes back to its alias. */ retries: number; /** The model that was served, for the signature of its picture. */ model?: string
   /** The aliases as they were asked, with the avatar they had. */ columns: (Pick & { avatar?: string })[]
   /** Round after round: the first answer of every alias, then the second ones. */ sides: Side[]
   /** The columns from left to right, by the place of their alias in a round. */ order: number[]; hidden: boolean
@@ -33,6 +37,27 @@ export const isOpen = (s: RunState): boolean => s === "queued" || s === "running
 export const sideAt = (run: globalThis.Pick<Run, "order">, place: number, round: number): number => round * run.order.length + run.order[place]
 /** The longest answer of all: every bar of a comparison is drawn on this scale. */
 export const scaleOf = (run: globalThis.Pick<Run, "sides">): number => Math.max(1, ...run.sides.map((s) => s.figures.tokens ?? 0))
+export const RETRIES = [0, 1, 2, 3, 4, 5]
+const times = (n: number) => `${n} ${n === 1 ? "retry" : "retries"}`
+/** How a page or drawing came through its checks; null while it is not over, for a text and for one that was stopped. */
+export function verdictOf(s: globalThis.Pick<Side, "state" | "check" | "earlier" | "faulty">): { said: string; end: "once" | "mended" | "faulty" } | null {
+  const n = s.earlier.length
+  if (s.faulty) return { said: n ? `Failed after ${times(n)}` : "Faulty, not sent back", end: "faulty" }
+  if (s.state !== "done" || !s.check) return null
+  return n ? { said: `Sound after ${times(n)}`, end: "mended" } : { said: "Sound at once", end: "once" }
+}
+/** "2 sound at once, 1 after retries, 1 failed": what there is of them. */
+export const tally = (t: { once: number; mended: number; faulty: number }): string => {
+  const said = [t.once && `${t.once} sound at once`, t.mended && `${t.mended} ${t.once ? "" : "sound "}after retries`, t.faulty && `${t.faulty} failed`].filter(Boolean)
+  return said.join(", ")
+}
+export function tallyOf(sides: readonly Side[]): string {
+  const t = { once: 0, mended: 0, faulty: 0 }
+  for (const s of sides) { const v = verdictOf(s); if (v) t[v.end]++ }
+  return tally(t)
+}
+/** An answer as it was at one of its tries, from 0; the last one is the answer itself. */
+export const atTry = (s: Side, k: number): Side => (k >= s.earlier.length ? s : { ...s, ...s.earlier[k], own: s.earlier[k].figures, earlier: s.earlier.slice(0, k), state: "done", held: undefined, why: undefined, faulty: false })
 /** The middle of some figures and how far they lie apart; null when there is none. */
 export function spread(all: (number | undefined)[]): { mean: number; low: number; high: number } | null {
   const v = all.filter((x) => x !== undefined)
