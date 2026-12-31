@@ -1,0 +1,26 @@
+# Comparison
+
+`#/compare` the form, the queue and the last comparisons; `#/compare/ID` one of them. One prompt goes to two to six aliases, each answers one to three times, and the answers stand beside each other as text, HTML or SVG. The server asks, checks, mends and keeps everything (`serve/comparisons.py`); this folder chooses what is asked, watches the one on the page and shows it.
+
+| File | What it does |
+|---|---|
+| `kinds.ts` | The kinds and the text that goes behind the prompt of each. The web agent's tools send the same |
+| `domain.ts` | A comparison as the page has it, examples, how code is found in a reply (`codeOf`), the verdict of a check, tries, means and ranges |
+| `wire.ts` | The shapes of the server, and how `Run` is made of a snapshot and goes on with each event (`after`) |
+| `store.ts` | The form, the one that is watched, the queue and the history. Outside React |
+| `index.tsx` | The page: form, course in one line, grid of answers, one round at a time, the empty page |
+| `Composer.tsx`, `choices.tsx` | The form, its settings, and the line over the results |
+| `Column.tsx`, `Output.tsx`, `Large.tsx` | An answer, the head over the answers of an alias, what is shown of it, one with the whole window |
+| `Lists.tsx` | The queue and the history |
+| `poster/` | "Share your comparison": `poster.ts` plans and draws the picture on a canvas, `stone.ts` its ground, `Share.tsx` the view |
+
+- `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it. Which ones are hidden is kept in this browser only (`basalt.compare.views`).
+- Each connection begins with a snapshot, so after a lost one nothing is missed or doubled. An answer without news stays the same object and its column is not drawn again.
+- `go` counts the beginnings of an answer, a retry is one more in `earlier`. Both name the frame of a page: the try before stays under the new one until that shows something.
+- With hidden names nothing may tell who it is: no avatar, level, thinking, tokens or reason. What the check found is shown.
+- Figures are tokens, never time or speed, which tell of the server and the moment. The count of an answer is the sum of its tries; thinking and answer are those of the first one, the retries stand apart. All bars of a comparison have one scale (`scaleOf`). No answer is marked as the best.
+- Words of errors come from the model's page and are shown as text only.
+- Pages and drawings run only in the shut frames of `features/chat` (`live-view.tsx`; `still.ts` for the picture).
+- The picture is made in the browser and sent nowhere. The same prompt always gives the same ground. One in which the answers would be too small gets taller than its shape. Its signature is drawn from `src/lib/mark.ts`.
+
+Look at it without a server: `dev/compare.html` (see `ui/README.md`). Tests: `__tests__/`, on the made-up server of `dev/compare-server.ts`.

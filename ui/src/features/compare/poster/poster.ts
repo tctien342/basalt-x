@@ -292,7 +292,7 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   // the name comes first, then the longest way to say the figures that there is room for
   const own = x.measureText(q.name).width
   font(x, "0", 13.5, 400)
-  const said = q.figures.find((f) => left + own + 14 + x.measureText(f).width <= right)
+  const said = q.figures.find((f) => left + own + 8 + x.measureText(f).width <= right)
   if (said) { x.fillStyle = c.slabQuiet; x.textAlign = "right"; x.fillText(said, right, mid); x.textAlign = "left"; room -= x.measureText(said).width + 14 }
   font(x, q.name, 18.5, 600, -0.01); x.fillStyle = c.slabInk
   const name = short(x, q.name, room - left); x.fillText(name, left, mid)
