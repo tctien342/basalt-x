@@ -329,6 +329,7 @@ class EngineSlots:
                       rider: int | None = None, aside: bool = False):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `plen`: the tokens left to read, the
         whole prompt while the engine has not answered (`asked`, its key in held_tokens). `after_epoch`: this read gave way. Requests under half its length pass it; longer ones wait for it, so long reads do not take turns.
+        Those that came later pass a waiting request until their reads, each counted as PASS_MIN at least, add up to its own (`spent`); then it goes before them.
         `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
         lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline.
         A chat request (not `pipe`) that waits while the pipeline has lines written sends `DNOW` once per pipeline: the engine may hold the
@@ -336,11 +337,20 @@ class EngineSlots:
         `background`: a call of the server's own takes no turn while a request of the owner runs, and nobody waits for it, however short.
         `rider` (`reads_done` when it began to wait): its slot's rows go with another request's read (`_may_ride`), so the waiting requests that do
         not wait for it go first, until one of them has read. `aside`: too long for company itself, it lets the riders go first in the same way."""
-        entry = [plen, int(after_epoch is not None), asked, plen, pipe, 0 if rider is None else 2 if aside else 1]
+        entry = [plen, int(after_epoch is not None), asked, plen, pipe, 0 if rider is None else 2 if aside else 1, 0]     # last: tokens of those that passed it
         joined = False
 
         def shorter() -> bool:      # a much shorter request waits (slot_cv held)
-            return any(e is not entry and e[5] != 2 and e[0] * 2 <= entry[0] for e in self.wait_lens)
+            return not self._passed_enough(entry) and any(e is not entry and e[5] != 2 and e[0] * 2 <= entry[0] for e in self.wait_lens)
+
+        def spent() -> bool:        # one waits that was passed enough and could go now; among several the oldest goes (slot_cv held)
+            for e in self.wait_lens:
+                if e is entry:
+                    if self._passed_enough(e):
+                        return False
+                elif not e[4] and not e[5] and self._passed_enough(e) and (e[1] or not self._behind_read(e[0])):
+                    return True
+            return False
 
         def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
             return not entry[1] and self._behind_read(entry[0])
@@ -380,7 +390,7 @@ class EngineSlots:
                 if turn and (self.ctl.acquire(blocking=False) if pipe else self.ctl.acquire(timeout=0.5)):
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:
-                        behind = shorter() or gave_way() or (background is not None and background.waits())
+                        behind = spent() or shorter() or gave_way() or (background is not None and background.waits())
                     if self.alive() and not getattr(self, "starting", False) and not behind:
                         acquired = True
                         break
@@ -397,8 +407,12 @@ class EngineSlots:
         finally:
             with self.slot_cv:
                 self.waiting = max(0, self.waiting - 1)
-                if entry in self.wait_lens:
-                    self.wait_lens.remove(entry)
+                if any(e is entry for e in self.wait_lens):
+                    at = next(i for i, e in enumerate(self.wait_lens) if e is entry)
+                    del self.wait_lens[at]
+                    if acquired:
+                        for e in self.wait_lens[:at]:       # they came first
+                            e[6] += max(entry[0], self.PASS_MIN)
                 if acquired:
                     self.admitting = getattr(self, "admitting", 0) + 1
                     self.ctl_epoch += 1
@@ -460,6 +474,10 @@ class EngineSlots:
                     and getattr(self, "prompt_waiting", 0) == 0
                     and getattr(self, "admitting", 0) == 0 and len(self.admission) == 0
                     and not getattr(self.admission, "room", None))
+
+    def _passed_enough(self, entry: list) -> bool:
+        """Whether the reads that passed this waiting request, each counted as PASS_MIN at least, add up to its own (slot_cv held)."""
+        return entry[6] >= entry[0]
 
     def _behind_read(self, plen: int) -> bool:
         """Whether a prompt of this length waits for a read that gave way (slot_cv held)."""

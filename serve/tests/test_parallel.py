@@ -825,6 +825,49 @@ class ParallelService(ParallelCase):
         self.assertEqual(self.control_order([("gave way", 2800, True), ("half", 1200, True), ("new", 1300, False)]),
                          ["half", "new", "gave way"])
 
+    def passed_before(self, plen: int, stream: int, turns: int = 60) -> int:
+        """Three clients whose prompts of `stream` tokens take turns without a pause, and one of `plen` that waits from the start
+        -> how many of theirs go before it."""
+        e, order, held = self.engine, [], threading.Event()
+
+        def take(name, size):
+            for _ in e._take_control(threading.Event(), size):
+                pass
+            order.append(name)
+            time.sleep(0.005)
+            e._release_control()
+
+        def client():
+            held.wait(10)
+            while len(order) < turns:
+                take("stream", stream)
+        threads = [threading.Thread(target=take, args=("waits", plen))] + [threading.Thread(target=client) for _ in range(3)]
+        with e.ctl:
+            threads[0].start()
+            deadline = time.time() + 10
+            while not e.wait_lens and time.time() < deadline:
+                time.sleep(0.01)
+            for th in threads[1:]:
+                th.start()
+            held.set()
+            while len(e.wait_lens) < 4 and time.time() < deadline:
+                time.sleep(0.01)
+        for th in threads:
+            th.join(30)
+        self.assertFalse(any(th.is_alive() for th in threads))
+        self.assertEqual((e.waiting, e.wait_lens), (0, []))
+        return order.index("waits")
+
+    def test_shorter_requests_pass_a_waiting_one_only_so_often(self):
+        """A stream of prompts with next to nothing to read keeps no other from its first token (2027-01-01: 60 s and 50 requests)."""
+        self.start(4)
+        pass_min = self.engine.PASS_MIN
+        self.assertLessEqual(self.passed_before(68, 7), 1)
+        self.assertLessEqual(self.passed_before(4445, 7), 3)
+        # a long one is passed by reads that add up to its own length, no more
+        self.assertLessEqual(self.passed_before(8 * pass_min, 7), 8)
+        self.assertLessEqual(self.passed_before(8 * pass_min, 2 * pass_min), 4)
+
     def test_a_request_waiting_for_a_slot_leaves_the_control_lines(self):
         """Every slot is taken: the request waits for one without holding the control lines (a read that gave way
         waits in its slot for them), and runs once a slot frees."""
