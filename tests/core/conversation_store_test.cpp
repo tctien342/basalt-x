@@ -737,6 +737,15 @@ int main() {
             CHECK(st.put(SavedConversation(v3), 1ull << 30));
             st.flush();
             CHECK(st.stats().files == 2 && whole(st, v2) && whole(st, v3));
+            // back a turn and on with another text, then a start: both ways of the chat are there
+            const std::string later = dir + "-later";
+            std::filesystem::copy(d, later);
+            {
+                ConversationStore started;
+                fresh(started, later);
+                CHECK(started.stats().files == 2 && whole(started, v2) && whole(started, v3));
+            }
+            std::filesystem::remove_all(later);
             CHECK(st.put(SavedConversation(v2), 1ull << 30));
             CHECK(whole(st, v2));
             st.flush();
