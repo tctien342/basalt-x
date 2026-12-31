@@ -287,8 +287,16 @@ export function facets(list: Counted[], kind: string, model: string, who = ""): 
   return { kinds: count(kindOf, kind), models: count((r) => r.model, model), whos: count(whoOf, who).filter(([id]) => id) }
 }
 export const within = <T extends Counted>(list: T[], kind: string, model: string, who = ""): T[] => list.filter((r) => (!kind || kindOf(r) === kind) && (!model || r.model === model) && (!who || whoOf(r) === who))
-/** The clients that were counted, by name. */
-export const named = (list: [string, number][], whos: readonly Who[] = []): [Who, number][] => list.map(([id, n]) => [whos.find((w) => w.id === id) ?? { id, name: id, kind: "unknown" }, n])
+/** All that say only their library or nothing, as one; the server knows the id as a filter (serve/clients.py). */
+const OTHER: Who = { id: "other", name: "Other", kind: "unknown" }
+/** The counts with those put together. One of them that the address asks for by its own id stays by itself. */
+export function together<T extends { who?: string | Who }>(groups: readonly T[], whos: readonly Who[] = [], chosen = ""): T[] {
+  const ids = new Set(whos.filter((w) => w.other && w.id !== chosen).map((w) => w.id))
+  return groups.map((g) => (typeof g.who === "string" && ids.has(g.who) ? { ...g, who: OTHER.id } : g))
+}
+/** The clients that were counted, by name, the others at the end. */
+export const named = (list: [string, number][], whos: readonly Who[] = []): [Who, number][] =>
+  list.map(([id, n]): [Who, number] => [id === OTHER.id ? OTHER : whos.find((w) => w.id === id) ?? { id, name: id, kind: "unknown" }, n]).sort(([a], [b]) => Number(a === OTHER) - Number(b === OTHER))
 
 /** The same for conversations, each of which may have been answered by several aliases. */
 export function sessionFacets(groups: NonNullable<SessionsResponse["groups"]>, asked: { model: string; who: string }) {

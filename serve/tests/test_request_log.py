@@ -143,6 +143,12 @@ class Kept(unittest.TestCase):
         self.assertEqual({g["who"]: g["count"] for g in monitor.gather([self.svc])["groups"]}, {"open-webui": 2, "python": 1})
         self.assertEqual([r["id"] for r in monitor.gather([self.svc], who="python")["requests"]], [other])
 
+        self.ask("from a harness", headers={"User-Agent": "opencode/1.19.7"})
+        self.ask("from nowhere", headers={})
+        others = monitor.gather([self.svc], who="other")
+        self.assertEqual([r["asked"] for r in others["requests"]], ["from nowhere", "a script"])               # what is known of each stays with it
+        self.assertEqual({w["id"] for w in others["whos"] if w.get("other")}, {"python", "unknown"})
+
         key = monitor.gather([self.svc], first)["from"]["key"]
         self.assertEqual(monitor.name_client([self.svc], {"key": key, "client": "name:Kitchen tablet"})[0], 200)
         self.assertEqual(ids()["a tide clock"], "name:Kitchen tablet")                                         # the owner's word goes first

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterAll, afterEach, expect, it } from "bun:test"
 import { createMemoryRouter, RouterProvider } from "react-router"
 
@@ -156,19 +156,22 @@ it("filters by client in the address; the old rows stay dimmed until the answer,
   cleanup(); records = kept; log = {}
 })
 
-it("names each client whose sign is not its own, and puts all but the largest few behind More", async () => {
-  const kept = records, many = [["codex", "Codex", "harness"], ["crush", "Crush", "harness"], ["curl", "curl", "sdk"], ["claude-agent-sdk", "Claude Agent SDK", "harness"], ["console", "Basalt-X", "console"], ["python", "Python", "sdk"], ["name:Kitchen", "Kitchen", "named"]].map(([id, name, kind]) => ({ id, name, kind }))
-  records = [rec("m1", { kind: "chat", who: many[0] })]
+it("names each client whose sign is not its own, and has those that are not known as one at the end", async () => {
+  const kept = records, many = [["codex", "Codex", "harness"], ["crush", "Crush", "harness"], ["curl", "curl", "sdk"], ["console", "Basalt-X", "console"], ["python", "Python", "sdk"], ["name:Kitchen", "Kitchen", "named"]].map(([id, name, kind]) => ({ id, name, kind, ...(kind === "sdk" ? { other: true } : {}) }))
+  records = [rec("m1", { kind: "chat", who: many[2] })]
   log = { days: 7, more: false, whos: many, groups: many.map((w, i) => ({ kind: "chat", model: "m", state: "completed", who: w.id, count: 70 - i })) }
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/m1"] })
   render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   const group = await screen.findByRole("group", { name: "Client" }, { timeout: 4000 }), seen = () => [...group.querySelectorAll("button")].map((b) => [...b.children].filter((c) => !c.className.includes("sr-only")).map((c) => c.textContent).join(" ").trim())
-  await waitFor(() => expect(group.querySelectorAll("button").length).toBe(6), { timeout: 4000 })
-  expect(seen()).toEqual(["70", "Crush 69", "curl 68", "Claude Agent SDK 67", "Basalt-X 66", "2"])
-  fireEvent.keyDown(screen.getByRole("button", { name: /^More/ }), { key: "Enter" }); await settle()
-  fireEvent.click(screen.getByRole("menuitem", { name: /Kitchen/ })); await settle()
-  expect(router.state.location.search).toBe("?who=name%3AKitchen")
-  expect(screen.getByRole("button", { name: /^Kitchen/ }).getAttribute("aria-pressed")).toBe("true")
+  await waitFor(() => expect(seen()).toEqual(["70", "Crush 69", "Basalt-X 67", "Kitchen 65", "Other 134"]), { timeout: 4000 })
+  expect(within(screen.getByRole("list", { name: "Requests, newest first" })).getByRole("img", { name: "curl" })).toBeTruthy()      // the row says what is known
+  fireEvent.click(screen.getByRole("button", { name: /^Other/ })); await settle()
+  expect(router.state.location.search).toBe("?who=other")
+  expect(calls.some((c) => c.includes("who=other"))).toBe(true)
+  expect(screen.getByRole("button", { name: /^All/ }).textContent).toContain("134")
+  await act(async () => { await router.navigate("/requests/m1?who=python") }); await settle()      // an older link: by itself, as asked
+  await waitFor(() => expect(seen()).toContain("Python 66"), { timeout: 4000 })
+  expect(seen().at(-1)).toBe("Other 68")
   cleanup(); records = kept; log = {}
 })
 

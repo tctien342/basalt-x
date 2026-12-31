@@ -751,7 +751,7 @@ def conversations(services, limit: int = 60, find: str = "", who: str = "", mode
     rows.update(new)
 
     def fits(t):
-        return (not who or t["who"]["id"] == who) and (not model or model in t["models"]) and (not state or (t["running"] if state == "running" else t["failed"]) > 0) \
+        return (not who or clients.fits(t["who"]["id"], who)) and (not model or model in t["models"]) and (not state or (t["running"] if state == "running" else t["failed"]) > 0) \
             and t["last"] < before and find.casefold() in " ".join([t["title"], *t["models"], t["id"]]).casefold()
     fit = sorted(filter(fits, rows.values()), key=lambda t: (t["running"] > 0, t["last"]), reverse=True)
     groups = Counter((t["who"]["id"], tuple(t["models"]), "running" if t["running"] else "failed" if t["failed"] else "") for t in rows.values())
@@ -808,7 +808,7 @@ def gather(services, request_id: str | None = None, limit: int = LISTED[0], kind
         requests = [log.named(r) for r in requests]
 
         def fits(r):
-            return r["started_at"] < before and (not kind or r["kind"] == kind) and (not model or r["model"] == model) and (not who or r["who"]["id"] == who) and (not state or (r["finished_at"] is None if state == "running" else r["state"] == state)) \
+            return r["started_at"] < before and (not kind or r["kind"] == kind) and (not model or r["model"] == model) and (not who or clients.fits(r["who"]["id"], who)) and (not state or (r["finished_at"] is None if state == "running" else r["state"] == state)) \
                 and find.casefold() in " ".join(str(r[k]) for k in ("asked", "task", "model", "path", "id")).casefold()
         kept = log.list(min(limit, LISTED[1]) + 1, kind, model, state, who, find, before)
         groups = log.groups() + [{"kind": r["kind"], "model": r["model"], "state": r["state"], "who": r["who"]["id"], "count": 1} for r in requests]

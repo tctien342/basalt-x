@@ -89,9 +89,22 @@ def named(ident: str, version: str | None = None) -> dict:
     return {"id": ident, "name": name, "kind": kind, **({"version": version[:24]} if version else {})}
 
 
+OTHER = "other"                 # asked for in the place of an id: all that are no known client
+
+
+def is_other(ident: str) -> bool:
+    """Whether nothing but a library, or nothing at all, is known of it."""
+    return ident == "web" or named(ident)["kind"] in ("sdk", "unknown")
+
+
+def fits(ident: str, asked: str) -> bool:
+    """Whether a list asked for `asked` has the client `ident`."""
+    return ident == asked or asked == OTHER and is_other(ident)
+
+
 def known(idents) -> list[dict]:
-    """Each of them once, for a list that counts clients by their id."""
-    return [named(i) for i in sorted(set(idents))]
+    """Each of them once, for a list that counts clients by their id. `other`: they stand there together."""
+    return [{**named(i), **({"other": True} if is_other(i) else {})} for i in sorted(set(idents))]
 
 
 def _by_headers(rules, headers: dict) -> dict | None:

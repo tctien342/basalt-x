@@ -15,13 +15,14 @@ import { Legend, Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { Select } from "@/components/ui/select"
+import { Sideways } from "@/components/ui/sideways"
 import { ago, aliasName, duration, int, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { waitingOf } from "@/lib/waiting"
-import { counts, endOf, isLive, named, sessionFacets, when, type Filter } from "./model"
+import { counts, endOf, isLive, named, sessionFacets, together, when, type Filter } from "./model"
 import { Given, Output, Prose, SourceSwitch } from "./Content"
 import { givesBack } from "./kinds"
 import { Client } from "./Client"
@@ -55,7 +56,7 @@ function Sessions() {
     running.current = got.sessions.some((s) => s.running)
     return { ...got, ...latest<Session>(TAB, about, { rows: got.sessions, more: got.more }, endOf) }
   }, { intervalMs: () => (running.current ? 1000 : 3000), key: about })
-  const list = feed.data?.rows ?? [], newest = list[0]?.id, late = !!feed.data && feed.data.about !== about, groups = feed.data?.groups ?? [], n = sessionFacets(groups, asked)
+  const list = feed.data?.rows ?? [], newest = list[0]?.id, late = !!feed.data && feed.data.about !== about, groups = together(feed.data?.groups ?? [], feed.data?.whos, asked.who), n = sessionFacets(groups, asked)
   const more = useOlder(TAB, feed.data, (row: Session) => api.sessions({ limit: PAGE, ...ask, before: endOf(row) }).then((got) => ({ rows: got.sessions, more: got.more })), feed.refresh)
   const to = (sid?: string) => ({ pathname: sid ? `/requests/sessions/${sid}` : "/requests/sessions", search })
   // a wide screen has room for one, so the newest opens by itself, at once and not only when the address has it
@@ -172,11 +173,11 @@ function Reader({ d, base, stale, onEarlier, onNamed }: { d: Detail & { session:
         {tall ? null : head}
         <div data-over className="sticky top-0 z-10 border-y border-line bg-surface">
         <Strip steps={steps} at={at} live={live} more={d.more} onEarlier={() => void earlier()} onGo={go} />
-        <div className="flex flex-wrap items-center gap-2 border-t border-line px-2 py-2 sm:px-4">
+        <Sideways at={view} className="border-t border-line px-2 py-2 sm:px-4" row="items-center gap-2">
           <Segmented label="What is shown" value={view} onChange={(v) => setView(v)} options={[{ value: "all" as View, label: "Every step" }, { value: "tools", label: "Tools", count: own + client || null }, { value: "talk", label: "Messages" }]} />
           <SourceSwitch className="ml-auto max-sm:ml-0" />
           <Button size="sm" variant="ghost" onClick={() => setOpen(!open)}>{open ? "Close all" : "Open all"}</Button>
-        </div>
+        </Sideways>
         </div>
         <div className="px-4 pt-4 pb-20">
           {stale ? <div className="mb-3"><ErrorNote>Connection lost. This is the last copy of the conversation.</ErrorNote></div> : null}

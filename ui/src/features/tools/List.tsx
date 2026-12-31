@@ -5,11 +5,12 @@ import { IconDots, IconHistory, IconListDetails, IconPencil, IconPlus, IconTrash
 import { cn } from "cn"
 
 import { api } from "@/api/client"
-import { Button, IconButton } from "@/components/ui/button"
+import { IconButton } from "@/components/ui/button"
 import { Switch } from "@/components/ui/fields"
 import { NothingFound, type Find } from "@/components/ui/find"
 import { Menu } from "@/components/ui/overlay"
 import { Empty, Panel } from "@/components/ui/panel"
+import { Sideways } from "@/components/ui/sideways"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { Clamp } from "@/features/models/bits"
@@ -108,14 +109,13 @@ function Card({ t, last, busy, flip, pick, remove, history }: { t: Tool; last?: 
   )
 }
 
-/** Three names, and the others on demand: a tool that is on by default is in every alias. */
 function Users({ names, part }: { names: string[]; part: string }) {
-  const [all, setAll] = useState(false), shown = all ? names : names.slice(0, 3)
   if (!names.length) return <p className="flex min-h-7 items-center">On for no alias</p>
   return (
-    <p className="flex flex-wrap items-center gap-1"><span className="mr-1">On for</span>
-      {shown.map((a) => <Link key={a} to={`/models/aliases/${encodeURIComponent(a)}${part}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{a}</Link>)}
-      {names.length > 3 ? <Button size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Fewer" : `${names.length - 3} more`}</Button> : null}
-    </p>
+    <div className="flex items-center gap-2"><span className="shrink-0">On for</span>
+      <Sideways className="flex-1" row="gap-1">
+        {names.map((a) => <Link key={a} to={`/models/aliases/${encodeURIComponent(a)}${part}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 hover:text-fg">{a}</Link>)}
+      </Sideways>
+    </div>
   )
 }

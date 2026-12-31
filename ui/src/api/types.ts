@@ -472,7 +472,7 @@ export interface ContextView { budget: ContextLoad; used: ContextLoad; nodes: Co
 export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[]; /** No tool: here the user said this while the reply ran (features/chat/steer.ts). Only the chat has it. */ user?: string[] }
 
 /** The client that sent a request (serve/clients.py): what its headers or its text say. `kind`: harness, web, sdk, console (this page), own (the server itself) or unknown. */
-export interface Who { id: string; name: string; kind: string; version?: string; /** It said only its library: "words", known by a request that only this client writes, or "hand", named by the owner. */ how?: "words" | "hand" }
+export interface Who { id: string; name: string; kind: string; version?: string; /** In a list's `whos`: it is no known client and stands with the others of that kind. */ other?: boolean; /** It said only its library: "words", known by a request that only this client writes, or "hand", named by the owner. */ how?: "words" | "hand" }
 /** Where a request came from whose client says only its library: `key` names it to the server, `place` says it to people ("this machine"). */
 export interface Origin { key: string; place: string }
 /** A conversation: `own` and `client` count tool calls, `now` is the private tool that runs. */

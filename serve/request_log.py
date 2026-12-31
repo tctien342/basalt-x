@@ -68,6 +68,7 @@ class RequestLog:
     def _db(self):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.create_function("whose", 3, lambda ident, who, key: self.called.get(key, (None,))[0] or who or self.whose.get(ident, "unknown"))
+        db.create_function("fits", 2, clients.fits, deterministic=True)
         return closing(db)
 
     def _origins(self, db) -> None:
@@ -161,7 +162,7 @@ class RequestLog:
                 where.append(f"{column} = ?")
                 args.append(value)
         if who:
-            where.append(f"{_WHO} = ?")
+            where.append(f"fits({_WHO}, ?)")
             args.append(who)
         if find:
             where.append("instr(find, ?)")

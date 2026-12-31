@@ -1,7 +1,7 @@
 /**
  * The Requests page on a made-up server: http://localhost:5180/dev/requests.html#/requests and #/requests/sessions
  * Only `index.html` is built, so this page is never shipped. `theme=light`; `slow=800`: every answer takes so many ms; `requests=5000`, `steps=1000`: how many
- * requests there are and how long the first session is; `running`: the newest of both still runs, and its answer grows.
+ * requests there are and how long the first session is; `running`: the newest of both still runs, and its answer grows. `clients=20`: so many different ones asked.
  */
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -14,7 +14,7 @@ const query = new URLSearchParams(location.search), theme = query.get("theme") ?
 document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 
-const server = requestsServer({ requests: Number(query.get("requests") ?? 5000), steps: Number(query.get("steps") ?? 1000), running: query.has("running") })
+const server = requestsServer({ requests: Number(query.get("requests") ?? 5000), steps: Number(query.get("steps") ?? 1000), running: query.has("running"), clients: Number(query.get("clients") ?? 0) })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname: path, search } = new URL(input instanceof Request ? input.url : String(input), location.href)

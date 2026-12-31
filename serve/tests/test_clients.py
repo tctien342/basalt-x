@@ -110,6 +110,12 @@ class Clients(unittest.TestCase):
         self.assertIsNone(clients.origin(b"s", ("192.0.2.57", 1), {}, clients.named("codex")))                # it said who it is
         self.assertIsNone(clients.origin(b"s", None, {}, python))
 
+    def test_other_is_all_that_is_no_known_client(self):
+        self.assertEqual([i for i in clients.NAMES if clients.fits(i, "other")], ["web", "openai", "anthropic", "vercel", "curl", "python", "unknown"])
+        self.assertTrue(clients.fits("an id of a later release", "other"))
+        self.assertFalse(clients.fits("name:Weather bot", "other"))
+        self.assertTrue(clients.fits("python", "python"))
+
     def test_a_name_given_by_hand(self):
         self.assertEqual([clients.given(x) for x in ("open-webui", "name:  Weather \n bot ", "name:", "name:" + "x" * 41, "name:a\x00b", "python", "nobody", None, 3)], ["open-webui", "name:Weather bot"] + [None] * 7)
         self.assertEqual(clients.named("name:Weather bot"), {"id": "name:Weather bot", "name": "Weather bot", "kind": "named"})

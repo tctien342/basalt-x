@@ -10,6 +10,7 @@ import { Field, Textarea } from "@/components/ui/fields"
 import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { Select } from "@/components/ui/select"
+import { Sideways } from "@/components/ui/sideways"
 import { Markdown } from "@/features/models/bits"
 import { clock, duration, int } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
@@ -38,9 +39,9 @@ export function Try({ draft, usedBy, blocked, setTarget, setDraft }: { draft: Dr
       <div className={cn("grid items-start gap-4", runs.length && "lg:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_24rem]")}>
         <Panel title="Try it" note="The same question, without a template and with the one on screen">
           <form onSubmit={(e) => { e.preventDefault(); start() }}>
-            <div className="mb-2 flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-sm text-fg-3">Begin with</span>
-              {SAMPLES.map((s) => <Button key={s.id} size="sm" variant={s === sample ? "secondary" : "ghost"} aria-pressed={s === sample} onClick={() => set({ question: s.text })}>{s.name}</Button>)}
+            <div className="mb-2 flex items-center gap-2">
+              <span className="shrink-0 text-sm text-fg-3">Begin with</span>
+              <Sideways at={sample?.id} className="flex-1" row="gap-1.5">{SAMPLES.map((s) => <Button key={s.id} size="sm" variant={s === sample ? "secondary" : "ghost"} aria-pressed={s === sample} onClick={() => set({ question: s.text })}>{s.name}</Button>)}</Sideways>
             </div>
             <Textarea aria-label="Question" rows={4} className="field-sizing-content max-h-64 min-h-24" placeholder="A question of your own, best one from your daily work" value={ask.question} onChange={(e) => set({ question: e.target.value })}
               onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); start() } }} />

@@ -1,13 +1,12 @@
 /** What narrows the two lists. It stands in the address, and is there again, with what was open, when one comes back to a list. */
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Navigate, useLocation, useNavigationType, useParams, useSearchParams } from "react-router"
-import { IconChevronDown } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import type { Who } from "@/api/types"
 import { SearchInput } from "@/components/ui/fields"
 import { escEmpties } from "@/components/ui/find"
-import { Menu } from "@/components/ui/overlay"
+import { Sideways } from "@/components/ui/sideways"
 import { int } from "@/lib/format"
 import { Logo } from "./Logo"
 import { hasLogo } from "./logos"
@@ -41,24 +40,17 @@ export function FindBox({ id, label, value, count, onChange }: { id: string; lab
   return <SearchInput id={id} label={label} count={count} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={escEmpties(text, () => setText(""))} />
 }
 
-/** So many clients stand there themselves; one more than that does too, for "More" would take its place. */
-const FIRST = 5
-/** The clients that asked, by how often; a press shows only one, another one all again. Those that share a sign have their name beside it. The one that is chosen is always there. */
+/** The clients that asked, by how often, on one line; a press shows only one, another one all again. Those whose sign is not their own have their name beside it. */
 export function Clients({ list, value, onChange }: { list: readonly (readonly [Who, number])[]; value: string; onChange(id: string): void }) {
   if (list.length < 2 && !value) return null
-  const first = list.length <= FIRST + 1 ? list : list.filter(([who], i) => i < FIRST || who.id === value), rest = list.filter((x) => !first.includes(x))
   return (
-    <div role="group" aria-label="Client" className="-ml-1 flex flex-wrap gap-0.5">
-      {first.map(([who, n]) => (
+    <Sideways role="group" aria-label="Client" at={value} className="-mx-1" row="gap-0.5 p-0.5">
+      {list.map(([who, n]) => (
         <button key={who.id} type="button" aria-pressed={who.id === value} title={who.name} onClick={() => onChange(who.id === value ? "" : who.id)}
-          className={cn("flex h-7 items-center gap-1.5 rounded-md px-1.5 text-sm transition-colors", who.id === value ? "bg-raised font-medium text-fg shadow-[inset_0_0_0_1px_var(--line-strong)]" : value ? "text-fg-3 hover:bg-hover hover:text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
+          className={cn("flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-sm transition-colors", who.id === value ? "bg-raised font-medium text-fg shadow-[inset_0_0_0_1px_var(--line-strong)]" : value ? "text-fg-3 hover:bg-hover hover:text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
           <Logo who={who} silent />{who.id === value || !hasLogo(who) ? <span className="max-w-40 truncate">{who.name}</span> : <span className="sr-only">{who.name}</span>}<span className="num font-normal text-fg-3">{int(n)}</span>
         </button>
       ))}
-      {rest.length ? (
-        <Menu align="start" trigger={<button type="button" className="flex h-7 items-center gap-1 rounded-md px-1.5 text-sm text-fg-2 transition-colors hover:bg-hover hover:text-fg [&_svg]:size-4">More<span className="num font-normal text-fg-3">{int(rest.length)}</span><IconChevronDown /></button>}
-          items={rest.map(([who, n]) => ({ label: who.name, icon: <Logo who={who} silent />, hint: <span className="num">{int(n)}</span>, onSelect: () => onChange(who.id) }))} />
-      ) : null}
-    </div>
+    </Sideways>
   )
 }

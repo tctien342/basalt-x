@@ -148,3 +148,20 @@
 .mix-lines { fill: none; stroke-width: 1.2; }
 /* the pointer takes the stack apart */
 .mix-plate:hover .mix g { transform: translateY(calc(var(--i) * -3px)); }
+
+/* A line that scrolls sideways (components/ui/sideways.tsx). It fades by a mask, so it fits every ground: at a side where there is more, nothing under the
+   arrow (`gone`) and from there on the fade. Registered, for they move, and are not to come from what is around. */
+@property --gone-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --gone-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.sideways {
+  overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+  transition: --fade-l 160ms, --fade-r 160ms;
+}
+.sideways[data-left] { --gone-l: 1.375rem; --fade-l: 1.375rem; }
+.sideways[data-right] { --gone-r: 1.375rem; --fade-r: 1.375rem; }
+.sideways:is([data-left], [data-right]) { mask-image: linear-gradient(90deg, #0000 var(--gone-l), #000 calc(var(--gone-l) + var(--fade-l)), #000 calc(100% - var(--gone-r) - var(--fade-r)), #0000 calc(100% - var(--gone-r))); }
+.sideways :focus-visible { outline-offset: -2px; }   /* the box would cut it off */
+@media (pointer: coarse) { .sideways:is([data-left], [data-right]) { --gone-l: 0px; --gone-r: 0px; } }   /* no arrows there */
+@media (prefers-reduced-motion: reduce) { .sideways { transition: none; } }

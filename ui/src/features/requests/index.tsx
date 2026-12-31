@@ -29,7 +29,7 @@ import { ListBox, Older, useInSight, useOlder } from "./List"
 import { forget, MOST, newest as latest } from "./listed"
 import { Logo } from "./Logo"
 import { ranShort } from "@/features/thinking/modes"
-import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, named, ledOf, ledShort, leftOut, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
+import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, named, ledOf, ledShort, leftOut, lossyMode, ranInOf, readOn, rowState, slotOf, together, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
 /** Rows asked for at a time. */
@@ -67,7 +67,7 @@ function Requests() {
   const more = useOlder(TAB, feed.data, (row: Rec) => api.monitor({ limit: PAGE, ...ask, before: began(row) }).then((got) => ({ rows: (got.requests ?? []) as Rec[], more: !!got.more })), feed.refresh)
   const all = (feed.data?.rows ?? []).filter((r) => !cleared.has(r.id)), late = !!feed.data && feed.data.about !== about
   // a server with a log on disk counts all it has; the list holds the newest of them
-  const every: Counted[] = feed.data?.groups ?? all, { kinds, models, whos } = facets(every, kind, model, who)
+  const every: Counted[] = feed.data?.groups ? together(feed.data.groups, feed.data.whos, who) : all, { kinds, models, whos } = facets(every, kind, model, who)
   // one without a log knows no filters; one with a log has sent what fits, and while another answer is on its way the old rows stay
   const shown = feed.data?.groups ? all : filtered(within(all, kind, model), filter, query, base), n = filterCounts(within(every, kind, model, who)), kept = filterCounts(every), finished = kept.all - kept.running
   const to = (rid?: string) => ({ pathname: rid ? `/requests/${rid}` : "/requests", search: location.search })

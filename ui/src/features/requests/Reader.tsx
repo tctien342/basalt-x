@@ -11,6 +11,7 @@ import { Follow, LongList, useStay } from "@/components/ui/long-list"
 import { Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
+import { Sideways } from "@/components/ui/sideways"
 import { LookedUpList, useLookedUp } from "@/features/knowledge/LookedUp"
 import { PhaseUse } from "@/features/thinking/Bar"
 import { ledName, times, whyNone, type Led } from "@/features/thinking/domain"
@@ -37,7 +38,7 @@ export function Reader({ d, place, base, slot, seen, ended, view, onView, onCopy
   const roomy = useMediaQuery("(min-width: 40rem)"), raw = roomy ? "Raw " : ""
   const jump = view === "conversation" && !!(d.output || d.reasoning || d.tool_calls?.length), copy = view !== "tools" && !!text
   const texts = view === "conversation" && kindOf(d) !== "decision", actions = jump || copy || texts ? (
-    <div className="ml-auto flex flex-wrap items-center gap-1.5">
+    <div className="ml-auto flex items-center gap-1.5">
       {texts ? <SourceSwitch /> : null}
       {jump ? <Button size="sm" variant="ghost" aria-label="Jump to the answer" onClick={() => document.getElementById("latest")?.scrollIntoView({ block: "start" })}><IconArrowDown />Answer</Button> : null}
       {copy ? <Button size="sm" variant="ghost" onClick={onCopy}><IconCopy />Copy {what}</Button> : null}
@@ -50,11 +51,13 @@ export function Reader({ d, place, base, slot, seen, ended, view, onView, onCopy
       {tall ? summary : null}
       <Follow end={isLive(d)} place={place} back={isLive(d) ? "Newest" : undefined}>
         {tall ? null : summary}
-        <div data-over className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
-          <Segmented label="Part of the request" value={view} onChange={onView} options={[
-            { value: "conversation", label: kindOf(d) === "decision" ? "Questions" : "Conversation" }, { value: "tools", label: "Tools", count: tools || null },
-            { value: "request", label: raw ? "Raw request" : "Request" }, { value: "response", label: raw ? "Raw response" : "Response" }]} />
-          {roomy ? actions : null}
+        <div data-over className="sticky top-0 z-10 border-y border-line bg-surface px-2 py-2 sm:px-4">
+          <Sideways at={view} row="items-center gap-2">
+            <Segmented label="Part of the request" value={view} onChange={onView} options={[
+              { value: "conversation", label: kindOf(d) === "decision" ? "Questions" : "Conversation" }, { value: "tools", label: "Tools", count: tools || null },
+              { value: "request", label: raw ? "Raw request" : "Request" }, { value: "response", label: raw ? "Raw response" : "Response" }]} />
+            {roomy ? actions : null}
+          </Sideways>
         </div>
         {!roomy && actions ? <div className="flex px-2 pt-2">{actions}</div> : null}
         {/* the end of the text must not lie under the round chat button */}

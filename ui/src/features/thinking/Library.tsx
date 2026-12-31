@@ -8,6 +8,7 @@ import { Button, IconButton } from "@/components/ui/button"
 import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Menu } from "@/components/ui/overlay"
 import { Empty, Panel } from "@/components/ui/panel"
+import { Sideways } from "@/components/ui/sideways"
 import { Clamp } from "@/features/models/bits"
 import { int } from "@/lib/format"
 import { deleteAtOnce, DeleteUsed, duplicate } from "./actions"
@@ -80,8 +81,10 @@ export function Library({ data, put }: { data: ThinkData; put: Put }) {
 function Users({ names }: { names: string[] }) {
   if (!names.length) return <p className="mt-1 flex min-h-7 items-center">No alias uses it</p>
   return (
-    <p className="mt-1 flex flex-wrap items-center gap-1"><span className="mr-1">Used by</span>
+    <div className="mt-1 flex items-center gap-2"><span className="shrink-0">Used by</span>
+      <Sideways className="flex-1" row="gap-1">
       {names.map((a) => <Link key={a} to={`/models/aliases/${encodeURIComponent(a)}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{a}</Link>)}
-    </p>
+      </Sideways>
+    </div>
   )
 }

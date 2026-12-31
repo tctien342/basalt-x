@@ -7,6 +7,8 @@ export const WHO: Record<string, Who> = {
   python: { id: "python", name: "Python", kind: "sdk", version: "3.11" }, "claude-agent-sdk": { id: "claude-agent-sdk", name: "Claude Agent SDK", kind: "harness" }, crush: { id: "crush", name: "Crush", kind: "harness" },
   openai: { id: "openai", name: "OpenAI SDK", kind: "sdk" }, curl: { id: "curl", name: "curl", kind: "sdk" }, unknown: { id: "unknown", name: "Unknown client", kind: "unknown" },
 }
+const MORE = ["Goose", "Cline", "Kilo", "Pi", "OMP", "Qwen", "Copilot", "Kimi", "Grok", "Roo", "LibreChat"].map((name): Who => ({ id: name.toLowerCase(), name, kind: "harness" })), HANDS = ["Kitchen display", "Weather bot"].map((name): Who => ({ id: `name:${name}`, name, kind: "named" }))
+const other = (w: Who): Who => (w.kind === "sdk" || w.kind === "unknown" ? { ...w, other: true } : w)
 const IDS = ["claude-code", "claude-code", "opencode", "codex", "console", "open-webui", "claude-code", "openai", "own", "curl", "unknown", "python", "claude-agent-sdk", "crush"], MODELS = ["code-lead", "m-base", "story-teller"]
 const ASKS = ["Why does the queue stop when two workers finish at once?", "Draw the parts of a tide clock", "Rename the settings of the lamp", "Write a test for the calendar", "What did the last run change?", "Make the list of bakeries shorter"]
 const at = <T,>(list: readonly T[], i: number): T => list[i % list.length]
@@ -42,18 +44,20 @@ function turnsOf(steps: number, now: number): SessionTurn[] {
   return out
 }
 
-export interface Made { requests?: number; steps?: number; /** The newest one of each list still runs, and grows. */ running?: boolean }
-export function requestsServer({ requests = 5000, steps = 1000, running = false }: Made = {}) {
+export interface Made { requests?: number; steps?: number; /** The newest one of each list still runs, and grows. */ running?: boolean; clients?: number }
+export function requestsServer({ requests = 5000, steps = 1000, running = false, clients = 0 }: Made = {}) {
+  // `clients`: so many different ones, the libraries after all that are known
+  const all = [...Object.values(WHO).filter((w) => !other(w).other), ...HANDS, ...MORE], some = clients ? [...all.slice(0, clients > 3 ? clients - 1 : clients), ...(clients > 3 ? Object.values(WHO).filter((w) => other(w).other) : [])] : IDS.map((id) => WHO[id])
   const now = Date.now() / 1000, turns = turnsOf(steps, now)
   const rows = Array.from({ length: requests }, (_, i) => {
-    const who = WHO[at(IDS, i * 7 + (i >> 3))], own = who.id === "own", failed = i % 37 === 5, began = now - 30 - i * 97, long = 2 + (i * 13) % 50
+    const who = at(some, i * 7 + (i >> 3)), own = who.id === "own", failed = i % 37 === 5, began = now - 30 - i * 97, long = 2 + (i * 13) % 50
     return { id: `r${i}`, path: "/v1/chat/completions", model: at(MODELS, i >> 1), kind: own ? "background" : "chat", background: own, task: own ? "Notes" : "", state: failed ? "error" : "completed", http_status: failed ? 503 : 200, error: failed ? { message: "the made-up queue was full" } : null,
       asked: own ? "" : `${at(ASKS, i)}${i % 5 ? "" : " Say it in two short sentences, please, and name the file."}`, started_at: began, finished_at: began + long, wallclock_s: long, first_token_s: 1.2, wrote_s: long / 2, stream: true, session: own ? "" : `s${i % 400}`, who,
       usage: { prompt_tokens: 12_000 + (i * 31) % 90_000, completion_tokens: 200 + (i * 17) % 900 }, timings: { prompt_ms: 900, decode_ms: 1000 * (long - 2), cached: 11_000 } } as unknown as MonitorRequestRecord & Row
   })
   interface Row { id: string; model: string; kind: string; state: string; started_at: number; asked: string; who: Who; finished_at: number | null }
   const sessions = Array.from({ length: Math.min(400, Math.max(1, requests)) }, (_, i) => ({ id: `s${i}`, title: i ? `${at(ASKS, i)} (${i})` : "Repair the tide clock of the pier", models: i % 9 ? [at(MODELS, i)] : [at(MODELS, i), "m-base"], first: now - 9000 - i * 900, last: now - 20 - i * 900, requests: i ? 3 + (i % 30) : turns.length,
-    failed: i % 11 === 4 ? 1 : 0, busy_s: 300, out: 9000, own: 0, client: i ? i % 20 : steps / 4, running: 0, who: WHO[at(IDS.filter((x) => x !== "own"), i * 3)] }) as Session & { who: Who })
+    failed: i % 11 === 4 ? 1 : 0, busy_s: 300, out: 9000, own: 0, client: i ? i % 20 : steps / 4, running: 0, who: at(some.filter((x) => x.id !== "own"), i * 7) }) as Session & { who: Who })
   if (running) { const last = turns.at(-1)!; Object.assign(last, { state: "generating", finished_at: null, wallclock_s: null, output: "" }); Object.assign(rows[0], { state: "generating", finished_at: null, wallclock_s: null, asked: ASKS[0], started_at: now - 3 }); sessions[0].running = 1 }
   const grown = () => (running ? ANSWER(1).repeat(40).slice(0, Math.floor((Date.now() / 1000 - now) * 160)) : "")
   const detail = (r: (typeof rows)[number]) => ({ ...r, session: "s0", reasoning: THINKS, output: r.finished_at === null ? grown() : ANSWER(1), steps: [], tools: [], tool_calls: [], response: "",
@@ -63,7 +67,7 @@ export function requestsServer({ requests = 5000, steps = 1000, running = false 
   // two programs that say only their library, one on this machine: naming one names all that comes from there
   const hands = new Map<string, Who>(), from = (r: { who: Who }, i: number) => (r.who.kind === "sdk" || r.who.id === "unknown" ? { from: { key: String(i % 2).repeat(24), place: i % 2 ? "this machine" : "an address that ends in .57" } } : {})
   const called = <T extends { who: Who }>(list: T[]) => { const was = list.map((r, i) => ({ who: r.who, ...from(r, i) })); return () => list.forEach((r, i) => Object.assign(r, was[i], was[i].from && hands.has(was[i].from.key) ? { who: hands.get(was[i].from.key) } : {})) }
-  const again = [called(rows), called(sessions)], whos = () => [...Object.values(WHO), ...hands.values()], known = Object.values(WHO).filter((w) => w.kind === "harness" || w.kind === "web")
+  const again = [called(rows), called(sessions)], whos = () => [...Object.values(WHO), ...MORE, ...HANDS, ...hands.values()].map(other), known = Object.values(WHO).filter((w) => w.kind === "harness" || w.kind === "web")
   again.forEach((f) => f())
 
   return function answer(path: string, body?: { key: string; client: string | null }): { status: number; body: unknown } | null {
@@ -77,7 +81,7 @@ export function requestsServer({ requests = 5000, steps = 1000, running = false 
     if (url.pathname !== "/api/monitor") return null
     const ok = (answer: unknown) => ({ status: 200, body: answer }), before = Number(q("before")) || Infinity
     if (url.searchParams.has("sessions")) {
-      const limit = Number(q("limit")) || 60, fit = sessions.filter((s) => has([s.title, ...s.models, s.id].join(" ")) && (!q("who") || s.who.id === q("who")) && (!q("model") || s.models.includes(q("model"))) && (!q("state") || (q("state") === "running" ? s.running > 0 : s.failed > 0)) && s.last < before)
+      const limit = Number(q("limit")) || 60, fit = sessions.filter((s) => has([s.title, ...s.models, s.id].join(" ")) && (!q("who") || s.who.id === q("who") || (q("who") === "other" && !!other(s.who).other)) && (!q("model") || s.models.includes(q("model"))) && (!q("state") || (q("state") === "running" ? s.running > 0 : s.failed > 0)) && s.last < before)
       return ok({ sessions: fit.slice(0, limit), kept: true, days: 7, more: fit.length > limit, whos: whos(), groups: count(sessions, (s) => ({ who: s.who.id, models: s.models, state: s.running ? "running" : s.failed ? "failed" : "" })) })
     }
     if (q("session")) {
@@ -95,7 +99,7 @@ export function requestsServer({ requests = 5000, steps = 1000, running = false 
       return ok({ ...rest, output: whole.output.slice(Number(q("output"))), reasoning: whole.reasoning.slice(Number(q("reasoning"))), steps: [] })
     }
     const limit = Math.min(1000, Number(q("limit")) || 100)
-    const fit = rows.filter((r) => (!q("kind") || r.kind === q("kind")) && (!q("model") || r.model === q("model")) && (!q("who") || r.who.id === q("who")) && (!q("state") || (q("state") === "running" ? r.finished_at === null : r.state === q("state"))) && has([r.asked, r.model, r.id].join(" ")) && r.started_at < before)
+    const fit = rows.filter((r) => (!q("kind") || r.kind === q("kind")) && (!q("model") || r.model === q("model")) && (!q("who") || r.who.id === q("who") || (q("who") === "other" && !!other(r.who).other)) && (!q("state") || (q("state") === "running" ? r.finished_at === null : r.state === q("state"))) && has([r.asked, r.model, r.id].join(" ")) && r.started_at < before)
     return ok({ requests: fit.slice(0, limit), in_flight: 0, days: 7, more: fit.length > limit, whos: whos(), groups: count(rows, (r) => ({ kind: r.kind, model: r.model, state: r.state, who: r.who.id })) })
   }
 }
