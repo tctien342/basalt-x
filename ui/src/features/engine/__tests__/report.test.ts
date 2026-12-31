@@ -1,3 +1,4 @@
+import { blocksFor, seated } from "../picture"
 import { expect, test } from "bun:test"
 
 import type { AliasRow } from "@/features/models/domain"
@@ -52,4 +53,20 @@ test("only what helps these prompts and is on counts as an acceleration", () => 
   expect(speedupsOf(auto, engine, set({ "quality-mode": 2 }), 1).slice(3)).toEqual(["Experts fetched ahead", "Performance mode"])
   expect(speedupsOf(auto, { mtp_max: 8, spec: 0, lookup: 0 }, set({ gpu: "0" }), 4)).toEqual([])
   expect(speedupsOf(undefined, engine, null, 1)).toEqual(["MTP drafting, up to 8 tokens ahead", "Repeated text drafted from its copy"]) // settings not read
+})
+
+test("a run keeps its colour when others come and go", () => {
+  expect(seated(["a"], ["a", "b", "c"])).toEqual(["a", "b", "c"])
+  expect(seated(["a", "b", "c"], ["c", "b"])).toEqual(["", "b", "c"])
+  expect(seated(["", "b", "c"], ["c", "b", "d"])).toEqual(["d", "b", "c"])
+})
+
+test("the blocks of a bar hold the longest one, at slow and fast engines", () => {
+  for (const most of [6, 40, 169, 900, 4200]) {
+    const b = blocksFor(most, 880, 50)
+    expect(b.cols * b.rows * b.unit).toBeGreaterThanOrEqual(most)
+    expect(b.cols * b.pitch).toBeLessThanOrEqual(880.001)
+    expect(b.rows * b.pitch).toBeLessThan(68)
+  }
+  expect(blocksFor(169, 880, 50).unit).toBe(1)
 })

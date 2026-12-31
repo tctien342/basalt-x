@@ -1,7 +1,7 @@
 // All grounds of the house, in the order of the list. A new one: a function in one of the files and a line here.
 import type { Ground } from "../ground"
 import { blueprint, ember, stone } from "./basalt"
-import { heights } from "./heights"
+import { causeway } from "./causeway"
 import { denim, dots, flow, forms, marble, paper, rings, terrazzo, waves } from "./materials"
 import { aurora, contour, dunes, ridge, stars } from "./scenes"
 import { blocks, circuit, facets, graph, isometric } from "./technical"
@@ -10,7 +10,7 @@ import { blocks, circuit, facets, graph, isometric } from "./technical"
 export interface Own { id: string; name: string; draw: Ground; slab?: "lit" | "print" | "plan"; accent?: string }
 export const GROUNDS: readonly Own[] = [
   { id: "ember", name: "Ember", draw: ember, slab: "lit" }, { id: "stone", name: "Stone", draw: stone, slab: "print" }, { id: "blueprint", name: "Blueprint", draw: blueprint, slab: "plan", accent: "#ffb46b" },
-  { id: "heights", name: "Heights", draw: heights },
+  { id: "causeway", name: "Causeway", draw: causeway },
   { id: "blocks", name: "Blocks", draw: blocks }, { id: "isometric", name: "Block town", draw: isometric },
   { id: "aurora", name: "Aurora", draw: aurora, accent: "#5fe0a8" }, { id: "paper", name: "Folded paper", draw: paper }, { id: "circuit", name: "Circuit", draw: circuit, accent: "#e0b85c" },
   { id: "contour", name: "Map", draw: contour, accent: "#a33a20" }, { id: "ridge", name: "Night ridge", draw: ridge, accent: "#d9c69a" }, { id: "dunes", name: "Dunes", draw: dunes, accent: "#a2431f" },
