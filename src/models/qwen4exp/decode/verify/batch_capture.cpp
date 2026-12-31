@@ -67,7 +67,7 @@ bool Verifier::capture_batch(int R, std::string& err, const LoopPiece* pc) {
     if (!instantiate_batch(ex, graph, err, true)) {
         // out of device memory: a row count that has not run lately gives its graphs up, then this one is captured again
         if (room_after(err, R, pc == nullptr || pc->idx == 0)) return capture_batch(R, err, pc);
-        if (pdl_try) return retry_plain(err);
+        if (pdl_try && err.find("out of memory") == std::string::npos) return retry_plain(err);   // (a full card is not what it is turned off for)
         return false;
     }
     size_t free_after = 0;

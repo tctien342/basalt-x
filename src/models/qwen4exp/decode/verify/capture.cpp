@@ -116,8 +116,8 @@ bool Verifier::capture(int T, std::string& err) {
     cudaGraphDestroy(graph);
     if (ie != cudaSuccess) {
         err = std::string("verify: instantiate: ") + cudaGetErrorString(ie);
-        if (room_after(err, 0)) return capture(T, err);   // (first: a full card is not what programmatic dependent launch is turned off for)
-        if (pdl_try) return retry_plain(cudaGetErrorString(ie));
+        if (room_after(err, 0)) return capture(T, err);
+        if (pdl_try && ie != cudaErrorMemoryAllocation) return retry_plain(cudaGetErrorString(ie));   // (a full card is not what it is turned off for)
         return false;
     }
     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
@@ -168,7 +168,9 @@ bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, 
     }
     stale = false;
     if (ex != nullptr) return true;
-    return cudaGraphInstantiateWithFlags(&ex, graph, flags) == cudaSuccess;
+    if (cudaGraphInstantiateWithFlags(&ex, graph, flags) == cudaSuccess) return true;
+    ex = nullptr;
+    return false;
 }
 
 }  // namespace basalt::core
