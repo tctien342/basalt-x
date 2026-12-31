@@ -35,6 +35,7 @@ struct Shared {
     int room_parks = 0;    // prompt_preempt_wanted / kv_room_wanted wants room until this many conversations left VRAM
     int read_parks = 0;    // prompt_room_wanted wants room until this many did
     bool copies = false;   // a slot's checkpoint can be copied to another slot
+    bool in_ram = false;   // the slots' K/V lies in host RAM; the slots past the first lend their VRAM
     bool stop_at_back = false;
     std::string events;    // what happened to which slot, in order
     void note(const char* what, int slot) { events += what + std::to_string(slot) + " "; }
@@ -62,6 +63,14 @@ struct FakeSession final : basalt::model::ModelSession {
         ++sh->parks;
         sh->note("park", slot);
     }
+    bool cells_in_ram() const override { return sh->in_ram; }
+    bool kv_lendable() const override { return sh->in_ram && slot > 0 && !lent; }
+    bool kv_lend(int64_t) override {
+        lent = true;
+        sh->note("lend", slot);
+        return true;
+    }
+    bool lent = false;
     void kv_room_take() override { ++sh->room_take_calls; }
     int prefill_window_rows() const override { return sh->chunk; }
     uint64_t kv_room_wanted(int64_t) override { return sh->parks < sh->room_parks ? 1 : 0; }
@@ -339,6 +348,28 @@ void test_copy_source_protected_in_pool_yield_and_read() {
     }
 }
 
+/// Conversations whose K/V lies in host RAM: for room a request can run without, a slot lends its VRAM and keeps its conversation, and
+/// slot 0, which cannot lend, is left alone. A pool that is short of cells still parks them.
+void test_cells_in_ram_stay_when_only_vram_is_wanted() {
+    for (const bool recent : {false, true}) {
+        Harness h(4);
+        h.opts.conversation_idle_seconds = 0;
+        h.sh->in_ram = true;
+        h.sh->chunk = 8;
+        h.sh->room_parks = h.sh->read_parks = 1;   // (never satisfied here: every idle slot is asked)
+        for (const int b : {0, 1, 2}) recent ? h.recent(b) : h.idle(b);
+        CHECK(h.rt->pool_yield_read(3, 16));
+        CHECK(h.sh->events == "lend1 lend2 ");
+        CHECK(h.rt->pool_admit(3, 600, 16).ok());
+        CHECK(h.sh->events == "lend1 lend2 back3 ");   // (what is lent has nothing more to give)
+        for (const int b : {0, 1, 2}) CHECK(h.rt->bs[(size_t) b].cached && h.rt->bs[(size_t) b].ids.size() == 2);
+        h.sh->room_parks = h.sh->read_parks = 0;
+        h.sh->parks_needed = 1;
+        CHECK(h.rt->pool_admit(3, 600, 16).ok());
+        CHECK(h.sh->parks == 1);
+    }
+}
+
 /// Slot 0 is idle with a checkpoint at the first 4 tokens of the prompt; slot 2 is idle with another conversation.
 void source_and_bystander(Harness& h) {
     h.recent(0);
@@ -440,6 +471,7 @@ int main() {
     test_new_batch_gets_a_fresh_grace_after_the_previous_batch_drains();
     test_release_inside_the_grace_offers_the_swapped_slots_again();
     test_copy_source_protected_in_pool_yield_and_read();
+    test_cells_in_ram_stay_when_only_vram_is_wanted();
     test_request_backs_before_copy_without_parking_source();
     test_request_backs_before_copy_without_parking_solo_slot_0();
     test_request_to_an_empty_slot_backs_before_copy_and_keeps_its_source();

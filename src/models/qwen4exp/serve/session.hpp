@@ -139,6 +139,7 @@ public:
     void kv_room_take_before_read() override;
     int64_t kv_ceiling() override;
     bool kv_lendable() const override;
+    bool cells_in_ram() const override { return e_.slot_state(b_).host_lease != nullptr; }
     bool kv_lend(int64_t positions) override;
     std::string take_vram_line() override;
     size_t running_bytes() const override;

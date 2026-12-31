@@ -919,6 +919,9 @@ public:
     /// (0: it keeps none) goes to RAM and its VRAM to the cache; false leaves it as it was.  The slot is backed again by the next kv_back (or
     /// any use of its state), so a continuing conversation resumes where it was.
     virtual bool kv_lendable() const { return false; }
+    /// The conversation's K/V lies in host RAM and the card holds only pages of it: moving the conversation out copies RAM to RAM and
+    /// frees little VRAM, so it stays where it is when a request only wants room (SessionRuntime::pool_give).
+    virtual bool cells_in_ram() const { return false; }
     virtual bool kv_lend(int64_t positions) { (void) positions; return false; }
     /// Trim an elastic KV down to at least `keep` positions (0: down to its start base) and return freed VRAM to the expert
     /// tier. Returns the positions given back (0 without an elastic KV or when already at or below the target).

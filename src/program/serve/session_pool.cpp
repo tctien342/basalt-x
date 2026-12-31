@@ -128,6 +128,17 @@ bool SessionRuntime::reserve_checkpoints() {
     return true;
 }
 
+/// Idle conversation `b` gives its VRAM to a request that wants room it can run without (pool_yield, pool_yield_read).  One whose K/V lies in
+/// host RAM keeps it there: its slot lends the card its state (milliseconds), and a slot that cannot is left alone, since a park would
+/// copy gigabytes from RAM to RAM, and back at its next turn, for a few hundred MiB.  Any other leaves as pool_park says.
+bool SessionRuntime::pool_give(int b, bool* failed, int requester) {
+    basalt::model::ModelSession& s = *sessions_[(size_t) std::max(b, 0)];
+    if (!s.cells_in_ram()) return pool_park(b, true, failed, requester);
+    if (b < 0 || !s.kv_lendable()) return false;
+    ckd_finish();   // (no deferred checkpoint copy still reads the slot's state)
+    return s.kv_lend((int64_t) bs[(size_t) b].ids.size());
+}
+
 // ---- the KV pool (model/adapter.hpp kv_back): a session backs its cells from one pool as its conversation grows, so
 // every slot reaches the whole context while the pool has room. When it is short, idle conversations leave VRAM, the
 // longest idle first: a cached batch slot's, or the solo session's (-1) while no request works in slot 0. None leaves
@@ -444,7 +455,7 @@ bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& faile
     for (const int slot : plan.ripe) {
         if (s.kv_room_wanted(positions) == 0) break;
         bool beside_failed = false;
-        if (pool_park(slot, true, &beside_failed, b)) ++parked_ripe;
+        if (pool_give(slot, &beside_failed, b)) ++parked_ripe;
         failed = beside_failed;
         if (failed) break;
     }
@@ -458,7 +469,7 @@ bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& faile
                 rem.push_back(sessions_[(size_t) (plan.preempt[j] >= 0 ? plan.preempt[j] : 0)].get());
             if (s.prompt_preempt_wanted(positions, prompt_tokens, rem.data(), (int) rem.size()) == 0) break;
             bool beside_failed = false;
-            if (pool_park(plan.preempt[i], true, &beside_failed, b)) ++parked_preempt;
+            if (pool_give(plan.preempt[i], &beside_failed, b)) ++parked_preempt;
             failed = beside_failed;
             if (failed) break;
         }
@@ -496,7 +507,7 @@ bool SessionRuntime::pool_yield_read(int b, int64_t tokens) {
     if (!plan.ripe.empty() && s.prompt_room_wanted(tokens) > 0) {
         for (const int slot : plan.ripe) {
             bool beside_failed = false;
-            const bool left = pool_park(slot, true, &beside_failed);
+            const bool left = pool_give(slot, &beside_failed);
             ok = !beside_failed;
             if (left) ++parked;
             if (!ok || (left && s.prompt_room_wanted(tokens) == 0)) break;
@@ -512,7 +523,7 @@ bool SessionRuntime::pool_yield_read(int b, int64_t tokens) {
                 rem.push_back(sessions_[(size_t) (plan.preempt[j] >= 0 ? plan.preempt[j] : 0)].get());
             if (s.prompt_preempt_wanted(0, tokens, rem.data(), (int) rem.size()) == 0) break;
             bool beside_failed = false;
-            const bool left = pool_park(plan.preempt[i], true, &beside_failed);
+            const bool left = pool_give(plan.preempt[i], &beside_failed);
             ok = !beside_failed;
             if (left) ++preempted;
             if (!ok) break;

@@ -209,6 +209,7 @@ public:
     }
     uint64_t idle_kv_bytes(int slot) const;
     bool pool_park(int b, bool yield, bool* failed = nullptr, int requester = -1);
+    bool pool_give(int b, bool* failed, int requester = -1);
     /// Whether a tier may take idle conversation `b` (a batch slot, -1: the solo session's), see BSlot::keep.
     bool kept(int b) const { return b >= 0 ? bs[(size_t) b].keep : solo_out != nullptr ? solo_out->keep : live_keep; }
     bool pool_trim_partials(int b);
