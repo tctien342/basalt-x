@@ -1,1 +1,0 @@
-function e(e,t){let n,r=t,i=()=>{clearTimeout(n),n=void 0},a=()=>{i();let n=performance.now();e(),setTimeout(()=>{r=Math.min(1e3,Math.max(t,(performance.now()-n)*2))},0)};return{ask(){n??=setTimeout(a,r)},flush(){n!==void 0&&a()},stop:i}}export{e as t};

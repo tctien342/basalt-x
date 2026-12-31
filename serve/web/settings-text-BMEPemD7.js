@@ -1,0 +1,1 @@
+export{r as SETTING_TEXT}from"./settings-text-BRX3DX44.js";
