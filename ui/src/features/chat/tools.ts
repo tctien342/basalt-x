@@ -1354,7 +1354,7 @@ const COMPARE_ACTS: Record<string, [one: (title: string) => string, all?: string
   stop: [(t) => `Stop the comparison ${t}.`], delete: [(t) => `Delete the comparison ${t}. This cannot be undone.`],
 }
 const controlComparison: Run = async (a, { signal, approve }) => {
-  const action = String(a.action), id = typeof a.id === "string" ? a.id : ""
+  const action = String(a.action) as "pause" | "resume" | "stop" | "delete", id = typeof a.id === "string" ? a.id : ""
   if (!Object.hasOwn(COMPARE_ACTS, action)) return { error: "action: pause, resume, stop or delete" }
   const [one, all] = COMPARE_ACTS[action]
   if (!id && !all) return { error: "id is required" }
@@ -1362,7 +1362,7 @@ const controlComparison: Run = async (a, { signal, approve }) => {
   if (found && !found.ok) return found.status === 404 ? NO_COMPARISONS : bad(found)
   const row = obj(list(obj(found?.data).comparisons)[0])
   if (id && !row.id) return { error: `there is no comparison ${id}: list_comparisons has them` }
-  const done = Number(obj(row.counts).done) || 0, path = id ? url.comparisons.act(id, action) : url.comparisons.queue(action)
+  const done = Number(obj(row.counts).done) || 0, path = id ? url.comparisons.one(id, action) : url.comparisons.queue(action as "pause" | "resume")
   const details = action === "stop" ? [row.state === "queued" ? "It waits: it is taken out of the queue and stays in the history" : "What is written stays; the next one begins"] : action === "delete" ? [`${done} of ${String(obj(row.counts).all ?? 0)} answers done; all of it goes, with its files`] : []
   if (!(await approve({ what: id ? one(String(row.title)) : all!, ...(details.length ? { details } : {}), path, body: {}, ...(action === "delete" ? { always: true } : {}) }))) return DECLINED
   const r = await http(path, {}, signal)

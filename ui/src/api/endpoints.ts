@@ -204,12 +204,6 @@ export const url = {
   },
 
   /** LoRA training on this machine (serve/train). */
-  comparisons: {
-    list: (query: { ids?: string; q?: string; before?: string; limit?: number } = {}) => withQuery("/v1/comparisons", query),
-    one: (id: string) => `/v1/comparisons/${encodeURIComponent(id)}`,
-    act: (id: string, action: string) => `/v1/comparisons/${encodeURIComponent(id)}/${action}`,
-    queue: (action?: string) => `/v1/comparisons/queue${action ? `/${action}` : ""}`,
-  },
   train: {
     overview: () => "/v1/train",
     defaults: () => "/v1/train/defaults",
@@ -245,6 +239,15 @@ export const url = {
   modelChoice: () => "/v1/model-choice",
   /** Past runs of the benchmark (serve/benchmarks.py). */
   benchmarks: (id?: number) => (id === undefined ? "/v1/benchmarks" : `/v1/benchmarks/${id}/delete`),
+
+  /** The comparisons that the server runs and keeps (serve/comparisons.py). */
+  comparisons: {
+    list: (query: { ids?: string; limit?: number; before?: string; q?: string } = {}) => withQuery("/v1/comparisons", query),
+    queue: (verb?: "pause" | "resume" | "skip") => `/v1/comparisons/queue${verb ? `/${verb}` : ""}`,
+    file: (id: string, k: number) => `/v1/comparisons/${encodeURIComponent(id)}/files/${k}`,
+    one: (id: string, verb?: "events" | "pause" | "resume" | "stop" | "move" | "set" | "delete") => `/v1/comparisons/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`,
+    answer: (id: string, n: number, verb: "stop" | "again") => `/v1/comparisons/${encodeURIComponent(id)}/answers/${n}/${verb}`,
+  },
 
   chat: {
     completions: () => "/v1/chat/completions",
