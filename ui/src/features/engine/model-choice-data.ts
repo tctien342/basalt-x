@@ -54,17 +54,17 @@ export function readChoice(raw: unknown): ModelChoice | null {
 
 /** What is said before a change. */
 export const asks = (from: string, to?: Choice | null): string => to?.waits
-  ? `Running answers end first. New requests wait and are answered by ${to.name}: nothing is answered while the engine stops and loads the other file from the disk${to.took ? ` (${duration(to.took)} the last time)` : ""}. Conversations are read anew the first time. When ${to.name} does not load, ${from} comes back by itself.`
-  : `Running answers of ${from} end first, new requests are refused meanwhile. Then the engine stops and the other model loads, which takes a minute or more. When it does not load, ${from} comes back by itself.`
+  ? `Running answers end first. New requests wait and are answered by ${to.name}: nothing is answered while the engine stops and loads the other file from the disk${to.took ? ` (${duration(to.took)} the last time)` : ""}. Conversations are read anew the first time. If ${to.name} does not load, ${from} comes back by itself.`
+  : `Running answers of ${from} end first, new requests are refused meanwhile. Then the engine stops and the other model loads, which takes a minute or more. If it does not load, ${from} comes back by itself.`
 
 /** What is said before a model is fetched. */
 export const asksFetch = (from: string, s: NonNullable<Choice["source"]>): string =>
-  `${bytes(s.missing)} are fetched from Hugging Face (${s.repo}); ${bytes(s.free)} of the disk can be used. ${from} goes on serving meanwhile, and you can cancel. When the file is whole, the change begins by itself: running answers end first, then the engine stops and the other model loads. When it does not load, ${from} comes back by itself.`
+  `${bytes(s.missing)} is fetched from Hugging Face (${s.repo}); ${bytes(s.free)} of the disk can be used. ${from} goes on serving meanwhile, and you can cancel. When the file is whole, the change begins by itself: running answers end first, then the engine stops and the other model loads. If it does not load, ${from} comes back by itself.`
 
 /** How far the fetch is, in one line. */
 export function fetching(f: Fetching): string {
   if (f.phase === "stopping") return `Ending the download of ${f.model}.`
-  if (f.phase === "reading") return `Checking what is already there of ${f.model}: ${bytes(f.have)}.`
+  if (f.phase === "reading") return `Checking how much of ${f.model} is already there: ${bytes(f.have)}.`
   const far = `${bytes(f.have)} of ${bytes(f.bytes)}`
   if (f.phase === "waiting") return `Fetching ${f.model}, ${far}. Trying again: ${f.why}.`
   return `Fetching ${f.model}, ${far}${f.perS ? `, ${bytes(f.perS)}/s, ${duration((f.bytes - f.have) / f.perS)} left` : ""}. The change follows by itself.`
@@ -73,7 +73,7 @@ export function fetching(f: Fetching): string {
 /** What goes on, in one line; empty when nothing does. */
 export function progress(c: ModelChoice): string {
   const to = c.switching
-  if (!to) return c.trial ? `${c.model} is starting for the first time. When it does not load, the model before comes back by itself.` : ""
+  if (!to) return c.trial ? `${c.model} is starting for the first time. If it does not load, the model before comes back by itself.` : ""
   if (to.phase === "checking") return `Checking ${to.model}. ${c.model} still answers.`
   if (to.phase === "changing") return `${to.model} is loading. New requests wait for it.`
   if (to.phase === "stopping") return `Stopping ${c.model}, then ${to.model} starts. The page connects again by itself.`

@@ -131,7 +131,7 @@ describe("training view", () => {
     await click(button("Inspect"))
     expect(writes.at(-1)).toEqual({ path: "/v1/train/jobs/looked/edit", body: { data: { source: "hf", repo: "o/x", config: "default", split: "train", revision: "abcdef0123" } } })
     expect(screen.getByText(/Not learnt from/).textContent).toContain("context, category. context looks like the text a prompt is about")
-    await click(button("Put it behind the prompt"))
+    await click(button("Put it after the prompt"))
     expect((screen.getByLabelText("Text it is about (optional)") as HTMLSelectElement).value).toBe("context")
     expect(screen.getByRole("list", { name: "The first rows as chats" }).textContent).toContain("Mira wrote it")
     await click(button("Prepare data"))
@@ -474,7 +474,7 @@ describe("expert lists", () => {
     cleanup()
     reads["/v1/train/jobs/a"] = listJob({ state: "running", progress: { phase: "measuring", tokens: { done: 100, all: 400 }, eta_s: 600, tok_s: 900 } })
     open("/models/training/a")
-    expect(await screen.findByText("Reading the texts, 25 % of the whole run")).toBeDefined()
+    expect(await screen.findByText("Reading the texts, 25% of the whole run")).toBeDefined()
     expect(screen.getByText(/^900 tok\/s, 10 min/).textContent).toEndWith("left")
   })
   it("uses the proposed list at once, and one that did not pass only after naming what suffers", async () => {

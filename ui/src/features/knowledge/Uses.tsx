@@ -18,7 +18,7 @@ import { onFor, type Pack, type PacksData } from "./packData"
 import { PackLines, ShowPack } from "./Packs"
 
 type Run = ReturnType<typeof useDo>["run"]
-export const PACK_COSTS = "Costs much more: a model writes facts and questions from the text, by itself when the setting “Prepare data by itself” allows. The training after it takes one graphics card for a while and waits until you start it."
+export const PACK_COSTS = "Costs much more: a model writes facts and questions from the text, by itself when the setting “Prepare data by itself” allows it. The training after it takes one graphics card for a while and waits until you start it."
 export const ONLY_LOOKED_UP = "It can then be looked up, but nothing is ever trained on it."
 
 /** A part of the page that a stage of the strip leads to. */

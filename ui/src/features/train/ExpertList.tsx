@@ -109,7 +109,7 @@ function FoundTable({ found, proposed }: { found: Found; proposed: number | null
               <th scope="row" className="py-1.5 pr-3 font-normal">{setName(s)}</th>
               {counts.map((n) => {
                 const m = found.counts[n]?.[s], bad = outside(found, n).includes(s)
-                return <td key={n} className={cn("py-1.5 pr-3", bad && "font-medium text-warn")}>{m ? <>{(m.top1 * 100).toFixed(1)} %<span className={cn("block text-xs font-normal whitespace-nowrap", bad ? "text-warn" : "text-fg-3")}>drift {m.kl.toFixed(3)}{bad ? <span className="max-sm:block"><span className="max-sm:hidden">, </span>too far</span> : null}</span></> : "–"}</td>
+                return <td key={n} className={cn("py-1.5 pr-3", bad && "font-medium text-warn")}>{m ? <>{(m.top1 * 100).toFixed(1)}%<span className={cn("block text-xs font-normal whitespace-nowrap", bad ? "text-warn" : "text-fg-3")}>drift {m.kl.toFixed(3)}{bad ? <span className="max-sm:block"><span className="max-sm:hidden">, </span>too far</span> : null}</span></> : "–"}</td>
               })}
             </tr>
           ))}
@@ -117,7 +117,7 @@ function FoundTable({ found, proposed }: { found: Found; proposed: number | null
         </tbody>
       </table>
       <p className="num mt-2 text-sm text-pretty text-fg-3">
-        Close enough is at least {Math.round(top1 * 100)} % the same word and a drift of at most {kl}, on every kind of text.{half != null ? ` Two halves of your texts, each measured alone, agree on ${Math.round(half * 100)} % of the list.` : ""}
+        Close enough is at least {Math.round(top1 * 100)}% the same word and a drift of at most {kl}, on every kind of text.{half != null ? ` Two halves of your texts, each measured alone, agree on ${Math.round(half * 100)}% of the list.` : ""}
       </p>
     </div>
   )

@@ -105,7 +105,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
     <Field label={label}>
       {(c) => (
         <Select {...c} value={mapping[key] ?? ""} onChange={(name) => setMapping({ ...mapping, [key]: name || undefined })}
-          options={[...(optional || !mapping[key] ? [{ value: "", title: optional ? "None" : "Pick a column", about: optional ? "The data have no such column." : undefined }] : []), ...named(columns)]} />
+          options={[...(optional || !mapping[key] ? [{ value: "", title: optional ? "None" : "Pick a column", about: optional ? "The data has no such column." : undefined }] : []), ...named(columns)]} />
       )}
     </Field>
   )
@@ -136,7 +136,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
           {set ? (
             <div className="flex flex-wrap items-center gap-3">
               <Button disabled={!!busy || preparing} onClick={() => setWhole(true)}>{data?.script ? "Change the blocks over all rows" : "Prepare all rows with blocks"}</Button>
-              <span className="num text-sm text-fg-3">{data?.script ? `${int(every(data.script).filter((b) => !b.off).length)} in use` : "To balance the datasets, take out doubles between them, or word all alike"}</span>
+              <span className="num text-sm text-fg-3">{data?.script ? `${int(every(data.script).filter((b) => !b.off).length)} in use` : "To balance the datasets, take out duplicates between them, or word all alike"}</span>
             </div>
           ) : null}
           {whole ? <FlowSheet place={{ for: "lora", job: job.id }} rows={data?.prepared?.in ?? data?.rows ?? undefined} action="Use and prepare" onClose={() => setWhole(false)}
@@ -187,7 +187,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
                       {mapping.messages !== undefined ? column("Messages column", "messages") : <>{column("Prompt column", "user")}{mapping.input ? column("Text it is about (optional)", "input", true) : null}{column("Answer column", "assistant")}{column("System column (optional)", "system", true)}</>}
                     </div>
                     {left.names.length ? (
-                      <p className="mt-2 text-sm text-pretty text-fg-3">Not learnt from: <span className="font-mono">{left.names.join(", ")}</span>.{left.about && !mapping.messages ? <> <span className="text-warn">{left.about} looks like the text a prompt is about.</span> <button type="button" className="text-fg underline underline-offset-3" onClick={() => setMapping({ ...mapping, input: left.about })}>Put it behind the prompt</button></> : null}</p>
+                      <p className="mt-2 text-sm text-pretty text-fg-3">Not learnt from: <span className="font-mono">{left.names.join(", ")}</span>.{left.about && !mapping.messages ? <> <span className="text-warn">{left.about} looks like the text a prompt is about.</span> <button type="button" className="text-fg underline underline-offset-3" onClick={() => setMapping({ ...mapping, input: left.about })}>Put it after the prompt</button></> : null}</p>
                     ) : null}
                     <Button size="sm" className="mt-2" disabled={!!busy || preparing} onClick={() => setWriting(true)}>Prepare with blocks</Button>
                   </fieldset>}

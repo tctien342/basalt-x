@@ -14,7 +14,7 @@ test("asks, shows the weightiest first, and takes a proposal over only when told
   const asked: unknown[] = [], apply = mock(async () => {})
   api.train.act = (async (...a: unknown[]) => { asked.push(a); return { verdict: "change", summary: "Small set.", points: [point("could", null, { refused: "at most 64" }), point("must", { epochs: 2 })], questions: ["Which language?"], by: { model: "bolt", at: "nas" }, seconds: 12.4 } }) as typeof act
   render(<TooltipProvider><MemoryRouter><AdvisorButton of="job" id="t-1" name="One" apply={apply} /></MemoryRouter></TooltipProvider>)
-  fireEvent.click(screen.getByText("Feedback with advisor"))
+  fireEvent.click(screen.getByText("Feedback from the advisor"))
   fireEvent.change(screen.getByLabelText("Your question (optional)"), { target: { value: " enough? " } })
   fireEvent.click(screen.getByText("Ask the advisor"))
   await waitFor(() => screen.getByText("Change something first"))
@@ -29,7 +29,7 @@ test("asks, shows the weightiest first, and takes a proposal over only when told
 test("a run that cannot be changed has no button for it; a failure is said", async () => {
   api.train.act = (async () => { throw new Error("no room now") }) as typeof act
   render(<TooltipProvider><MemoryRouter><AdvisorButton of="job" id="t-1" name="One" /></MemoryRouter></TooltipProvider>)
-  fireEvent.click(screen.getByText("Feedback with advisor"))
+  fireEvent.click(screen.getByText("Feedback from the advisor"))
   fireEvent.click(screen.getByText("Ask the advisor"))
   await waitFor(() => screen.getByText(/no room now/))
   expect(changeText({ targets: ["a", "b"], init_from: null })).toBe("targets = a, b, init_from = none")

@@ -43,7 +43,7 @@ function Server({ who, now, away, onChange, onRemove }: { who: Who; now: Endpoin
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line py-3 first:pt-0">
       <div className="min-w-48 flex-1">
         <Status tone={!now ? "neutral" : away ? "warn" : "ok"} className="font-medium whitespace-normal [overflow-wrap:anywhere]">{now ? `${who === "helper" ? "Helper" : "Advisor"}: ${helperText(now)}` : `No ${who}`}</Status>
-        <p className="text-sm text-pretty text-fg-3">{!now ? say.none : away ? "It did not answer. This engine does its jobs until it is back." : who === "helper" ? `Up to ${now.calls} calls side by side.` : "Reviews training when you or the chat ask it."}</p>
+        <p className="text-sm text-pretty text-fg-3">{!now ? say.none : away ? "It did not answer. This engine does its jobs until it is back." : who === "helper" ? `Up to ${now.calls} calls side by side.` : "Reviews training when you or the chat asks it."}</p>
         {now?.public ? <p className="text-sm text-pretty text-warn">Its address is public: {say.sent.toLowerCase()} leave your network.</p> : null}
       </div>
       <Button size="sm" onClick={onChange}>{now ? `Change ${who}` : `Set up ${say.a}`}</Button>

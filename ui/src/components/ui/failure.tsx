@@ -18,7 +18,7 @@ export function Failure({ error, limit }: Failed) {
   if (!limit) return <>{error}</>
   return (
     <>
-      GitHub’s limit is reached, again at {clock(limit.until + 59).slice(0, 5)}
+      GitHub’s limit is reached until {clock(limit.until + 59).slice(0, 5)}
       {limit.named ? "" : <>; <Link to="/engine/settings?open=access" className="rounded-sm underline underline-offset-3">a token</Link> raises it</>}
     </>
   )

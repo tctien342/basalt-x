@@ -62,10 +62,10 @@ function Jobs({ jobs }: { jobs: Summary[] }) {
   }
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <ListSearch find={find} label="Search trainings" shown={found.length} of={jobs.length} />
+      <ListSearch find={find} label="Search training jobs" shown={found.length} of={jobs.length} />
       <Panel bodyClassName="p-0 pt-0">
         {found.length ? <ul aria-label="Training jobs" className="divide-y divide-line">{found.map((j) => <Job key={j.id} job={j} />)}</ul>
-          : <NothingFound find={find} what="training">Names, descriptions, data and states are searched.</NothingFound>}
+          : <NothingFound find={find} what="training job">Names, descriptions, data and states are searched.</NothingFound>}
       </Panel>
     </div>
   )

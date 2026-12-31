@@ -141,7 +141,7 @@ export function Timeline({ result, sample, jump }: { result: ProfileResult; samp
         <Button size="sm" className="w-20" onClick={() => setPlaying(!playing)}>{playing ? <IconPlayerPauseFilled /> : <IconPlayerPlayFilled />}{playing ? "Pause" : "Play"}</Button>
         <span className="flex"><IconButton size="sm" label="Layer before" onClick={() => layerStep(-1)}><IconChevronLeft /></IconButton><IconButton size="sm" label="Next layer" onClick={() => layerStep(1)}><IconChevronRight /></IconButton></span>
         <p className="num text-sm text-fg-2"><span className="inline-block w-24">{fixed(now, 2)} ms</span>{layer < 0 ? "Outside the layers" : `Layer ${layer}${kind(layer) ? `, ${kind(layer)}` : ""}`}</p>
-        <p className="num ml-auto text-sm text-fg-3 max-sm:hidden">{int(CROSS_MS / (view[1] - view[0]))} times slower than real</p>
+        <p className="num ml-auto text-sm text-fg-3 max-sm:hidden">{int(CROSS_MS / (view[1] - view[0]))} times slower than real time</p>
       </div>
       <div className="flex">
         <div aria-hidden="true" className="relative mt-5 w-28 shrink-0 text-xs sm:w-34" style={{ height }}>
@@ -151,7 +151,7 @@ export function Timeline({ result, sample, jump }: { result: ProfileResult; samp
           <div aria-hidden="true" className="num relative h-5 overflow-hidden text-xs text-fg-3">
             {lines.map((l) => { const x = toX(view, width, l.from); return x < width - 22 ? <span key={l.layer} className="absolute" style={{ left: x }}>L{l.layer}</span> : null })}
           </div>
-          <div ref={plot} tabIndex={0} role="application" aria-label={`Time line of one window, ${fixed(sample.ms, 1)} ms. Space plays, left and right go from step to step, up and down from line to line, Page down to the next layer.`}
+          <div ref={plot} tabIndex={0} role="application" aria-label={`Timeline of one window, ${fixed(sample.ms, 1)} ms. Space plays, left and right go from step to step, up and down from line to line, Page Down to the next layer.`}
             className="relative cursor-ew-resize touch-pan-y select-none" style={{ height }} onKeyDown={key} onPointerDown={press} onPointerMove={point}
             onPointerUp={() => { pressed.current = false }} onPointerCancel={() => { pressed.current = false }} onPointerLeave={() => { if (!pressed.current) setAt(null) }}>
             <canvas ref={canvas} aria-hidden="true" className="absolute inset-0 size-full" />

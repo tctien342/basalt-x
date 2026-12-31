@@ -174,7 +174,7 @@ function Settings({ job, from, refresh, next }: { job: JobDetail; from: string |
       <form onSubmit={(e) => { e.preventDefault(); if (!wrong && !busy) void save() }} className="flex flex-col gap-4">
         {!list && (job.versions.length || begin) ? (
           <Field label="Start from" className="border-b border-line pb-4" error={errors.init_from && errors.init_from[0].toUpperCase() + errors.init_from.slice(1)}
-            hint={!begin ? "A new adapter. Or go on from the weights of a version." : fixed ? "It goes on from these weights. Another alpha than before rescales what it learned."
+            hint={!begin ? "A new adapter. Or go on from the weights of a version." : fixed ? "It goes on from these weights. A different alpha from before rescales what it learned."
               : "Its report does not say what it was trained with: keep the parts and the rank it had."}>
             {(c) => (
               <Select {...c} value={begin ?? ""} onChange={(v) => { setStart(v || null); setRefused({}) }} options={[

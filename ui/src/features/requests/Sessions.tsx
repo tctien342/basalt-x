@@ -93,7 +93,7 @@ export default function SessionsPage() {
                 {feed.data.more && limit < MOST ? <li className="p-3 text-center"><Button size="sm" onClick={() => setOlder({ find, limit: limit + PAGE })}>Show older</Button></li> : null}
               </Rows>
             ) : find ? <Empty title="No conversation matches" action={<Button size="sm" onClick={() => setQuery("")}>Show all conversations</Button>}>Nothing here contains “{find}”.</Empty>
-              : <Empty title="No conversations yet">{feed.data.kept ? "Chats that were asked before this view existed are not in it. New ones appear as they happen." : "This server keeps no requests on its disk, so it cannot put them together."}</Empty>}
+              : <Empty title="No conversations yet">{feed.data.kept ? "Chats from before this view existed are not in it. New ones appear as they happen." : "This server keeps no requests on its disk, so it cannot put them together."}</Empty>}
           </Panel>
         ) : null}
         {wide || id ? (

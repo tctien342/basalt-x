@@ -50,7 +50,7 @@ export type Rec = MonitorRequestRecord & {
 
 export type Kind = "chat" | "completion" | "background" | "decision"
 export const KINDS: Record<Kind, { one: string; many: string; about: string }> = {
-  chat: { one: "Chat", many: "Chats", about: "Messages with roles, from chats and agents." }, completion: { one: "Completion", many: "Completions", about: "A plain text that the model goes on with." },
+  chat: { one: "Chat", many: "Chats", about: "Messages with roles, from chats and agents." }, completion: { one: "Completion", many: "Completions", about: "Plain text that the model goes on with." },
   background: { one: "Background", many: "Background work", about: "The server's own jobs: notes, learning texts." }, decision: { one: "Decision", many: "Decisions", about: "One pick among given answers." },
 }
 export const kindOf = (r: Pick<Rec, "kind" | "background">): Kind => (r.kind && r.kind in KINDS ? (r.kind as Kind) : r.background ? "background" : "chat")

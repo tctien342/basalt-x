@@ -82,7 +82,7 @@ test("a model that is not on the disk is fetched only after a yes that names siz
   await click(screen.getByRole("button", { name: "Fetch and use" }))
   expect(sent).toEqual([])
   const dialog = within(screen.getByRole("dialog"))
-  expect(dialog.getByText(/55.0 GiB are fetched from Hugging Face \(o\/nano\); 170.0 GiB of the disk can be used/)).toBeTruthy()
+  expect(dialog.getByText(/55.0 GiB is fetched from Hugging Face \(o\/nano\); 170.0 GiB of the disk can be used/)).toBeTruthy()
   expect(dialog.getByText(/Not available with Nano: Training/)).toBeTruthy()
   await click(dialog.getByRole("button", { name: "Fetch and change" }))
   expect(sent).toEqual([{ model: "Nano", fetch: true }])
@@ -99,7 +99,7 @@ test("a fetch says how far it is and can be cancelled", async () => {
 test("a fetch that failed says why and what is still on the disk", async () => {
   state = { ...two, models: [...two.models, gone], fetch: { model: "Nano", phase: "failed", have: 2 ** 30, bytes: 55 * 2 ** 30, per_s: null, why: "no network" } }
   await show()
-  expect(screen.getByRole("alert").textContent).toContain("Nano was not fetched: no network. 1.0 GiB of it are still on the disk.")
+  expect(screen.getByRole("alert").textContent).toContain("Nano was not fetched: no network. 1.0 GiB of it is still on the disk.")
   await click(screen.getByRole("button", { name: "Go on" }))
   await click(screen.getByRole("button", { name: "Delete what is there" }))
   expect(sent).toEqual([{ model: "Nano", fetch: true }, { discard: true }])

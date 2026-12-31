@@ -74,12 +74,12 @@ test("the loop guard has a group of its own, and says what it did", async () => 
   const group = within(screen.getByRole("region", { name: "Loop guard" })), pick = group.getByRole("combobox", { name: "Loop guard mode" })
   expect(pick.textContent).toBe("Watch only")
   expect(group.getByText("Not default")).toBeTruthy()
-  expect(group.getByText("Since the server started it closed the thinking 3 times, ended 1 reply.")).toBeTruthy()
+  expect(group.getByText("Since the server started, it closed the thinking 3 times, ended 1 reply.")).toBeTruthy()
   await pickOption(pick, "off")
   await click("Apply")
   expect(posted).toEqual([{ set: { "loop-guard-mode": "off" } }])
-  expect(guardedText({ thinking: 0, answers: 0, calls: 0 })).toBe("Since the server started it has not stepped in.")
-  expect(guardedText({ thinking: 1, answers: 2, calls: 5 })).toBe("Since the server started it closed the thinking once, ended 2 replies, dropped 5 calls that repeated themselves.")
+  expect(guardedText({ thinking: 0, answers: 0, calls: 0 })).toBe("Since the server started, it has not stepped in.")
+  expect(guardedText({ thinking: 1, answers: 2, calls: 5 })).toBe("Since the server started, it closed the thinking once, ended 2 replies, dropped 5 calls that repeated themselves.")
 })
 
 test("what a knowledge search compares and what the model gets of it", async () => {

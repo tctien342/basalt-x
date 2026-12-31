@@ -176,7 +176,7 @@ export function createBench(client: Api) {
   async function keep(result: Result): Promise<void> {
     const { at: _, ...run } = result
     let kept = result
-    try { kept = (await client.benchmarks.save(run)) as Result } catch (e) { set({ note: `The result of ${result.model} was not saved, it is gone when the page is reloaded: ${message(e)}` }) }
+    try { kept = (await client.benchmarks.save(run)) as Result } catch (e) { set({ note: `The result of ${result.model} was not saved; it is gone when the page is reloaded: ${message(e)}` }) }
     set({ runs: [kept, ...(state.runs ?? [])] })
   }
 

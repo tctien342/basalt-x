@@ -39,7 +39,7 @@ export const Strip = memo(function Strip({ steps, live, more, onEarlier, onGo }:
   }
   if (!marks.length) return null
   return (
-    <div ref={box} role="group" aria-label="All steps, left and right arrow go from one to the next" tabIndex={0} onKeyDown={keys} className="relative overflow-x-auto py-2.5 pr-4 pl-3.25 -outline-offset-2 [scrollbar-width:none]">
+    <div ref={box} role="group" aria-label="All steps, left and right arrows go from one to the next" tabIndex={0} onKeyDown={keys} className="relative overflow-x-auto py-2.5 pr-4 pl-3.25 -outline-offset-2 [scrollbar-width:none]">
       <div className="grid w-max grid-rows-[repeat(3,0.875rem)] gap-x-0.75 gap-y-1.5">
         {more ? <button type="button" title="Show earlier steps" aria-label="Show earlier steps" onClick={onEarlier} style={{ gridRowStart: 2, gridColumnStart: 1 }} className="w-6 rounded-xs text-center text-sm leading-none text-fg-3 hover:text-fg">…</button> : null}
         {marks.map((m, i) => (

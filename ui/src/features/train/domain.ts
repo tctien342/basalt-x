@@ -119,7 +119,7 @@ export const computes = (p: Progress | null | undefined): boolean => !!p?.step |
 export function roundText(p: Progress | null | undefined, total = p?.total): string {
   const done = p?.step ?? 0, r = p?.round
   if (!r?.all) return `Round ${int(done)} of at most ${int(total)}`
-  return `Round ${int(done + 1)} of at most ${int(total)}, ${Math.floor((100 * Math.min(r.done, r.all)) / r.all)} % of it done`
+  return `Round ${int(done + 1)} of at most ${int(total)}, ${Math.floor((100 * Math.min(r.done, r.all)) / r.all)}% of it done`
 }
 /** Rounds or steps made, with the part of the running one: for a bar. */
 export const stepsMade = (p: Progress | null | undefined): number => (p?.step ?? 0) + (p?.round?.all ? Math.min(1, p.round.done / p.round.all) : 0)
@@ -354,14 +354,14 @@ const PHASES: Record<string, string> = { loading: "Loading the model", measuring
 /** How far its run is, in the thing it counts at the moment. */
 export function listProgress(job: Pick<Summary, "state" | "progress">): { done: number; all: number; text: string } | null {
   const p = job.progress
-  if (p?.tokens?.all) return { ...p.tokens, text: `${PHASES[p.phase ?? ""] ?? "Run"}, ${Math.floor((100 * p.tokens.done) / p.tokens.all)} % of the whole run` }
+  if (p?.tokens?.all) return { ...p.tokens, text: `${PHASES[p.phase ?? ""] ?? "Run"}, ${Math.floor((100 * p.tokens.done) / p.tokens.all)}% of the whole run` }
   if (p?.answers?.all) return { ...p.answers, text: `${int(p.answers.done)} of up to ${int(p.answers.all)} prompts answered` }
   return null
 }
 /** The settings of an expert list's job in a line; the names of its sizes are the server's. */
 export function listText(cfg: Record<string, unknown>, settings: Setting[] | undefined): string {
   const size = settings?.find((s) => s.key === "size")?.choices?.find((c) => c.value === cfg.size)?.label ?? String(cfg.size ?? "")
-  return [size, isNum(cfg.tokens) && `up to ${int(cfg.tokens)} tokens of each kind of text`, isNum(cfg.guard_share) && `general texts count ${Math.round(cfg.guard_share * 100)} %`].filter(Boolean).join(", ")
+  return [size, isNum(cfg.tokens) && `up to ${int(cfg.tokens)} tokens of each kind of text`, isNum(cfg.guard_share) && `general texts count ${Math.round(cfg.guard_share * 100)}%`].filter(Boolean).join(", ")
 }
 /** What the model has to write before it can measure. */
 export function answersText(a: DataInfo["answers"]): string {

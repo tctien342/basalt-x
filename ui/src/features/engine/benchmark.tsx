@@ -80,7 +80,7 @@ function Runner({ frame, live, state, shown: last, onRun, onShare }: { frame: Fr
           <span className="mb-1 block text-sm font-medium">Requests at once</span>
           <Segmented label="Requests at once" className="h-9 items-center" value={String(at)} onChange={(v) => { if (!running) setPicked(v) }} options={counts.map((n) => ({ value: String(n), label: `${n}x` }))} />
         </div>
-        <p className="min-w-60 flex-1 text-sm text-pretty text-fg-3">Four fixed prompts each, one alias after the other, with thinking off: up to about {int(10_500 * at)} tokens an alias.{at > 1 ? ` Each prompt is sent ${at} times together; the figure is the speed of all ${at}.` : ""} Each alias answers with its own instructions and adapters. Use a quiet engine to compare them.</p>
+        <p className="min-w-60 flex-1 text-sm text-pretty text-fg-3">Four fixed prompts each, one alias after the other, with thinking off: up to about {int(10_500 * at)} tokens an alias.{at > 1 ? ` Each prompt is sent ${at} times at once; the figure is the speed of all ${at}.` : ""} Each alias answers with its own instructions and adapters. Use a quiet engine to compare them.</p>
         </div>
       </div>
       <div className="mt-3 grid gap-1 text-sm empty:hidden">
@@ -126,7 +126,7 @@ function Past({ state, base, shown, onShow }: { state: State; base?: string | nu
       {!state.runs && !state.runsError ? <Skeleton className="h-32" /> : !runs.length ? (state.runsError ? null : <Empty title="No runs yet">Every benchmark is kept here, so that aliases and versions of the engine can be compared.</Empty>) : (
         <div className="min-w-0 overflow-x-auto">
           <table className="w-full min-w-180 text-left text-sm">
-            <caption className="pb-2 text-left text-pretty text-fg-3">Tokens a second. A bar is as long as the figure is of the highest in its column, among runs of as many requests at once.{view === "aliases" ? " The fastest conversation comes first." : ""}</caption>
+            <caption className="pb-2 text-left text-pretty text-fg-3">Tokens a second. A bar's length is the figure's share of the highest in its column, among runs of as many requests at once.{view === "aliases" ? " The fastest conversation comes first." : ""}</caption>
             <thead className="text-fg-3"><tr className="border-b border-line">
               <th scope="col" className="py-1.5 pr-4 pl-2 font-normal">Alias</th>
               {ORDER.map((id) => <th key={id} scope="col" className="w-1/7 py-1.5 pr-4 font-normal">{FIXTURES[id].label}</th>)}

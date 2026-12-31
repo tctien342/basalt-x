@@ -109,7 +109,7 @@ export function machineFacts(f: Frame): Fact[] {
   return [
     // the engine says "Unknown" of a model file its registry has no entry for
     fact("Quantisation", e.quant?.toLowerCase() === "unknown" ? null : e.quant, "How the weights are packed. A smaller format takes less memory."),
-    fact("Accepts", inputs, f.vision_policy ? `Where images are encoded: ${f.vision_policy}.` : undefined),
+    fact("Accepts", inputs, f.vision_policy ? `Where pictures are encoded: ${f.vision_policy}.` : undefined),
     // as many as were asked for is what the setting already says
     fact("Conversations at the same time", isNum(e.batch_slots_asked) && isNum(slots) && e.batch_slots_asked > slots ? slots : null, `${e.batch_slots_asked} were asked for; memory allowed fewer.`),
     fact("Expert places", cardSlots, isNum(e.expert_total) ? `Room for experts in graphics memory. The model has ${int(e.expert_total)}.` : undefined),

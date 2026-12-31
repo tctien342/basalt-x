@@ -46,12 +46,12 @@ export function FileStorage() {
   return (
     <section aria-label="File storage" className="mt-4 min-w-0 border-t border-line pt-3">
       <h4 className="font-medium">File storage</h4>
-      <p className="text-sm text-pretty text-fg-3">An S3 bucket, such as one of a MinIO, for files that the model gives to a user and an answer cannot hold: archives, PDF, long texts, and everything for an agent in a terminal. The user gets a link that ends after some days, or never. Without it a model can give pictures and texts only.</p>
+      <p className="text-sm text-pretty text-fg-3">An S3 bucket, such as one on a MinIO server, for files that the model gives to a user and an answer cannot hold: archives, PDFs, long texts, and everything for an agent in a terminal. The user gets a link that ends after some days, or never. Without it a model can give pictures and texts only.</p>
       <div className="mt-2 flex flex-col gap-3">
         <div role="status">
           <Status tone={!now ? "neutral" : now.missing.length ? "warn" : "ok"} className="whitespace-normal [overflow-wrap:anywhere]">{!now ? "No file storage set" : now.missing.length ? `Not working: ${now.missing.join(", ")} is not under Environment any more` : `Set: ${now.bucket}, tested ${new Date(now.tested * 1000).toLocaleString()}`}</Status>
           {tried ? <p className="text-sm text-pretty text-fg-3">{tried.link ? "A test file was stored and its link opened." : `A test file was stored, but this server could not open its link (${tried.why}). That is fine when only users reach the address for them: open one of the links there to be sure.`}{tried.deleted ? "" : " The key may not delete, so the small test file stays in the bucket."}</p> : null}
-          {tried?.listed ? <p className="text-sm text-pretty text-warn">Anybody can list this bucket and so find every file in it. Allow only s3:GetObject to everybody, as in the policy below.</p> : null}
+          {tried?.listed ? <p className="text-sm text-pretty text-warn">Anybody can list this bucket and so find every file in it. Allow everybody only s3:GetObject, as in the policy below.</p> : null}
         </div>
         <form onSubmit={save} noValidate className="flex flex-col gap-3">
           <div className="flex flex-wrap items-start gap-2">{text("endpoint", "Address", "Where this server reaches it, such as http://192.168.1.10:9000: the S3 port, not the one of the MinIO page.")}{text("public", "Address for users", "Where their browsers reach it, when that is another one. A proxy there must pass the Host on.")}</div>

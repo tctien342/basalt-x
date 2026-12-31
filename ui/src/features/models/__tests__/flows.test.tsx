@@ -259,17 +259,17 @@ describe("libraries", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
   it("says when GitHub's limit is over, in the reader's time, with the way to the token", async () => {
-    const until = 1_800_000_000, update = { error: "check failed: GitHub's limit is reached, again at 08:00 UTC", limit: { until, named: false } }, at = new Date((until + 59) * 1000).toTimeString().slice(0, 5)
+    const until = 1_800_000_000, update = { error: "check failed: GitHub's limit is reached until 08:00 UTC", limit: { until, named: false } }, at = new Date((until + 59) * 1000).toTimeString().slice(0, 5)
     skills = [{ id: "s", name: "Shown", update }]
     refusal = { error: { message: "raw", limit: { until, named: true } } }
     open("/skills")
-    const line = await screen.findByText(/again at/)
-    expect([line.textContent, line.querySelector("a")!.getAttribute("href")]).toEqual([`GitHub’s limit is reached, again at ${at}; a token raises it`, "/engine/settings?open=access"])
+    const line = await screen.findByText(/reached until/)
+    expect([line.textContent, line.querySelector("a")!.getAttribute("href")]).toEqual([`GitHub’s limit is reached until ${at}; a token raises it`, "/engine/settings?open=access"])
     expect(screen.getByText("Update check waits")).toBeDefined()
     await click(screen.getAllByRole("button", { name: "Add from skills.sh" })[0])
     type(screen.getByLabelText("Source"), "o/pack")
     await click(button("Add skill"))
-    expect((await screen.findByRole("alert")).textContent).toBe(`GitHub’s limit is reached, again at ${at}`)
+    expect((await screen.findByRole("alert")).textContent).toBe(`GitHub’s limit is reached until ${at}`)
   })
   it("asks which skills of a repository to add", async () => {
     open("/skills")

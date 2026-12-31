@@ -41,7 +41,7 @@ export function ModelChoicePanel({ live, loading }: { live: boolean; loading: bo
       ) : null}
       {f && !under ? (
         <div className="mb-3"><ErrorNote action={<><Button size="sm" disabled={busy} onClick={() => choose(f.model, true)}>{f.have ? "Go on" : "Try again"}</Button><Button size="sm" onClick={discard}>{f.have ? "Delete what is there" : "Dismiss"}</Button></>}>
-          {f.model} was not fetched: {f.why}.{f.have ? ` ${bytes(f.have)} of it are still on the disk.` : ""}
+          {f.model} was not fetched: {f.why}.{f.have ? ` ${bytes(f.have)} of it is still on the disk.` : ""}
         </ErrorNote></div>
       ) : null}
       <ul className="divide-y divide-line">

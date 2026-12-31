@@ -168,7 +168,7 @@ it("has one button towards a pack while nobody asked for one, and the steps afte
   open("/knowledge/gdb", [source({ wants_pack: false, pack: null })])
   const pack = await panel("Pack")
   expect(pack.getByText("None")).toBeTruthy()
-  expect(pack.getByText(/when the setting “Prepare data by itself” allows.*waits until you start it/)).toBeTruthy()
+  expect(pack.getByText(/when the setting “Prepare data by itself” allows it.*waits until you start it/)).toBeTruthy()
   expect(pack.getAllByRole("button").map((b) => b.textContent)).toEqual(["Make a pack"])
   expect(await screen.findByRole("heading", { name: "Try a search" })).toBeTruthy()
   for (const name of [/learning text/i, /train/i, /write/i, /advisor/i]) expect(screen.queryByRole("button", { name })).toBeNull()

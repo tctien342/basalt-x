@@ -137,7 +137,7 @@ const WORDS: Record<string, SettingText> = {
   "cpu-node-share": {
     group: "speed", label: "First processor's share of the experts", line: "On a machine with two processors, the part of every expert that lies in the first one's memory and is computed there.",
     more: "More work and memory for the first processor.", less: "More for the second one.",
-    cost: "No extra RAM; each side needs room for its part. The answers are the same bytes.", when: "Set it to the first processor's part of the two's combined memory speed: 0.5 when they are equal.",
+    cost: "No extra RAM; each side needs room for its part. The answers are the same bytes.", when: "Set it to the first processor's part of the combined memory speed of both: 0.5 when they are equal.",
     own: "Off", zero: "Off",
   },
   "vram-reserve-mib": {
@@ -349,7 +349,7 @@ const WORDS: Record<string, SettingText> = {
   },
   "max-running": {
     group: "conversations", label: "Conversations at the same time", line: "How many requests are answered side by side. Others wait in line.",
-    more: "Fewer waits; each one is slower while all run.", less: "Each one is faster and more experts fit on the cards.",
+    more: "Fewer requests wait; each one is slower while all run.", less: "Each one is faster and more experts fit on the cards.",
     cost: "Graphics memory for each place, reserved at the start.", when: "When requests often wait, or when only one person uses the engine.", own: "1",
   },
   "max-context": {

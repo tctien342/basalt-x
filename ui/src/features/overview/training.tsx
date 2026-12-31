@@ -13,7 +13,7 @@ export function LossPanel({ job, detail, height, className }: { job: Show["job"]
   const lines = curve(detail?.metrics), known = lines.train.filter(isNum), held = lines.eval.some(isNum), axis = range([...lines.train, ...lines.eval])
   return (
     <Panel title="Loss" note={job.progress?.step ? "Lower is better" : undefined} className={cn("min-h-0", className)} bodyClassName="overflow-hidden"
-      actions={known.length > 1 ? <Legend items={[{ label: "Smoothed", className: "bg-ok" }, { label: "Each step", className: "bg-fg-3" }, ...(held ? [{ label: "On held back examples", className: "bg-fg" }] : [])]} /> : null}>
+      actions={known.length > 1 ? <Legend items={[{ label: "Smoothed", className: "bg-ok" }, { label: "Each step", className: "bg-fg-3" }, ...(held ? [{ label: "On held-back examples", className: "bg-fg" }] : [])]} /> : null}>
       {known.length > 1 ? (
         <TimeChart label="Loss by training step, on the examples it learns from and on those held back" height={height} area={false} top={axis[1]} base={axis[0]} format={(v) => v.toFixed(2)}
           xLabel={(i) => `step ${int(lines.steps[Math.min(i, lines.steps.length - 1)])}`}

@@ -1,4 +1,4 @@
-/** "Feedback with advisor": a second model reads a training job or a knowledge source before it is trained and says what it would change. Nothing changes until the reader takes a proposal over. */
+/** "Feedback from the advisor": a second model reads a training job or a knowledge source before it is trained and says what it would change. Nothing changes until the reader takes a proposal over. */
 import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 import { IconMessageQuestion } from "@tabler/icons-react"
@@ -40,8 +40,8 @@ export function AdvisorButton({ of, id, name, apply }: { of: "job" | "source"; i
   }
   return (
     <>
-      <Button onClick={() => setOpen(true)}><IconMessageQuestion />Feedback with advisor</Button>
-      <Sheet open={open} onOpenChange={setOpen} title="Feedback with advisor" description={`A second model reads ${name} as it is saved: ${of === "job" ? "the data, some rows, the settings" : "the source, its facts, the settings"}. It changes nothing.`}
+      <Button onClick={() => setOpen(true)}><IconMessageQuestion />Feedback from the advisor</Button>
+      <Sheet open={open} onOpenChange={setOpen} title="Feedback from the advisor" description={`A second model reads ${name} as it is saved: ${of === "job" ? "the data, some rows, the settings" : "the source, its facts, the settings"}. It changes nothing.`}
         footer={<Button variant="primary" disabled={busy} onClick={() => void ask()}>{busy ? "It is reading" : advice ? "Ask again" : "Ask the advisor"}</Button>}>
         <div className="flex flex-col gap-4">
           <Field label="Your question (optional)" hint="Without one it reviews everything.">{(c) => <Textarea {...c} rows={2} maxLength={4000} value={question} onChange={(e) => setQuestion(e.target.value)} />}</Field>

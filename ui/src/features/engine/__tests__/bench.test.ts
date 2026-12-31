@@ -67,7 +67,7 @@ test("a result the server cannot keep is still shown, also after the list is rea
   const b = createBench(client(() => answer(3), () => { throw new Error("disk full") }).api)
   await b.start(rig, plan("a"), false)
   await b.load()
-  expect([b.snapshot().runs!.map((r) => [r.model, r.id]), b.snapshot().note]).toEqual([[["a", undefined]], "The result of a was not saved, it is gone when the page is reloaded: disk full"])
+  expect([b.snapshot().runs!.map((r) => [r.model, r.id]), b.snapshot().note]).toEqual([[["a", undefined]], "The result of a was not saved; it is gone when the page is reloaded: disk full"])
   await b.remove(b.snapshot().runs![0])
   expect(b.snapshot().runs).toEqual([])
 })

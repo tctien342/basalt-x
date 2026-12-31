@@ -60,7 +60,7 @@ export default function ProfileView() {
   return (
     <div className="grid gap-4">
       <Measure state={data.state ?? "off"} want={data.want ?? 0} done={data.done ?? 0} last={result?.at} refresh={feed.refresh} />
-      {error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>The last reading failed, this is the one before: {message(error)}</ErrorNote> : null}
+      {error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>The last reading failed; this is the one before: {message(error)}</ErrorNote> : null}
       {result ? <>
         <Token r={result} actions={<>{unit}<Button size="sm" onClick={() => void copyText(textOf(result, per, was), "Profile copied as text")}><IconCopy />Copy as text</Button></>} />
         {result.sample?.spans.length ? <Timeline key={result.at} result={result} sample={result.sample} jump={jump} />

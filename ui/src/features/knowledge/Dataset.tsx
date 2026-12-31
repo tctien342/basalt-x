@@ -36,7 +36,7 @@ export function DatasetChoice({ of, limit, rows, setRows, busy, refused, again, 
         <div className="flex flex-wrap gap-4">
           {LAYOUTS[layout].columns.map((key) => (
             <Field key={key} label={COLUMN_NAMES[key]}>
-              {(c) => <Select {...c} disabled={busy} value={columns[key] ?? ""} onChange={(name) => pick({ ...columns, [key]: name || undefined })} options={[{ value: "", title: "None", about: "The data have no such column." }, ...named(of.names)]} />}
+              {(c) => <Select {...c} disabled={busy} value={columns[key] ?? ""} onChange={(name) => pick({ ...columns, [key]: name || undefined })} options={[{ value: "", title: "None", about: "The data has no such column." }, ...named(of.names)]} />}
             </Field>
           ))}
         </div>

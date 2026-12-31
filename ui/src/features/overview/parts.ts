@@ -52,7 +52,7 @@ export function explained(f: Frame, show: Show | null): Explained[] {
     },
     {
       id: "shield", name: "Hexagons in the two rings: device guard", on: held.length > 0, rests: held.length ? undefined : f.hardware?.guard?.some((d) => d.hold !== null) ? "No device is close to its limit" : "The guard is off",
-      means: "A device is close to the heat at which it would slow itself down, so the guard lets the engine rest between its steps. A shield spreads from the rims of the two rings inwards and brakes the strands: a narrow edge as it begins, closed in full force. Without a guard at work nothing is there. That it holds and how much is measured.",
+      means: "A device is close to the heat at which it would slow itself down, so the guard lets the engine rest between its steps. A shield spreads from the rims of the two rings inwards and brakes the strands: a narrow edge as it begins, closed in full force. Without a guard at work nothing is there. That it holds, and how much, is measured.",
       figures: held.map((d) => ({ label: `${deviceName(d, null)}, at most ${d.hold} °C`, value: `${int(d.temp)} °C, ${guardText(d).toLowerCase()}`, color: "var(--warn)" })),
     },
     {
@@ -91,7 +91,7 @@ export function explained(f: Frame, show: Show | null): Explained[] {
       figures: x ? [{ label: x.name, value: doneText(x) }, { label: "Speed", value: paceText(x.per_s) || "Not known yet" }, ...(x.layers ? [{ label: "Layers used", value: `${int(x.layers[0])} of ${int(x.layers[1])}` }] : [])] : [],
     },
     {
-      id: "training", name: "Green light: a training", on: !!train, rests: train ? undefined : "No training runs",
+      id: "training", name: "Green light: a training run", on: !!train, rests: train ? undefined : "No training runs",
       means: "A LoRA is a coil around the blocks, lit as far as its steps are made; its light runs forward and back as in a training step. A knowledge pack uses the bowl: a plate is a name it learns, and it stays lit once the name is learnt.",
       figures: train ? [{ label: train.name, value: train.word, color: "var(--ok)" }, ...(isNum(train.part) ? [{ label: show!.job.pack ? "Names learnt" : "Steps made", value: percent(train.part, 1) }] : []), ...(train.pace ? [{ label: "Speed", value: train.pace }] : [])] : [],
     },

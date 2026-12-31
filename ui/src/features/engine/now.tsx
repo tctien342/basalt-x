@@ -100,8 +100,8 @@ export function Memory({ frame, live }: { frame: Frame; live: boolean }) {
       <Bar label="System memory" text={`${gib(hw?.ram_used, 0)} of ${gib(hw?.ram_total, 0)} GiB`} total={hw?.ram_total ?? 0} parts={[{ label: "Used", value: hw?.ram_used ?? 0, className: "bg-ram" }]}
         note={ram ? `${bytes(ram)} of it is set aside for experts` : undefined} />
       <div className="mt-4 border-t border-line pt-1">
-        <Bar label="Saved conversations in memory" text={`${bytes(c.bytes)}${budget ? ` of ${bytes(budget)}` : ""}`} total={budget} parts={[{ label: "Used", value: c.bytes ?? 0, className: "bg-read" }]} note={`${int(c.parked)} conversations`} />
-        {disk ? <Bar label="Saved conversations on disk" text={`${bytes(c.disk_bytes)} of ${bytes(disk)}`} total={disk} parts={[{ label: "Used", value: isNum(c.disk_bytes) ? c.disk_bytes : 0, className: "bg-read" }]} note={`${int(files)} files`} /> : null}
+        <Bar label="Saved conversations in memory" text={`${bytes(c.bytes)}${budget ? ` of ${bytes(budget)}` : ""}`} total={budget} parts={[{ label: "Used", value: c.bytes ?? 0, className: "bg-read" }]} note={c.parked === 1 ? "1 conversation" : `${int(c.parked)} conversations`} />
+        {disk ? <Bar label="Saved conversations on disk" text={`${bytes(c.disk_bytes)} of ${bytes(disk)}`} total={disk} parts={[{ label: "Used", value: isNum(c.disk_bytes) ? c.disk_bytes : 0, className: "bg-read" }]} note={files === 1 ? "1 file" : `${int(files)} files`} /> : null}
         <dl className="mt-2 divide-y divide-line">
           {isNum(c.evictions) ? <Line label="Dropped to make room" value={int(c.evictions)} /> : null}
           {isNum(c.refused) && c.refused > 0 ? <Line label="Too large to save" value={int(c.refused)} /> : null}
@@ -110,7 +110,7 @@ export function Memory({ frame, live }: { frame: Frame; live: boolean }) {
         <Button variant="danger" className={cn("mt-3")} disabled={!live} onClick={() => setAsk(true)}>Clear conversation cache</Button>
       </div>
       <Confirm open={ask} onOpenChange={setAsk} title="Clear conversation cache?" action="Clear conversation cache" onConfirm={clear}
-        description={`${int(c.parked ?? 0)} conversations in memory${disk ? ` and ${int(files)} files on disk` : ""} are deleted. The next request of each reads its whole prompt again.`} />
+        description={`Deletes ${c.parked === 1 ? "1 conversation" : `${int(c.parked ?? 0)} conversations`} in memory${disk ? ` and ${files === 1 ? "1 file" : `${int(files)} files`} on disk` : ""}. The next request of each reads its whole prompt again.`} />
     </Panel>
   )
 }
