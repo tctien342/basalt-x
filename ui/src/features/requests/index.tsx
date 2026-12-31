@@ -42,7 +42,9 @@ const KEYS: [string, string][] = [["j  k", "Next or previous request"], ["1 – 
 const FRESH = 2500
 
 /** The list's answer for one id; `rec` is null when the engine no longer keeps it. */
-interface Detail { id: string; rec: Rec | null; seen?: Seen }
+interface Detail { id: string; rec: Rec | null; seen?: Seen; /** As for a conversation (Sessions.tsx). */ visit: number }
+let visits = 0
+const last: { current: Detail | null } = { current: null }
 
 export default function RequestsPage() { return <Restored tab={TAB}><Requests /></Restored> }
 
@@ -76,18 +78,18 @@ function Requests() {
     if (wide && !opened && newest) void navigate({ pathname: `/requests/${newest}`, search: location.search }, { replace: true, state: { newest: true } })
   }, [wide, opened, newest, navigate, location.search])
 
-  const last = useRef<Detail | null>(null), rows = useRef<{ slots?: SlotRow[]; at: number }>({ at: 0 })
+  const rows = useRef<{ slots?: SlotRow[]; at: number }>({ at: 0 })
   useEffect(() => { rows.current = { slots, at: Date.now() } }, [slots])
   const detail = usePoll<Detail>("request", async () => {
     const rid = id as string, { slots: now, at } = rows.current
     try {
-      const before = last.current?.id === rid ? last.current : null, had = before?.rec, seen = before?.seen
+      const before = last.current?.id === rid ? last.current : null, visit = before?.visit ?? ++visits, had = before?.rec, seen = before?.seen
       // while it is written only what is new is asked for; the last look brings the whole of it
       let rec = (had && isLive(had) ? await api.monitorMore(rid, had.output?.length ?? 0, had.reasoning?.length ?? 0, done(had.steps).length) : await api.monitorDetail(rid)) as Rec | null
       if (rec && had && isLive(had)) rec = isLive(rec) ? readOn(had, rec) : (await api.monitorDetail(rid)) as Rec | null
-      last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, now), Date.now() / 1000, !!now && Date.now() - at < FRESH) : undefined }
+      last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, now), Date.now() / 1000, !!now && Date.now() - at < FRESH) : undefined, visit }
     }
-    catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: rid, rec: null } }
+    catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: rid, rec: null, visit: 0 } }
     return last.current
   }, {
     key: id, active: !!id,
@@ -188,7 +190,7 @@ function Requests() {
             {got?.rec ? (
               <>
                 {detail.stale ? <div className="px-4 pt-3"><ErrorNote>Connection lost. This is the last copy of the request.</ErrorNote></div> : null}
-                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} seen={got.seen} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} onNamed={() => { feed.refresh(); detail.refresh() }} />
+                <Reader key={id} place={`request ${got.visit}`} d={got.rec} base={base} slot={slotOf(got.rec, slots)} seen={got.seen} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} onNamed={() => { feed.refresh(); detail.refresh() }} />
               </>
             ) : got ? (
               <Empty title="This request is no longer kept" action={newest && newest !== id ? <Button size="sm" onClick={() => void navigate(to(newest), { replace: true })}>Show the newest request</Button> : undefined}>

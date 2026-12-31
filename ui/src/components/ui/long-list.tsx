@@ -14,27 +14,30 @@ const FIRST = 12, NEW = 60
 const atEnd = new WeakSet<Element>()
 const toEnd = (box: Element) => { if (atEnd.has(box)) box.scrollTop = box.scrollHeight }
 
-/** The scroll area. `end`: it opens at its end and stays there while more comes; who scrolls up is left alone and gets a way back. */
-export function Follow({ end, back, children }: { end: boolean; /** What the way back says, "Newest". */ back?: string; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), wants = useRef(end), was = useRef(0), [away, setAway] = useState(false)
+/** Places (`place` of a list) that one had scrolled up from the end when one left: coming back, one is there again and not at the end. */
+const away = new Set<string>()
+
+/** The scroll area. `end`: it opens at its end and stays there while more comes; who scrolls up is left alone and gets a way back. `place`: that of the list in it. */
+export function Follow({ end, place, back, children }: { end: boolean; place?: string; /** What the way back says, "Newest". */ back?: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), wants = useRef(end && !(place && away.has(place))), was = useRef(0), [far, setFar] = useState(false)
   useLayoutEffect(() => {
     const el = box.current!
     if (wants.current) { atEnd.add(el); toEnd(el) }
     const grows = new ResizeObserver(() => toEnd(el))
     grows.observe(inner.current!)
-    return () => { wants.current = atEnd.has(el); grows.disconnect() }
-  }, [])
+    return () => { wants.current = atEnd.has(el); if (place) away[wants.current ? "delete" : "add"](place); grows.disconnect() }
+  }, [place])
   const scrolled = () => {
     const el = box.current!, left = el.scrollHeight - el.scrollTop - el.clientHeight
     // more may have come since this scrolling began: only who goes up leaves the end
     if (el.scrollTop > 0 && left < 40) atEnd.add(el); else if (el.scrollTop < was.current - 1) atEnd.delete(el)
     was.current = el.scrollTop
-    setAway(left > el.clientHeight)
+    setFar(left > el.clientHeight)
   }
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={box} data-reader data-scroll tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none [overflow-anchor:none]" onScroll={scrolled}><div ref={inner}>{children}</div></div>
-      {back && away ? <Button size="sm" className="arrive absolute bottom-3 left-1/2 z-20 -translate-x-1/2 shadow-float" onClick={() => { const el = box.current!; atEnd.add(el); toEnd(el) }}><IconArrowDown />{back}</Button> : null}
+      {back && far ? <Button size="sm" className="arrive absolute bottom-3 left-1/2 z-20 -translate-x-1/2 shadow-float" onClick={() => { const el = box.current!; atEnd.add(el); toEnd(el) }}><IconArrowDown />{back}</Button> : null}
     </div>
   )
 }
@@ -69,6 +72,8 @@ interface Props<T> {
 type Told = Pick<Props<never>, "onStart" | "onEnd" | "onTop">
 interface Memory { known: Map<string, number>; anchor: Anchor | null; /** What was opened in a row, for when it is drawn again. */ stays: Map<string, unknown> }
 const places = new Map<string, Memory>()
+/** Of more places than this the oldest is forgotten. */
+const PLACES = 40
 
 const Row = createContext<{ stays: Map<string, unknown>; key: string } | null>(null)
 /** One object as long as the row is the same, or everything that reads it would be drawn with every reading. */
@@ -93,6 +98,8 @@ class Placer {
   private over = NEW
   private soon: ReturnType<typeof setTimeout> | undefined
   private top = ""
+  /** Where `place` put the view. */
+  private put = -1
   private list: HTMLElement
   private box: HTMLElement
   private memory: Memory
@@ -130,6 +137,9 @@ class Placer {
   private scrolled = () => {
     const { from } = this.view(), rows = [...this.list.children] as HTMLElement[]
     if (!this.keys.length || !this.box.clientHeight) return
+    // only told of what `place` did: rows may have grown since, and what one reads is still the same
+    if (this.box.scrollTop === this.put) return this.look()
+    this.put = -1
     const i = rowAt(this.tops, from), at = rows.find((r) => Number(r.dataset.i) === i)
     // a list that begins with the newest stays at its beginning, so that one sees them come
     this.memory.anchor = from <= 1 && !this.props().onStart ? null : { key: this.keys[i], by: from - (at ? this.below(at, this.list) : this.tops[i]) }
@@ -157,7 +167,7 @@ class Placer {
     const i = anchor ? this.keys.indexOf(anchor.key) : -1
     if (!anchor || i < 0 || !box.clientHeight) return
     const row = this.rowOf(anchor.key), at = row ? this.below(row, list) : tops[i], off = at + anchor.by - this.view().from
-    if (Math.abs(off) > 0.5) box.scrollTop += off
+    if (Math.abs(off) > 0.5) { box.scrollTop += off; this.put = box.scrollTop }
   }
   /** The rows of `range` were drawn. */
   drawn(keys: string[], range: Range) {
@@ -191,11 +201,14 @@ export function LongList<T>({ items, keyOf, guess, label, as: Tag = "ul", classN
   const keys = items.map(keyOf), n = keys.length
   const [range, draw] = useState<Range>(() => {
     const at = Math.max(0, keys.indexOf((place && places.get(place)?.anchor?.key) || "") - 5)
-    return end ? [Math.max(0, n - FIRST), n] : [at, at + FIRST]
+    return end && !(place && away.has(place)) ? [Math.max(0, n - FIRST), n] : [at, at + FIRST]
   })
   useLayoutEffect(() => { props.current = { onStart, onEnd, onTop } })
   useLayoutEffect(() => {
-    if (place && !places.has(place)) places.set(place, own.current)
+    if (place && !places.has(place)) {
+      places.set(place, own.current)
+      if (places.size > PLACES) { const [old] = places.keys(); places.delete(old); away.delete(old) }
+    }
     const p = new Placer(list.current!, place ? places.get(place)! : own.current, guess, () => props.current, draw)
     placer.current = p
     return () => p.stop()

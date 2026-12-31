@@ -30,7 +30,7 @@ import { conversation, copyable, counts, decision, isLive, kindOf, KINDS, ledOf,
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
-export function Reader({ d, base, slot, seen, ended, view, onView, onCopy, onNamed }: { d: Rec; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void; onNamed(): void }) {
+export function Reader({ d, place, base, slot, seen, ended, view, onView, onCopy, onNamed }: { d: Rec; /** What its place is kept under. */ place: string; base?: string | null; slot?: SlotRow; seen?: Seen; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void; onNamed(): void }) {
   const state = rowState(d, slot, ended), tools = d.tools?.length ?? 0
   const { what, text } = copyable(d, view)
   // a phone has no room for the actions in the bar that stays: they scroll with the text there
@@ -48,7 +48,7 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy, onNam
   return (
     <article data-still aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? summary : null}
-      <Follow end={isLive(d)} back={isLive(d) ? "Newest" : undefined}>
+      <Follow end={isLive(d)} place={place} back={isLive(d) ? "Newest" : undefined}>
         {tall ? null : summary}
         <div data-over className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
           <Segmented label="Part of the request" value={view} onChange={onView} options={[
@@ -59,7 +59,7 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy, onNam
         {!roomy && actions ? <div className="flex px-2 pt-2">{actions}</div> : null}
         {/* the end of the text must not lie under the round chat button */}
         <Swap id={view} order={VIEWS.indexOf(view)} className="px-4 pt-3 pb-20">
-          {view === "conversation" && kindOf(d) === "decision" ? <Decision d={d} /> : view === "conversation" ? <Transcript d={d} led={ledOf(d, slot, ended)} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
+          {view === "conversation" && kindOf(d) === "decision" ? <Decision d={d} /> : view === "conversation" ? <Transcript d={d} place={place} led={ledOf(d, slot, ended)} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
         </Swap>
       </Follow>
     </article>
@@ -263,7 +263,7 @@ function Note({ children }: { children: ReactNode }) {
 
 const Caret = () => <i aria-hidden="true" className="pulse-dot mt-1 block h-3.5 w-1.5 rounded-xs bg-ember" />
 
-function Transcript({ d, led, writing }: { d: Rec; led: Led | null; writing: boolean }) {
+function Transcript({ d, place, led, writing }: { d: Rec; place: string; led: Led | null; writing: boolean }) {
   const conv = useMemo(() => conversation(d.input ?? "", d.input_truncated), [d.input, d.input_truncated])
   const turns = useMemo(() => (conv?.turns ?? []).map((t, i) => ({ t, key: String(i) })), [conv])
   const live = isLive(d), generating = d.state === "generating", c = counts(d)
@@ -279,7 +279,7 @@ function Transcript({ d, led, writing }: { d: Rec; led: Led | null; writing: boo
       {!conv ? <Note>The request body could not be read as a conversation. It is under Raw request.</Note> : null}
       {conv?.cut ? <Note>The engine keeps the first {int(d.input?.length)} characters of a request. This conversation stops there: later messages, and any instructions sent after them, are not shown. The model received all of it.</Note> : null}
       {conv?.asked.length ? <p className="text-sm text-fg-3">The client asked for {conv.asked.join(", ")}.</p> : null}
-      <LongList as="ol" label="What was sent" items={turns} keyOf={(x) => x.key} guess={110} row="border-b border-line" className="-mt-3 -mb-3">
+      <LongList as="ol" place={place} label="What was sent" items={turns} keyOf={(x) => x.key} guess={110} row="border-b border-line" className="-mt-3 -mb-3">
         {({ t }, i) => <TurnRow t={t} last={i === turns.length - 1} />}
       </LongList>
       <ol aria-label="The reply" className="divide-y divide-line">

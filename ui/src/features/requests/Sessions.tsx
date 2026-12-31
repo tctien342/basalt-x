@@ -36,9 +36,12 @@ import { Strip } from "./Strip"
 /** Rows asked for at a time. */
 const PAGE = 60, TAB = "sessions"
 
-interface Detail { id: string; session: Session | null; turns: SessionTurn[]; more: boolean }
+interface Detail { id: string; session: Session | null; turns: SessionTurn[]; more: boolean; /** Counts what was opened: who comes back to the same is where they left it, who opens it again is at its end. */ visit: number }
+let visits = 0
 /** The one that was read last, as far as it was read: who comes back to it asks only for what is new. */
 const last: { current: Detail | null } = { current: null }
+/** A phone opens it from the list, where it may be the one that was read last. */
+const again = (id: string) => { if (last.current?.id === id) last.current.visit = ++visits }
 
 export default function SessionsPage() { return <Restored tab={TAB}><Sessions /></Restored> }
 
@@ -60,11 +63,11 @@ function Sessions() {
   useEffect(() => { if (wide && !opened && newest) void navigate({ pathname: `/requests/sessions/${newest}`, search }, { replace: true, state: { newest: true } }) }, [wide, opened, newest, search, navigate])
 
   const detail = usePoll<Detail>("session", async () => {
-    const ident = id as string, had = last.current?.id === ident ? last.current : null
+    const ident = id as string, had = last.current?.id === ident ? last.current : null, visit = had?.visit ?? ++visits
     try {
       const got = await api.session(ident, had?.turns.length ? { after: since(had.turns) } : {})
-      last.current = { id: ident, session: got.session, turns: merged(had?.turns ?? [], got.turns), more: had ? had.more : got.more }
-    } catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: ident, session: null, turns: had?.turns ?? [], more: false } }
+      last.current = { id: ident, session: got.session, turns: merged(had?.turns ?? [], got.turns), more: had ? had.more : got.more, visit }
+    } catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: ident, session: null, turns: had?.turns ?? [], more: false, visit } }
     return last.current
   }, { key: id, active: !!id, intervalMs: () => (last.current?.turns.some(isLive) ? 600 : 3000) })
   const got = id && detail.data?.id === id ? detail.data : undefined
@@ -137,7 +140,7 @@ const many = (n: number, one: string, more = `${one}s`) => `${int(n)} ${n === 1 
 const Item = memo(function Item({ s, on, base, wide, search, last }: { s: Session; on: boolean; base?: string | null; wide: boolean; search: string; last: string }) {
   const facts = [aliasName(s.models[0] ?? "", base) + (s.models.length > 1 ? ` +${s.models.length - 1}` : ""), many(s.requests, "request"), s.own + s.client ? many(s.own + s.client, "tool call") : "", s.failed ? `${int(s.failed)} failed` : ""].filter(Boolean)
   return (
-      <Link data-session={s.id} to={{ pathname: `/requests/sessions/${s.id}`, search }} replace={wide} aria-current={on ? "true" : undefined} className={cn("block px-3 py-2 -outline-offset-2", on ? "bg-raised" : "hover:bg-hover")}>
+      <Link data-session={s.id} onClick={wide ? undefined : () => again(s.id)} to={{ pathname: `/requests/sessions/${s.id}`, search }} replace={wide} aria-current={on ? "true" : undefined} className={cn("block px-3 py-2 -outline-offset-2", on ? "bg-raised" : "hover:bg-hover")}>
         <span className="flex items-center justify-between gap-2">
           <Logo who={s.who} className="text-fg-2" />
           <span className="min-w-0 flex-1 truncate font-medium">{titleOf(s)}</span>
@@ -153,7 +156,7 @@ const Item = memo(function Item({ s, on, base, wide, search, last }: { s: Sessio
 
 function Reader({ d, base, stale, onEarlier, onNamed }: { d: Detail & { session: Session }; base?: string | null; stale: boolean; onEarlier(): Promise<void>; onNamed(): void }) {
   const [view, setView] = useState<View>("all"), [open, setOpen] = useState<boolean | undefined>(undefined), [asks, setAsks] = useState(false), [failed, setFailed] = useState(false)
-  const { turns, session: s } = d, steps = useMemo(() => stepsOf(turns), [turns]), shown = steps.filter((x) => inView(x, view)), live = turns.some(isLive)
+  const { turns, session: s } = d, place = `conversation ${d.visit}`, steps = useMemo(() => stepsOf(turns), [turns]), shown = steps.filter((x) => inView(x, view)), live = turns.some(isLive)
   const earlier = async () => { setAsks(true); setFailed(false); try { await onEarlier() } catch { setFailed(true) } finally { setAsks(false) } }
   // a step that the view hides brings all of them back first
   const rows = useRef<LongListHandle>(null), [goal, setGoal] = useState<{ id: string } | null>(null), [at, setAt] = useState<string | null>(null)
@@ -165,7 +168,7 @@ function Reader({ d, base, stale, onEarlier, onNamed }: { d: Detail & { session:
   return (
     <article data-still aria-label="Conversation" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? head : null}
-      <Follow end back="Newest">
+      <Follow end place={place} back="Newest">
         {tall ? null : head}
         <div data-over className="sticky top-0 z-10 border-y border-line bg-surface">
         <Strip steps={steps} at={at} live={live} more={d.more} onEarlier={() => void earlier()} onGo={go} />
@@ -180,7 +183,7 @@ function Reader({ d, base, stale, onEarlier, onNamed }: { d: Detail & { session:
           {d.more ? <div className="mb-3"><Button size="sm" disabled={asks} onClick={() => void earlier()}>{asks ? "Loading…" : "Show earlier steps"}</Button></div>
             : turns[0]?.before ? <p className="mb-3 text-sm text-fg-3">{many(turns[0].before, "earlier message")} came with the first request; what the model did for them is not kept.</p> : null}
           {failed ? <div className="mb-3"><ErrorNote>The earlier steps did not load.</ErrorNote></div> : null}
-          <LongList as="ol" handle={rows} end className="min-w-0" epoch={String(open)} items={shown} keyOf={(x) => x.id} guess={90} onStart={d.more && !failed ? () => void earlier() : undefined} onTop={setAt}>
+          <LongList as="ol" handle={rows} end place={place} className="min-w-0" epoch={String(open)} items={shown} keyOf={(x) => x.id} guess={90} onStart={d.more && !failed ? () => void earlier() : undefined} onTop={setAt}>
             {(x, i) => <StepRow s={x} open={open} last={i === shown.length - 1} />}
           </LongList>
           {!shown.some((x) => x.kind !== "user") ? <p className="pl-9 text-sm text-fg-3">{live ? "The model has begun." : view === "tools" ? "No tool was used." : "Nothing was answered."}</p> : null}
