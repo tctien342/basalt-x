@@ -48,6 +48,7 @@ class Work(NamedTuple):
     key: str
     label: str
     does: str
+    outside: bool = True            # whether the helper can do it, or only an alias of this server
 
 
 JOBS = (
@@ -64,7 +65,11 @@ JOBS = (
     Work("notes-dream", "Notes: nightly dream", "Tidies the notes at night."),
     Work("web-guard", "Web pages: guard", "Looks for orders to AI in the pages that aliases read with the web tool and in what the chat reads. This engine judges what it finds and cuts it out."),
     Work("notes-search", "Notes: search in plain words", "Finds notes for a question. While somebody is chosen, a thinking chat can ask it too."),
+    Work("compare-backgrounds", "Comparison: backgrounds", "Writes, changes and mends the backgrounds of the shared picture, with all of its own settings. A background may name another alias.", False),
 )
+
+
+INSIDE = {w.key for w in JOBS if not w.outside}
 
 
 class Away(RuntimeError):
@@ -281,6 +286,10 @@ class Job:
     def __init__(self, helper: "Helper", key: str, default):
         self.helper, self.key, self.default = helper, key, default
 
+    def choice(self) -> str | None:
+        """Whom the owner chose, None for nobody."""
+        return self.helper.choice(self.key)
+
     def endpoint(self) -> Endpoint | None:
         """The helper or the advisor when it was chosen for this job, away or not."""
         return self.helper.endpoint(who) if (who := self.helper.choice(self.key)) in SAVED else None
@@ -454,6 +463,8 @@ class Helper:
                     errors[key] = "no such job on this server"
                 elif who == ADVISOR and key != ADVISES:
                     errors[key] = "the advisor only reviews what is to be trained"
+                elif who in SAVED and key in INSIDE:
+                    errors[key] = "an alias of this server"
                 elif who in SAVED and not new[SAVED[who]]:
                     errors[key] = f"set up {'a helper' if who == HELPER else 'an advisor'} first"
                 elif who is not None and who not in SAVED and who not in self.aliases():

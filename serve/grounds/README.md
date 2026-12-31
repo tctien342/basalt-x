@@ -12,19 +12,21 @@ Side effects: requests to this server's own port, and the file above. Tests: `se
 # The API
 JSON over HTTP, guarded like `/v1/comparisons` (a key, the console's Origin). 400 with `error.fields` for bad input, 404 for what is not there, 409 for what cannot be done now.
 
-    GET  /v1/grounds                         {"grounds": [ROW], "seq": 1767150057}, the newest first. Cheap, to be asked every second or so; `seq` is the same when nothing changed
+    GET  /v1/grounds                         {"grounds": [ROW], "alias": "coder"|null, "writer": "coder", "missing": null, "seq": 1767150057}, the newest first. `alias`: the choice for all (below). Cheap, to be asked every second or so; `seq` is the same when nothing changed
     GET  /v1/grounds/<id>                    WHOLE
     GET  /v1/grounds/<id>/versions/<n>       VERSION with "code"
-    POST /v1/grounds                         {"prompt": "…", "alias"?: "coder"|null, "name"?: "…"} -> WHOLE. alias left out or null: the base model
+    POST /v1/grounds                         {"prompt": "…", "alias"?: "coder"|null, "name"?: "…"} -> WHOLE. alias left out or null: the choice for all
     POST /v1/grounds/<id>/change             {"prompt": "…", "code"?: "…"} -> WHOLE. The model changes the current version. `code`: as it stands in the editor; when it differs it is kept first as a version by hand.
                                              With no version yet (the first writing failed or was stopped) the prompt takes the place of the first one, and it is written anew
-    POST /v1/grounds/<id>/save               {"code"?: "…", "name"?: "…"} -> WHOLE. code: a new version by hand; name alone: renamed, at any time
+    POST /v1/grounds/<id>/save               {"code"?: "…", "name"?: "…", "alias"?: "coder"|null} -> WHOLE. code: a new version by hand; name and alias alone: at any time
     POST /v1/grounds/<id>/back               {"version": 3} -> WHOLE. A new version with the code of that one
     POST /v1/grounds/<id>/seen               {"version": 4, "faults": [{"kind", "text"}]} -> WHOLE
     POST /v1/grounds/<id>/stop | /delete     {} -> WHOLE | {"id", "deleted": true}. delete stops it first
 
     ROW = {"id": "9f3c1a7be204", "name": "Quiet harbour", "prompt": "a harbour at dusk",      // prompt: the first one
-           "alias": null,             // null: the base model
+           "alias": null,             // its own choice; null: the choice for all
+           "writer": "coder",         // who writes it now: its own alias, else the choice for all, else the base model
+           "missing": null,           // the alias that should write it but is not served any more; then `writer` is who stands in, and that is to be said
            "state": "writing",        // waiting | writing | checking | mending | done | failed | stopped
            "why": null,               // of waiting, writing and mending, when it does not go on: "queue" (another ground is written, or speeds are being measured) | "engine" (the server takes
                                       // no requests now) | "hand" (comparisons are paused, and this with them) | "request" (it stands still for a request) | "limit" (it rests, see the setting
@@ -43,12 +45,15 @@ JSON over HTTP, guarded like `/v1/comparisons` (a key, the console's Origin). 40
            "versions": [VERSION, …]}  // the oldest first, without "code"
 
     VERSION = {"number": 1, "by": "model",      // model | hand | back
+               "alias": "coder",                // who wrote it; null by hand and back
                "asked": "a harbour at dusk",    // the wish; "Mending" for a mending; "" by hand; "Version 2" for back
                "at": 1767150050.0,
                "sound": true,                   // true | false (`faults` says why) | null: the server could not look
                "faults": [{"kind", "text", "line"}],     // of the server's check and of `seen`; line of the code or null
                "seen": false}                   // whether a page has said what it saw
 
+- **The choice for all** is the job `compare-backgrounds` in the list of who does what (serve/helper.py): `POST /v1/helper {"jobs": {"compare-backgrounds": "coder"|null}}`, null = the base model; the same value as on the Engine page. It holds for the next request at once: new ones, changes and mendings.
+- **All of the alias holds**: thinking level and modes, thinking and chat template, adapters, experts, sampling, limits, instructions and skills. We send the messages and nothing else. Its instructions and its always-on skills come first on models with the server's own part (else behind the guideline); the guideline says itself that the function and the form of the answer stay as it has them. With thinking on it can read its other skills too. Off for these calls, as for all of the server's own: notes, facts and preferences, knowledge, the web, folders, scripts (a skill's too), and the folding of an Infinity alias.
 - **One ground is written at a time**, as background work under the setting of all comparisons (share, limit, pause). It goes on without the page and after a restart of the server; an answer that was cut is asked anew.
 - **The current version** is the newest one without known faults; when none is without, the newest. So a change that went wrong does not take the good picture away; its version stays in the list. What the owner chose (`by` "hand" or "back") counts with its faults too, so that nobody's own code vanishes from the editor.
 - **Check**: the server runs each version in its browser on a stand-in for the context, at 1600 x 900, 1200 x 1500 and 1200 x 6000: kinds `script`, `time`, `empty`, `holes`, `same` (not the same calls for the same seed), `text` (it writes words), `none` (no function `ground`). Faults: the model mends by patch, at most twice for a wish, each mending a version of its own. Then it is `failed`, why "faulty". An answer without whole code makes no version and is asked for once more, which counts as a mending.

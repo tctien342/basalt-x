@@ -427,6 +427,10 @@ class Tools:
         enabled, default = self.switch(name)
         return enabled and not (name == "notes" and meta.get("notes") is False) and (meta.get("tools") or {}).get(name, default) is True
 
+    def only(self, meta: dict, names: tuple[str, ...]) -> dict:
+        """The alias's `meta` with these of its tools alone, as it has them: no others, no notes and no knowledge."""
+        return {**meta, "notes": False, "knowledge": [], "tools": {n: n in names and self.has(n, meta) for n in (*BUILTIN, *self.own)}}
+
     def why_not(self, kind: str, sandbox) -> str | None:
         """Why no tool of this kind can run here now."""
         if kind == "sandbox":

@@ -749,7 +749,7 @@ def train_of(a, router):
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
         jailed = a.mini_tools_python or {}
         svc.comparisons = Center(Store(a.train["path"]), svc, router, host, a.port, key=lambda: a.api_key, check=Checker(jailed.get("venv"), jailed.get("browser") or BROWSER))
-        svc.grounds = Grounds(GroundStore(a.train["path"]), svc.comparisons, GroundCheck(svc.comparisons.check))
+        svc.grounds = Grounds(GroundStore(a.train["path"]), svc.comparisons, GroundCheck(svc.comparisons.check), svc.helper.job("compare-backgrounds", lambda: svc.model))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)
     except (OSError, ValueError, sqlite3.Error) as exc:

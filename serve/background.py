@@ -52,6 +52,7 @@ class Call:
         self.by_hand = False            # the owner paused it
         self.needed = lambda: False     # the engine's, of one that shares: a request waits for what this one would take or has
         self.leaving = self.apart = False       # it is to give its slot up; it has, and is not in one again yet
+        self.tools: tuple[str, ...] = ()        # the switches of its alias's tools that hold for it (Tools.only); a call that asks for none (tool_choice) needs none
         self.alone = False              # its speed is measured: it stands still for whatever else runs
         self.interrupted = 0            # how often it gave its slot up
         self.clean = False              # the engine's: nothing else ran when this stretch began

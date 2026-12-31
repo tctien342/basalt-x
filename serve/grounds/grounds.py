@@ -22,6 +22,7 @@ LOOK_S = 0.5                                        # how often what must wait i
 MOST, PROMPT_MAX, NAME_MAX, CODE_MAX = 100, 4000, 60, 200_000
 FAULTS_MAX, FAULT_MAX = 10, 300
 BUSY, OWN = ("waiting", "writing", "checking", "mending"), ("hand", "back")
+TOOLS = ("skills",)                                 # of the alias's: what it knows may be read; notes, knowledge, the web, folders and scripts stay off
 KINDS = re.compile(r"[a-z]{1,20}")
 WHOLE = "Answer with the whole code in one code block."
 CHANGE = "Change the picture: {}\n\nChange only what this needs. {}"
@@ -29,7 +30,7 @@ CHANGE = "Change the picture: {}\n\nChange only what this needs. {}"
 
 class Run:
     def __init__(self, ident: str):
-        self.id, self.cancel, self.call, self.text, self.thought = ident, threading.Event(), None, "", 0
+        self.id, self.cancel, self.call, self.alias, self.text, self.thought = ident, threading.Event(), None, "", "", 0
 
 
 def _words(value, field: str, most: int, needed: bool = True) -> str:
@@ -44,11 +45,11 @@ def _only(asked: dict, *names: str) -> None:
 
 
 class Grounds:
-    """`check`: grounds.check.Check. A ground is a dict as the store keeps it; `task` is what the model is to do: {"kind": "write" | "change" | "mend", "by": "patch" | "file", "on": the version
+    """`check`: grounds.check.Check. `job`: who writes them (serve/helper.py), for a ground that names nobody. A ground is a dict as the store keeps it; `task` is what the model is to do: {"kind": "write" | "change" | "mend", "by": "patch" | "file", "on": the version
     it begins from or None, "since", "failed": how often the engine did not answer, "not_before"}."""
 
-    def __init__(self, store, center, check, clock=time.time):
-        self.store, self.center, self.check, self.clock = store, center, check, clock
+    def __init__(self, store, center, check, job, clock=time.time):
+        self.store, self.center, self.check, self.job, self.clock = store, center, check, job, clock
         self.cv, self.places = threading.Condition(threading.RLock()), threading.Semaphore(1)
         self.all = {g["id"]: g for g in store.all()}
         self.run, self.closing, self.threads = None, False, []
@@ -121,13 +122,22 @@ class Grounds:
         call = run.call
         return None if call is None else call.stands or ("limit" if call.rests else None)
 
+    def _writer(self, g: dict | None = None) -> tuple[str, str | None]:
+        """(the alias that writes it now, the one that should but is not served any more)"""
+        own = g and g["alias"]
+        if own and self.center.served(own) is None:
+            return own, None
+        wanted, got = own or self.job.choice(), self.job.alias()
+        return got, wanted if wanted and wanted != got else None
+
     def _row(self, g: dict) -> dict:
         run, now = self.run if self.run is not None and self.run.id == g["id"] else None, self._current(g)
-        return {**{k: g[k] for k in ("id", "name", "prompt", "alias", "state", "error", "wish", "mended", "at", "changed")}, "why": self._why(g), "written": len(run.text) if run else 0,
+        writer, missing = self._writer(g)
+        return {**{k: g[k] for k in ("id", "name", "prompt", "alias", "state", "error", "wish", "mended", "at", "changed")}, "why": self._why(g), "writer": writer, "missing": missing, "written": len(run.text) if run else 0,
                 "thought": run.thought if run else 0, "version": now and now["number"], "look": now is not None and now["by"] == "model" and not now["seen"] and g["state"] not in BUSY}
 
     def _add(self, g: dict, by: str, asked: str, code: str, **more) -> dict:
-        v = {"number": len(g["versions"]) + 1, "by": by, "asked": asked, "at": self.clock(), "sound": None, "faults": [], "seen": by == "back", **more}
+        v = {"number": len(g["versions"]) + 1, "by": by, "alias": None, "asked": asked, "at": self.clock(), "sound": None, "faults": [], "seen": by == "back", **more}
         g["versions"].append(v)
         self._save(g, {v["number"]: code})
         return v
@@ -139,9 +149,11 @@ class Grounds:
     def list(self) -> dict:
         with self.cv:
             rows = sorted(map(self._row, self.all.values()), key=lambda r: -r["at"])
-            if rows != self.told:
-                self.told, self.seq = rows, self.seq + 1
-            return {"grounds": rows, "seq": self.seq}
+            (writer, missing), choice = self._writer(), self.job.choice()
+            shown = {"grounds": rows, "alias": choice, "writer": writer, "missing": missing}
+            if shown != self.told:
+                self.told, self.seq = shown, self.seq + 1
+            return {**shown, "seq": self.seq}
 
     def get(self, ident: str) -> dict:
         with self.cv:
@@ -160,8 +172,7 @@ class Grounds:
         _only(asked, "prompt", "alias", "name")
         prompt, alias, name = _words(asked.get("prompt"), "prompt", PROMPT_MAX), asked.get("alias"), asked.get("name")
         name = None if name is None else _words(name, "name", NAME_MAX)
-        if alias is not None and (why := self.center.served(alias) if isinstance(alias, str) else "a name or null"):
-            raise Invalid({"alias": why})
+        self._served(alias)
         with self.cv:
             if len(self.all) >= MOST:
                 raise Conflict(f"there are {MOST} backgrounds already: delete one first")
@@ -170,6 +181,10 @@ class Grounds:
             self.all[g["id"]] = g
             self._save(g)
             return self.get(g["id"])
+
+    def _served(self, alias) -> None:
+        if alias is not None and (why := self.center.served(alias) if isinstance(alias, str) else "a name or null"):
+            raise Invalid({"alias": why})
 
     def change(self, ident: str, asked: dict) -> dict:
         _only(asked, "prompt", "code")
@@ -195,9 +210,10 @@ class Grounds:
         return True
 
     def save(self, ident: str, asked: dict) -> dict:
-        _only(asked, "code", "name")
+        _only(asked, "code", "name", "alias")
         if not asked:
-            raise Invalid({"code": "code or name"})
+            raise Invalid({"code": "code, name or alias"})
+        self._served(asked.get("alias"))
         name = _words(asked["name"], "name", NAME_MAX) if "name" in asked else None
         with self.cv:
             g = self._free(ident) if "code" in asked else self._one(ident)
@@ -205,6 +221,8 @@ class Grounds:
                 g.update(state="checking", why=None, error=None)
             if name is not None:
                 g.update(name=name, named=True)
+            if "alias" in asked:
+                g["alias"] = asked["alias"]
             self._save(g)
             return self.get(ident)
 
@@ -310,7 +328,7 @@ class Grounds:
             if fail is not None:
                 g.update(state="failed", why="engine", error=fail)
             elif finish is not None:
-                self._keep(g, run.text, finish)
+                self._keep(g, run.text, finish, run.alias)
             elif g["state"] == "writing":
                 g["state"] = "waiting"
             self._save(g)
@@ -334,9 +352,6 @@ class Grounds:
     def _ask(self, g: dict, run: Run) -> str:
         """The finish of the answer; its text is in `run`."""
         center = self.center
-        if g["alias"] is not None and (why := center.served(g["alias"])):
-            raise Refused(f"{g['alias']}: {why}")
-
         def add(thinking: str, text: str) -> None:
             with self.cv:
                 if self.run is not run or run.cancel.is_set():
@@ -347,14 +362,17 @@ class Grounds:
             with self.cv:
                 if self.run is not run:
                     raise Trouble("dropped")
-                run.call, call.share, call.by_hand = call, center.setting["when_busy"] == "share", center.paused
+                run.call, call.share, call.by_hand, call.tools = call, center.setting["when_busy"] == "share", center.paused, TOOLS
+                run.alias = self._writer(g)[0]
+                self.job.ran(run.alias)
                 if g["state"] == "waiting":
                     g["state"] = "writing"
-                body = {"model": g["alias"] or center.svc.model, "messages": self._messages(g), "stream": True, "stream_options": {"include_usage": True}, "tool_choice": "none"}
+                # nothing of ours beside the messages: thinking, sampling, templates, adapters and experts are the alias's
+                body = {"model": run.alias, "messages": self._messages(g), "stream": True, "stream_options": {"include_usage": True}}
             return stream(center.host, center.port, center.key(), body, call.id, run.cancel, add)[0]
 
-    def _keep(self, g: dict, answer: str, finish: str) -> None:
-        """An answer that is whole: a new version, to be looked at. The caller holds cv and saves."""
+    def _keep(self, g: dict, answer: str, finish: str, alias: str) -> None:
+        """An answer of `alias` that is whole: a new version, to be looked at. The caller holds cv and saves."""
         task = g["task"]
         code, wrong = code_of(answer, finish)
         if task["by"] == "patch" and (patches.blocks(answer) != [] or code is None):
@@ -370,7 +388,7 @@ class Grounds:
         if first and not g["named"] and (m := re.match(r"\s*//[ \t]*(\S.{0,59}?)[ \t]*\n", code)):
             g["name"] = m[1]
         g["state"] = "checking"
-        self._add(g, "model", "Mending" if task["kind"] == "mend" else g["wish"], code)
+        self._add(g, "model", "Mending" if task["kind"] == "mend" else g["wish"], code, alias=alias)
 
     def _again(self, g: dict, wrong: dict) -> None:
         """There is no code to mend: asked once more for the same, as long as there are mendings left."""

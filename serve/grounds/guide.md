@@ -18,159 +18,171 @@ You may use `Path2D`, `OffscreenCanvas`, `ImageData`, typed arrays and `Math`. N
 
 You may end with `return { accent: "#rrggbb" }`: a colour from your picture for the small marks on it.
 
+# What is seen of it
+
+The cards cover the middle. The headline stands at the top left, or in a column at the left with the cards beside it; small words stand along the bottom, at both ends and sometimes in the middle. So the ground is seen as a frame about 60 units wide, in gaps of about 36 units between the cards, in the band beside or below the headline, and in a band about 100 units high along the bottom. The top right corner and the bottom band are your best places. This is always so: do not search for the best side in the code, decide now and write it down.
+
+Paint the subject over the whole picture as if there were no cards. It then shows through every gap, and people put it together by themselves.
+
 # What makes a good one
 
-**One idea.** Choose one subject and one way to draw it, and leave out the rest. "Contour lines of a night survey" is an idea. "Shapes with glow and particles" is none. Do what the user asked for first; a plain wish is a frame that you fill with a clear picture of your own.
+**The subject is seen at first sight**, also in a demo picture 320 pixels wide. Somebody who has not read the request can say what it is. An atmosphere is not enough: a dark gradient with a few dots is an empty picture.
 
-**Quiet where words are.** Under `title` and `foot` the ground must be calm: one tone, or a very soft change of tone. Let detail fade out over about 80 to 150 units before the words, by `away`. No line, edge or bright spot runs through a word.
+**It has forms of its own.** Name three things that belong to the subject and draw all three as clear shapes, one of them large: at least a third of the smaller side. For a forest: ridges, firs, a hut. For a workshop: a wall of tools, a bench, a lamp. For a pattern: the unit, how it is laid, what breaks it. A plain wish is a frame that you fill in the same way.
 
-**Clearly dark or clearly light.** The page looks at the pixels under the words and takes white or black ink. So the tone there must be darker than about `#4a4a4a` or lighter than about `#b8b8b8`, and the same way under title and foot. Middle tones make words hard to read.
+**Most of the ground is worked.** At least two thirds of what lies outside the words has forms on it, not only a colour.
 
-**Weight at the edges.** The cards fill the middle. What people see is the frame around them, the gaps between them and the band with the title. Put the strongest forms at two or three corners or along one side, not evenly everywhere and not hidden behind a card. One heavy corner and a light one opposite is better than four equal ones.
+**Steps that can be seen.** Choose three to five colours as values first, for example ground `#16242f`, far form `#48626d`, near form `#0a1218`, accent `#f08a4b`. A form differs from what is behind it by at least 40 of 255 in lightness, neighbouring tones inside a form by at least 15. Lines have an opacity of 0.4 or more and are 1.5 units wide or more; what is fainter is not seen. One accent, strong and in few places, about a twentieth of the picture. No hues by chance, no pure black or white.
 
-**Few colours.** One base tone, one or two relatives of it a little lighter and darker, and one accent that covers less than a tenth. Choose them as values first, for example base `#12202b`, line `#2f5266`, accent `#e8a15c`. Relatives differ in lightness, not only in hue. Leave pure black, pure white and full saturation alone.
+**Light and depth.** Decide where the light comes from and keep to it. Two or three layers: far things small and close to the ground's tone, near things large and strong.
 
-**Depth and light.** Decide where the light comes from and keep to it on every form. Far things are paler, smaller and closer to the base; near things have more contrast. Two or three layers are enough.
+**Order and chance.** A clear structure with small differences from `at.random()` in size, turn and tone. Chance alone is noise, structure alone is wallpaper.
 
-**Order and chance.** A clear structure (grid, waves, layers, rays, growth) with small differences from `at.random()`: size, turn, tone, what is left out. Chance alone is noise, structure alone is wallpaper. Take chance only from `at.random()` and always in the same order.
+**Calm under the words, and only there.** The page takes white or black ink by the pixels under the words, so there the ground is darker than about `#404040` or lighter than about `#c0c0c0`, the same way under title and foot. Do not fade out each form for this. Paint everything boldly, then lay a soft veil in the ground's tone over these places:
 
-**Right at every size.** Sizes that carry the composition follow the smaller of `w` and `h`; sizes of detail are in units and stay the same, so a taller picture gets more of them, not bigger ones. In a very tall picture the pattern goes on to the bottom.
+    const veil = (tone) => {
+      x.fillStyle = tone
+      for (const b of [at.title, ...at.foot]) for (let i = 18; i > 0; i--) {
+        x.globalAlpha = 0.02 + (18 - i) * 0.013
+        x.beginPath()
+        x.roundRect(b.x - i * 6, b.y - i * 5, b.w + i * 12, b.h + i * 10, i * 5 + 4)
+        x.fill()
+      }
+      x.globalAlpha = 1
+    }
 
-**Fine at 3200 pixels.** The finished picture is looked at closely. Forms need clean edges and some detail of 1 to 3 units: a hairline, a lighter edge, a slight change of tone. Avoid wide empty gradients that show bands. When `scale` is small, leave out what is thinner than a pixel: use steps like `Math.max(6, 2.5 / at.scale)`.
+Close to the words it leaves a tenth of what is below, and it ends softly 100 units from them. Put the brightest things farther away than that. Its tone is the one that the ground has there, or it looks like a smudge.
 
-**Quick.** Aim for less than one second at 3200 x 1800 pixels. Up to about 50,000 simple shapes are fine. Collect lines of one style in one path and stroke it once. Blur and shadow are slow: use them for a few large shapes, never for each of a thousand. Work on single pixels in a small `OffscreenCanvas` and draw it larger, not over the whole size.
+**Right at every size.** Large forms follow the smaller of `w` and `h`; detail is in units and stays the same, so a taller picture gets more of it. In a very tall picture the subject goes on in rows or repeats down to the bottom.
+
+**Fine and quick.** The finished picture is looked at closely: clean edges, some detail of 2 to 4 units. When `scale` is small, leave out what is thinner than a pixel. Up to about 50,000 simple shapes are fine: collect those of one colour in one path and fill it once. Blur and shadow only for a few large shapes.
 
 # How to go about it
 
-1. Say to yourself in one sentence what is seen, and choose light or dark.
-2. Write down three to five colours as values.
-3. Plan the layers from back to front: the base over the whole size, the large forms, the detail, the accent. For each: where is it strong, where does it stop?
-4. Decide how it stays away from the words, and what a tall picture shows further down.
-5. Then write the code, about 40 to 150 lines, with a short comment for each layer.
+Plan briefly, then write. The plan is four short comments at the top of the code: what is seen, the colours, the layers from back to front, where the large form stands. Take your first good idea. Do not weigh other ideas, do not work out coordinates by hand and do not go through the code line by line: it is run after you, and you are told of any fault.
+
+Keep the code short, 50 to 120 lines. Write one small function for each thing (`fir(px, py, high)`) and call it often. To draw along another side, turn the canvas and not the code: `x.save(); x.translate(w, 0); x.rotate(Math.PI / 2); shore(h); x.restore()` draws along the right edge what `shore(w)` draws along the top.
 
 # Usual faults
 
+- Too timid: forms that can hardly be told from the ground, opacities of 0.05, everything strong left out for fear of the words.
+- Only an atmosphere: gradient, glow and dots, but none of the things that the subject is made of.
 - Flat noise: thousands of small dots or lines of equal strength everywhere.
-- Rainbow: a hue from chance for each shape, or `hsl(random * 360, ...)`.
-- Lines or bright forms through the headline.
-- One fixed size: `1600` or `900` in the code, or a pattern that ends half way down a tall picture.
-- A part that stays see-through: the first step must fill 0,0 to `at.w`, `at.h`.
 - The best part hidden behind a card.
+- `1600` or `900` in the code, or a picture that ends half way down a tall one. The first step fills 0,0 to `at.w`, `at.h`.
 - `x.setTransform` or `x.resetTransform`: they take the scale away. Use `save`, `translate`, `rotate`, `restore`.
-- `shadowBlur` and `x.filter = "blur(...)"` count in pixels, not units: multiply by `at.scale`. `x.filter` is missing in some browsers, so the picture must be good without it.
-- A loop that can run without end, such as "try again until there is room". Give each loop a fixed number of turns.
-- Numbers that are not finite, or radii below 0, in gradients and arcs: they stop the drawing.
+- `shadowBlur` and `x.filter` count in pixels, not units: multiply by `at.scale`. `x.filter` is missing in some browsers, so the picture must be good without it.
+- A loop that can run without end, numbers that are not finite, radii below 0.
 
 # Two examples
 
 They show how it is done, not what yours should look like.
 
-Asked: "a map at night". The idea: the contour lines of a survey, bright at one corner, gone behind the words.
+Asked: "a forest in the evening". A scene: its things are drawn over the whole picture, then the veil.
 
 ```js
-// Night survey
+// Fir ridges
+// Seen: fir woods on ridge behind ridge, a low red sun, a hut with lit windows
+// Colours: night #14212c, far ridge #4c6873, near ridge #0a1218, sun #f08a4b
+// Layers: sky and sun, ridges from far to near down to the bottom, the hut, the veil
+// Large: the sun at the top right, cut by the first ridge; the hut stands in the bottom band
 function ground(x, at) {
   const { w, h, scale } = at, size = Math.min(w, h)
+  const parts = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))
+  const mix = (a, b, t) => `rgb(${parts(a).map((v, i) => Math.round(v + (parts(b)[i] - v) * t)).join(",")})`
 
-  // Base: deep blue, a little lighter where the light comes from (top right)
-  const base = x.createLinearGradient(w, 0, w * 0.3, h)
-  base.addColorStop(0, "#16303e")
-  base.addColorStop(0.5, "#0f212c")
-  base.addColorStop(1, "#0b1820")
-  x.fillStyle = base
+  // Sky, and the sun with its glow
+  x.fillStyle = "#14212c"
   x.fillRect(0, 0, w, h)
+  const sun = { x: w * 0.91, y: size * 0.15, r: size * 0.12 }
+  const glow = x.createRadialGradient(sun.x, sun.y, sun.r, sun.x, sun.y, size * 0.62)
+  glow.addColorStop(0, "rgba(214, 92, 58, 0.85)")
+  glow.addColorStop(0.4, "rgba(140, 66, 62, 0.45)")
+  glow.addColorStop(1, "rgba(80, 50, 66, 0)")
+  x.fillStyle = glow
+  x.fillRect(0, 0, w, size)
+  x.fillStyle = "#f08a4b"
+  x.beginPath()
+  x.arc(sun.x, sun.y, sun.r, 0, Math.PI * 2)
+  x.fill()
 
-  // The land: a few long waves, bent by one another
-  const waves = Array.from({ length: 6 }, (_, i) => {
-    const turn = at.random() * Math.PI * 2, often = 0.0022 * (1 + i * 0.75)
-    return { x: Math.cos(turn) * often, y: Math.sin(turn) * often, from: at.random() * 7, high: 1 / (1 + i * 0.8) }
-  })
-  const land = (px, py) => {
-    const bx = px + 70 * Math.sin(py * 0.0041 + waves[0].from), by = py + 70 * Math.sin(px * 0.0037 + waves[1].from)
-    let sum = 0
-    for (const v of waves) sum += Math.sin(bx * v.x + by * v.y + v.from) * v.high
-    return sum
-  }
-
-  // How strong the lines are: 0 at the words, most at the top right and the bottom left
-  const strength = (px, py) => {
-    const words = Math.min(1, Math.max(0, (at.away(px, py) - 30) / 130))
-    const corner = Math.max(1 - Math.hypot(w - px, py) / (size * 1.1), 1 - Math.hypot(px, h - py) / (size * 0.9), 0)
-    return words * (0.3 + 0.7 * corner)
-  }
-
-  // Heights on a grid, then the lines where a height is crossed, sorted by strength into a few paths
-  const step = Math.max(6, 2.5 / scale), cols = Math.ceil(w / step) + 1, rows = Math.ceil(h / step) + 1
-  const high = new Float32Array(cols * rows)
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) high[r * cols + c] = land(c * step, r * step)
-  const gap = 0.17, shades = 5
-  const thin = Array.from({ length: shades }, () => new Path2D()), thick = Array.from({ length: shades }, () => new Path2D())
-  for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
-    const px = c * step, py = r * step, a = high[r * cols + c], b = high[r * cols + c + 1], d = high[(r + 1) * cols + c + 1], e = high[(r + 1) * cols + c]
-    const low = Math.ceil(Math.min(a, b, d, e) / gap), top = Math.floor(Math.max(a, b, d, e) / gap)
-    if (low > top) continue
-    const shade = Math.floor(strength(px, py) * (shades - 0.01))
-    if (shade < 1) continue
-    for (let k = low; k <= top; k++) {
-      const v = k * gap, on = []
-      if (a < v !== b < v) on.push([px + step * (v - a) / (b - a), py])
-      if (b < v !== d < v) on.push([px + step, py + step * (v - b) / (d - b)])
-      if (e < v !== d < v) on.push([px + step * (v - e) / (d - e), py + step])
-      if (a < v !== e < v) on.push([px, py + step * (v - a) / (e - a)])
-      const path = (k % 5 === 0 ? thick : thin)[shade]
-      for (let i = 0; i + 1 < on.length; i += 2) { path.moveTo(on[i][0], on[i][1]); path.lineTo(on[i + 1][0], on[i + 1][1]) }
+  // One fir: a stem of light and four tiers, added to a path
+  const fir = (path, px, py, high) => {
+    for (let i = 0; i < 4; i++) {
+      const top = py - high + i * high * 0.2, wide = high * (0.1 + i * 0.05)
+      path.moveTo(px, top)
+      path.lineTo(px + wide, top + high * 0.34)
+      path.lineTo(px - wide, top + high * 0.34)
+      path.closePath()
     }
   }
-  x.lineCap = "round"
-  for (let s = 1; s < shades; s++) {
-    x.strokeStyle = `rgba(96, 156, 176, ${0.1 + s * 0.13})`
-    x.lineWidth = Math.max(0.9, 0.6 / scale)
-    x.stroke(thin[s])
-    x.lineWidth = Math.max(1.9, 0.8 / scale)
-    x.stroke(thick[s])
+
+  // Ridges, one behind the other: each begins dark and ends in mist, so that the next one stands out from it
+  const rows = Math.ceil(h / 95) + 1
+  for (let r = 0; r < rows; r++) {
+    const near = r / (rows - 1), top = size * 0.2 + r * 95, high = 34 + near * 70
+    const wave = [at.random() * 7, at.random() * 7, 0.003 + at.random() * 0.002]
+    const line = (px) => top + 34 * Math.sin(px * wave[2] + wave[0]) + 14 * Math.sin(px * 0.011 + wave[1])
+    const ridge = new Path2D()
+    ridge.moveTo(0, h + 200)
+    for (let px = 0; px <= w + 20; px += 20) ridge.lineTo(px, line(px))
+    ridge.lineTo(w + 20, h + 200)
+    ridge.closePath()
+    for (let px = at.random() * 20; px < w + 20; px += high * (0.22 + at.random() * 0.4)) fir(ridge, px, line(px) + 8, high * (0.55 + at.random() * 0.6))
+    const tone = x.createLinearGradient(0, top - high, 0, top + 130)
+    tone.addColorStop(0, mix("#3c5661", "#0a1218", Math.min(1, near * 1.5)))
+    tone.addColorStop(1, mix("#6d8791", "#22343f", near))
+    x.fillStyle = tone
+    x.fill(ridge)
   }
 
-  // Accent: a few survey points, only where the lines are strong
-  x.lineWidth = 1.6
-  for (let i = 0; i < 60; i++) {
-    const px = at.random() * w, py = at.random() * h, luck = at.random()
-    if (strength(px, py) < 0.62 || at.near(px, py).far < 14) continue
-    x.strokeStyle = "#e8a15c"
-    x.globalAlpha = 0.5 + luck * 0.5
+  veil("#14212c")
+
+  // The hut: in the bottom band, between the small words
+  const hut = { x: w * 0.27, y: h - 26, s: 46 }
+  const shape = (color, points) => {
+    x.fillStyle = color
     x.beginPath()
-    x.moveTo(px - 5, py); x.lineTo(px + 5, py)
-    x.moveTo(px, py - 5); x.lineTo(px, py + 5)
-    x.stroke()
+    points.forEach(([px, py], i) => (i ? x.lineTo(hut.x + px * hut.s, hut.y + py * hut.s) : x.moveTo(hut.x + px * hut.s, hut.y + py * hut.s)))
+    x.closePath()
+    x.fill()
   }
-  x.globalAlpha = 1
-  return { accent: "#e8a15c" }
+  shape("#2a1d1b", [[-1, 0], [-1, -0.75], [1, -0.75], [1, 0]])
+  shape("#5b3a30", [[-1.25, -0.7], [-0.75, -1.45], [0.75, -1.45], [1.25, -0.7]])
+  shape("#ffc46b", [[-0.65, -0.2], [-0.65, -0.55], [-0.2, -0.55], [-0.2, -0.2]])
+  shape("#ffc46b", [[0.2, -0.2], [0.2, -0.55], [0.65, -0.55], [0.65, -0.2]])
+
+  function veil(tone) {
+    x.fillStyle = tone
+    for (const b of [at.title, ...at.foot]) for (let i = 18; i > 0; i--) {
+      x.globalAlpha = 0.02 + (18 - i) * 0.013
+      x.beginPath()
+      x.roundRect(b.x - i * 6, b.y - i * 5, b.w + i * 12, b.h + i * 10, i * 5 + 4)
+      x.fill()
+    }
+    x.globalAlpha = 1
+  }
+  return { accent: "#f08a4b" }
 }
 ```
 
-Asked: "something light with blocks". The idea: a floor of paper blocks that stand up towards the corners and lie flat under the words.
+Asked: "something light with blocks". A pattern: the unit is a paper block, it is laid as a floor, and it stands up towards the edges.
 
 ```js
 // Paper blocks
+// Seen: a floor of paper blocks, some in clay, that stand up in heaps
+// Colours: paper #f4efe5, sides #d8ccb8 and #b9a98f, clay #dd7a5c
+// Layers: the floor over everything, row by row from the back; the veil
+// Large: heaps at the top right, at the left and along the bottom
 function ground(x, at) {
   const { w, h, scale } = at, size = Math.min(w, h)
-
-  // Base: warm paper
-  x.fillStyle = "#f3eee4"
+  x.fillStyle = "#f4efe5"
   x.fillRect(0, 0, w, h)
 
-  // The colours of a block's three sides; the light comes from the top left
-  const plain = { top: "#faf6ee", left: "#ddd3c2", right: "#c6b9a4" }
-  const clay = { top: "#e2856a", left: "#c4654b", right: "#a34f39" }
+  // Three sides of a block; the light comes from the top left
+  const paper = { top: "#fdfaf3", left: "#d8ccb8", right: "#b9a98f" }
+  const clay = { top: "#e98f72", left: "#c9634a", right: "#9c4632" }
   const a = 34                                     // half a block's width
-  const peaks = Array.from({ length: 5 }, (_, i) => ({ x: (i % 2 ? 0.02 : 0.98) * w + (at.random() - 0.5) * size * 0.2, y: (i / 4) * h, r: size * (0.35 + at.random() * 0.3) }))
-
-  // How far a block stands up: by the peaks at both sides, and not near words
-  const rise = (px, py, luck) => {
-    const words = Math.min(1, Math.max(0, (Math.min(at.away(px, py), at.away(px, py - 90)) - 40) / 110))
-    let most = 0
-    for (const p of peaks) most = Math.max(most, 1 - Math.hypot(px - p.x, py - p.y) / p.r)
-    return words * most * (0.6 + 0.4 * luck)
-  }
   const side = (color, points) => {
     x.fillStyle = color
     x.beginPath()
@@ -178,28 +190,46 @@ function ground(x, at) {
     x.closePath()
     x.fill()
   }
-
-  // Row by row from the back, so that near blocks cover far ones
-  const rows = Math.ceil(h / (a / 2)) + 8, cols = Math.ceil(w / (a * 2)) + 2
-  x.lineWidth = Math.max(0.8, 0.5 / scale)
-  for (let r = 0; r < rows; r++) for (let c = -1; c < cols; c++) {
-    const px = c * a * 2 + (r % 2) * a, py = r * a / 2, luck = at.random(), pick = at.random(), up = rise(px, py, luck) * 105
-    if (up < 2) continue
-    const kind = pick > 0.93 && up > 22 ? clay : plain, y = py - up
-    x.globalAlpha = Math.min(1, up / 26)             // low ones melt into the paper: no hard end of the field
-    side(kind.left, [[px - a, y], [px, y + a / 2], [px, py + a / 2], [px - a, py]])
-    side(kind.right, [[px + a, y], [px, y + a / 2], [px, py + a / 2], [px + a, py]])
-    side(kind.top, [[px, y - a / 2], [px + a, y], [px, y + a / 2], [px - a, y]])
-    x.strokeStyle = "rgba(255, 255, 255, 0.7)"        // the edge that catches the light
+  const block = (px, py, up, of) => {
+    const y = py - up
+    side(of.left, [[px - a, y], [px, y + a / 2], [px, py + a / 2], [px - a, py]])
+    side(of.right, [[px + a, y], [px, y + a / 2], [px, py + a / 2], [px + a, py]])
+    side(of.top, [[px, y - a / 2], [px + a, y], [px, y + a / 2], [px - a, y]])
+    x.strokeStyle = "#ffffff"                      // the edge that catches the light
     x.beginPath()
     x.moveTo(px - a, y); x.lineTo(px, y + a / 2); x.lineTo(px + a, y)
     x.stroke()
   }
+
+  // Heaps: at the right, at the left, and so on down a tall picture
+  const heaps = [{ x: w * 0.93, y: size * 0.12, r: size * 0.42 }]
+  for (let y = size * 0.55, i = 0; y < h + size * 0.3; y += size * 0.5, i++) heaps.push({ x: (i % 2 ? 0.9 : 0.12) * w, y, r: size * (0.35 + at.random() * 0.2) })
+  heaps.push({ x: w * 0.42, y: h, r: size * 0.3 })
+  const heapAt = (px, py) => Math.max(0, ...heaps.map((p) => 1 - Math.hypot(px - p.x, py - p.y) / p.r))
+
+  // The floor: every block stands up a little, those in a heap up to 120 units
+  const rows = Math.ceil(h / (a / 2)) + 9, cols = Math.ceil(w / (a * 2)) + 2
+  x.lineWidth = Math.max(1.5, 0.6 / scale)
+  for (let r = 0; r < rows; r++) for (let c = -1; c < cols; c++) {
+    const px = c * a * 2 + (r % 2) * a, py = r * a / 2, heap = heapAt(px, py), luck = at.random()
+    block(px, py, 5 + luck * 12 + heap * (50 + luck * 70), at.random() < 0.02 + heap * 0.12 ? clay : paper)
+  }
+
+  // The veil of the first example, in paper
+  x.fillStyle = "#f4efe5"
+  for (const b of [at.title, ...at.foot]) for (let i = 18; i > 0; i--) {
+    x.globalAlpha = 0.02 + (18 - i) * 0.013
+    x.beginPath()
+    x.roundRect(b.x - i * 6, b.y - i * 5, b.w + i * 12, b.h + i * 10, i * 5 + 4)
+    x.fill()
+  }
   x.globalAlpha = 1
-  return { accent: "#c4654b" }
+  return { accent: "#c9634a" }
 }
 ```
 
 # Your answer
+
+Other instructions may stand beside these: a style, a skill, a way to work. Follow them in what you draw and how. The function, what `at` holds, what is there to use and the form of the answer stay as they are written here.
 
 One code block with the whole code and nothing else. Its first line is a comment with a name of one to three words for the picture, as in the examples. When you are asked for a change or told of a fault, answer in the form that is asked for there.

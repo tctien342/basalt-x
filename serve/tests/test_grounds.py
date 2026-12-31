@@ -12,6 +12,7 @@ from serve.grounds import check as checks
 from serve.grounds import grounds as module
 from serve.grounds.grounds import GUIDE, Grounds
 from serve.grounds.store import Store
+from serve.helper import Helper
 from serve.tests.test_compare import Held, Scripted, change
 
 CODE = "// Quiet harbour\nfunction ground(x, at) {\n  x.fillRect(0, 0, at.w, at.h)\n  x.stroke()\n}"
@@ -25,7 +26,9 @@ class Written(Scripted):
             self.addCleanup(setattr, module, name, getattr(module, name))
             setattr(module, name, value)
         self.httpd.say = lambda body: ("hmm", ANSWER, "stop")
-        self.grounds = None
+        self.grounds, self.helper = None, Helper()
+        self.helper.services.append(self.svc)
+        self.job = self.helper.job("compare-backgrounds", lambda: self.svc.model)
         self.fresh()
         self.addCleanup(lambda: self.grounds.close())
 
@@ -34,7 +37,7 @@ class Written(Scripted):
         if self.grounds is not None:
             self.grounds.close()
         self.center.followers.clear()
-        self.grounds = Grounds(Store(self.tmp), self.center, self.look)
+        self.grounds = Grounds(Store(self.tmp), self.center, self.look, self.job)
         if start:
             self.grounds.start()
 
@@ -55,8 +58,9 @@ class Written(Scripted):
         self.assertEqual((got["state"], got["name"], got["version"], got["look"]), ("waiting", "a harbour at dusk", None, False))
         got = self.over(got["id"])
         self.assertEqual((got["state"], got["name"], got["code"], got["look"], got["version"], got["mended"], got["written"], got["text"]), ("done", "Quiet harbour", CODE, True, 1, 0, 0, ""))
-        self.assertEqual({k: v for k, v in got["versions"][0].items() if k != "at"}, {"number": 1, "by": "model", "asked": "a harbour at dusk", "sound": True, "faults": [], "seen": False})
+        self.assertEqual({k: v for k, v in got["versions"][0].items() if k != "at"}, {"number": 1, "by": "model", "alias": "flash", "asked": "a harbour at dusk", "sound": True, "faults": [], "seen": False})
         body = self.httpd.asked[0]
+        self.assertEqual(sorted(body), ["messages", "model", "stream", "stream_options"])       # all else is the alias's own
         self.assertEqual((body["model"], body["messages"]), ("flash", [{"role": "system", "content": GUIDE.read_text()}, {"role": "user", "content": "a harbour at dusk"}]))
         got = self.over(self.grounds.add({"prompt": "x", "alias": "b", "name": "Mine"})["id"])
         self.assertEqual((got["name"], self.httpd.asked[1]["model"]), ("Mine", "b"))
@@ -65,6 +69,23 @@ class Written(Scripted):
         self.assertEqual(self.grounds.list()["seq"], rows["seq"])
         self.grounds.save(got["id"], {"name": "Yours"})
         self.assertEqual((self.grounds.list()["seq"], self.grounds.get(got["id"])["versions"][1:]), (rows["seq"] + 1, []))
+
+    def test_the_chosen_alias_writes(self):
+        self.helper.save({"jobs": {"compare-backgrounds": "a"}})
+        rows = self.grounds.list()
+        self.assertEqual((rows["alias"], rows["writer"], rows["missing"]), ("a", "a", None))
+        one = self.over(self.grounds.add({"prompt": "x"})["id"])
+        self.assertEqual((one["alias"], one["writer"], one["versions"][0]["alias"], self.helper.shown()["jobs"][0]["last"]["by"]), (None, "a", "a", "a"))
+        self.grounds.save(one["id"], {"alias": "b"})
+        self.grounds.change(one["id"], {"prompt": "y"})
+        self.assertEqual((self.over(one["id"])["versions"][1]["alias"], self.httpd.asked[-1]["model"]), ("b", "b"))
+        del self.names["a"], self.names["b"]                                    # both are gone: the base model, and it is said
+        self.assertEqual([self.grounds.get(one["id"])[k] for k in ("alias", "writer", "missing")], ["b", "flash", "b"])
+        self.assertEqual([self.grounds.list()[k] for k in ("alias", "writer", "missing")], ["a", "flash", "a"])
+        self.grounds.change(one["id"], {"prompt": "z"})
+        self.assertEqual((self.over(one["id"])["state"], self.httpd.asked[-1]["model"]), ("done", "flash"))
+        with self.assertRaises(module.Invalid):
+            self.helper.save({"jobs": {"compare-backgrounds": "@helper"}})
 
     def test_a_change_is_asked_for_as_a_patch(self):
         ident = self.over(self.grounds.add({"prompt": "a harbour"})["id"])["id"]
