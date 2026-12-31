@@ -1,0 +1,1 @@
+export{r as SETTING_TEXT}from"./settings-text-BStSCJ_M.js";
