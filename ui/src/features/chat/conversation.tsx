@@ -58,7 +58,9 @@ export function Conversation({ compact = false }: { compact?: boolean }) {
   // one that waited goes to its place without a jump
   const question = useChat((s) => s.messages.findLast((m) => m.role === "user" && !m.meta?.waited))
   const { scroller, content, away, jump, onScroll, hold } = useFollow(!empty)
-  useLayoutEffect(jump, [question, jump])
+  // not when the page is only shown again: it stands where it was left
+  const asked = useRef<typeof question>(undefined)
+  useLayoutEffect(() => { if (!question || asked.current !== question) jump(); asked.current = question }, [question, jump])
   return (
     <div className="relative min-h-0 flex-1">
       <div ref={scroller} tabIndex={-1} onScroll={onScroll} onClickCapture={hold} data-busy={busy || undefined} className={cn("chat-scroll h-full overflow-y-auto outline-none", compact ? "px-3.5" : "-mx-4 px-4")}>

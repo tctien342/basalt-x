@@ -7,36 +7,37 @@ export interface View {
   /** Other words that find it in Go to, such as the name it had before. */ also?: string
   /** What is opened from it stands under this address and has a head of its own (one alias, one skill). */ detail?: string
   /** From 1024 px on its list stands beside what is open, so the head of the page stays there too. */ beside?: boolean
+  /** It stays as it was left while another page is open (`kept.tsx`). For lists and figures; not for what holds unsaved text, a stream or a canvas in use. */ kept?: boolean
 }
-export interface NavEntry { to: string; label: string; icon: ReactNode; also?: string; views?: readonly View[] }
+export interface NavEntry { to: string; label: string; icon: ReactNode; also?: string; views?: readonly View[]; /** As for a view, for one without views. */ kept?: boolean }
 export interface Area { label?: string; entries: readonly NavEntry[] }
 
 /** The one list behind the menu, the phone bar, the views of a page, the title of the window and Go to. */
 export const AREAS: readonly Area[] = [
   { entries: [{ to: "/", label: "Overview", icon: <IconLayoutDashboard /> }] },
   { label: "Use", entries: [
-    { to: "/chat", label: "Chat", icon: <IconMessageCircle /> },
+    { to: "/chat", label: "Chat", kept: true, icon: <IconMessageCircle /> },
     { to: "/compare", label: "Comparison", icon: <IconColumns3 />, also: "comparison compare aliases" },
   ] },
   { label: "Build", entries: [
     { to: "/models", label: "Models", icon: <IconStack2 />, views: [
-      { to: "/models", label: "Aliases", detail: "/models/aliases/" },
-      { to: "/models/adapters", label: "Adapters", also: "lora" },
+      { to: "/models", label: "Aliases", kept: true, detail: "/models/aliases/" },
+      { to: "/models/adapters", label: "Adapters", kept: true, also: "lora" },
       { to: "/models/training", label: "Training", detail: "/models/training/" },
     ] },
     { to: "/thinking", label: "Prompting", icon: <IconBulb />, views: [
-      { to: "/thinking", label: "Thinking", also: "thinking studio templates", detail: "/thinking/" },
+      { to: "/thinking", label: "Thinking", kept: true, also: "thinking studio templates", detail: "/thinking/" },
       { to: "/templates", label: "Chat templates", also: "template studio jinja", detail: "/templates/", beside: true },
     ] },
     { to: "/tools", label: "Tools", icon: <IconTool />, views: [
-      { to: "/tools", label: "Tools", detail: "/tools/" },
-      { to: "/skills", label: "Skills", also: "skill studio", detail: "/skills/" },
-      { to: "/tools/runs", label: "Runs", also: "tool runs" },
+      { to: "/tools", label: "Tools", kept: true, detail: "/tools/" },
+      { to: "/skills", label: "Skills", kept: true, also: "skill studio", detail: "/skills/" },
+      { to: "/tools/runs", label: "Runs", kept: true, also: "tool runs" },
       { to: "/tools/shared", label: "Shared state", also: "shared state of the tools" },
     ] },
     { to: "/notes", label: "Knowledge", icon: <IconBook2 />, views: [
       { to: "/notes", label: "Notes" },
-      { to: "/knowledge", label: "Sources", also: "knowledge packs documentation", detail: "/knowledge/" },
+      { to: "/knowledge", label: "Sources", kept: true, also: "knowledge packs documentation", detail: "/knowledge/" },
     ] },
   ] },
   { label: "Run", entries: [
@@ -46,10 +47,10 @@ export const AREAS: readonly Area[] = [
     ] },
     { to: "/engine", label: "Engine", icon: <IconAdjustmentsHorizontal />, views: [
       { to: "/engine", label: "Control" },
-      { to: "/engine/settings", label: "Settings" },
-      { to: "/engine/cache", label: "Cache", also: "cache prune" },
-      { to: "/engine/benchmark", label: "Benchmark" },
-      { to: "/engine/profile", label: "Profile" },
+      { to: "/engine/settings", label: "Settings", kept: true },
+      { to: "/engine/cache", label: "Cache", kept: true, also: "cache prune" },
+      { to: "/engine/benchmark", label: "Benchmark", kept: true },
+      { to: "/engine/profile", label: "Profile", kept: true },
       { to: "/engine/log", label: "Log" },
     ] },
   ] },

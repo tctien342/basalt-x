@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from "react-router"
 import { IconArrowLeft, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRefresh, IconSchool } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
+import { OrTheList } from "@/app/last"
 import { Page } from "@/app/page"
 import { Button } from "@/components/ui/button"
 import { TimeChart } from "@/components/ui/chart"
@@ -46,7 +47,7 @@ function JobPage({ id }: { id: string }) {
     return (
       <Page title="Training">
         <Back />
-        {isMissing(feed.error) ? <Panel><Empty icon={<IconSchool />} title="There is no such job">It may have been deleted.</Empty></Panel>
+        {isMissing(feed.error) ? <Panel><Empty icon={<IconSchool />} title="There is no such job"><OrTheList />It may have been deleted.</Empty></Panel>
           : feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the job: {errorText(feed.error)}</ErrorNote>
             : <div className="grid gap-4" aria-busy="true"><Skeleton className="h-28" /><Skeleton className="h-72" /></div>}
       </Page>

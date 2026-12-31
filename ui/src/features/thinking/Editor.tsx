@@ -5,6 +5,7 @@ import { IconArrowDown, IconArrowLeft, IconArrowUp, IconChevronRight, IconCopyPl
 import { cn } from "cn"
 
 import { ApiError } from "@/api/client"
+import { OrTheList } from "@/app/last"
 import { Page } from "@/app/page"
 import { Outcome, Progress, Rows } from "@/components/motion"
 import { Button, IconButton } from "@/components/ui/button"
@@ -29,7 +30,7 @@ const NEW = EMPTY()
 
 export function Editor({ name, data, put }: { name: string; data: ThinkData; put: Put }) {
   const row = data.templates.find((t) => t.name === name), drafts = useDrafts()
-  if (name !== "new" && !row && !drafts[name]) return <Page title={name} note={toList}><Panel><Empty title="There is no template with this name" action={<Link to="/thinking" className="underline underline-offset-3">Back to all templates</Link>}>It may have been deleted.</Empty></Panel></Page>
+  if (name !== "new" && !row && !drafts[name]) return <Page title={name} note={toList}><Panel><Empty title="There is no template with this name" action={<Link to="/thinking" className="underline underline-offset-3">Back to all templates</Link>}><OrTheList />It may have been deleted.</Empty></Panel></Page>
   return <Form name={name} row={row} data={data} put={put} />
 }
 

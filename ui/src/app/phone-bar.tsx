@@ -8,6 +8,7 @@ import { Glider } from "@/components/motion"
 import { Comes } from "@/components/motion/comes"
 import { IconButton } from "@/components/ui/button"
 import { Scrim } from "@/components/ui/overlay"
+import { LED } from "./last"
 import { AREAS, type NavEntry } from "./routes"
 
 /** What stands in the bar itself; everything else is behind More, in the areas of the menu. */
@@ -18,13 +19,13 @@ const REST = AREAS.map((a) => ({ label: a.label, entries: a.entries.filter((n) =
 const cell = (on: boolean) => cn("relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs [&_svg]:size-5.5", on ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")
 
 /** The menu of a phone, at the foot of the window. */
-export function PhoneBar({ here, running }: { here: NavEntry | undefined; running: number }) {
+export function PhoneBar({ here, running, whereTo }: { here: NavEntry | undefined; running: number; whereTo(n: NavEntry): string }) {
   const [open, setOpen] = useState(false), behind = !!here && !BAR.includes(here)
   return (
     <nav aria-label="Pages" className="relative flex shrink-0 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden">
       <Glider className="before:absolute before:inset-x-4 before:top-0 before:h-0.5 before:bg-ember" />
       {BAR.map((n) => (
-        <Link key={n.to} to={n.to} data-on={n === here ? "" : undefined} aria-current={n === here ? "page" : undefined} className={cell(n === here)}>
+        <Link key={n.to} to={whereTo(n)} state={LED} data-on={n === here ? "" : undefined} aria-current={n === here ? "page" : undefined} className={cell(n === here)}>
           {n.icon}{n.label}
           {n.to === "/requests" && running ? <span className="num absolute top-1.5 left-1/2 ml-3 text-xs font-semibold text-ember" aria-label={`${running} running`}>{running}</span> : null}
         </Link>
@@ -40,7 +41,7 @@ export function PhoneBar({ here, running }: { here: NavEntry | undefined; runnin
               <section key={a.label} aria-label={a.label} className="mt-2 border-t border-line pt-2 first-of-type:border-0 first-of-type:pt-0">
                 <h3 className="px-3 py-1 text-xs text-fg-3">{a.label}</h3>
                 {a.entries.map((n) => (
-                  <Link key={n.to} to={n.to} onClick={() => setOpen(false)} aria-current={n === here ? "page" : undefined} className={cn("flex min-h-12 items-center gap-3 rounded-md px-3 py-1.5 [&_svg]:size-5 [&_svg]:shrink-0", n === here ? "bg-raised [&_svg]:text-ember" : "[&_svg]:text-fg-3")}>
+                  <Link key={n.to} to={whereTo(n)} state={LED} onClick={() => setOpen(false)} aria-current={n === here ? "page" : undefined} className={cn("flex min-h-12 items-center gap-3 rounded-md px-3 py-1.5 [&_svg]:size-5 [&_svg]:shrink-0", n === here ? "bg-raised [&_svg]:text-ember" : "[&_svg]:text-fg-3")}>
                     {n.icon}
                     <span className="min-w-0"><span className="block font-medium">{n.label}</span>{n.views ? <span className="block text-sm text-fg-3">{n.views.map((v) => v.label).join(", ")}</span> : null}</span>
                   </Link>

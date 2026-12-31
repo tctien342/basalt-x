@@ -19,6 +19,7 @@ import { watchSystemTheme } from "@/lib/theme"
 import { perf } from "@/lib/perf"
 import { Backdrop } from "@/scene/backdrop"
 import { EngineProvider, engineState, markState, useEngine } from "./engine"
+import { LED, useLastPlaces } from "./last"
 import { LockScreen } from "./lock"
 import { Palette } from "./palette"
 import { PerfPanel } from "./perf-panel"
@@ -36,6 +37,7 @@ function Frame() {
   useEffect(watchHidden, [])
   useEffect(watchSoft, [])
   const here = placeOf(pathname)?.entry, state = engineState(engine), mark = markState(engine), rate = engine.frame?.live.state === "generating" ? engine.frame.live.tok_s : null
+  const whereTo = useLastPlaces()
   useEffect(() => { document.title = titleOf(pathname) }, [pathname])
   const roomy = useMediaQuery("(min-width: 80rem)"), [chosen, setChosen] = useState(getSidebar), open = chosen ?? roomy
   const toggle = () => { setChosen(!open); setSidebar(!open) }
@@ -57,7 +59,7 @@ function Frame() {
               {area.entries.map((n) => {
                 const on = n === here
                 return (
-                  <Link key={n.to} to={n.to} data-on={on ? "" : undefined} aria-current={on ? "page" : undefined} aria-label={n.label} title={open ? undefined : n.label}
+                  <Link key={n.to} to={whereTo(n)} state={LED} data-on={on ? "" : undefined} aria-current={on ? "page" : undefined} aria-label={n.label} title={open ? undefined : n.label}
                     className={cn("relative flex h-9 items-center gap-3 rounded-md px-2.5 font-medium transition-colors [&_svg]:size-5 [&_svg]:shrink-0", on ? "text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
                     {n.icon}{open ? <span className="flex-1">{n.label}</span> : null}
                     {n.to === "/requests" && active ? <span className={cn("num text-ember", open ? "text-sm" : "absolute top-0 right-0.5 text-xs font-semibold")} aria-label={`${active} running`}>{active}</span> : null}
@@ -93,9 +95,9 @@ function Frame() {
 
       <main id="main" tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto outline-none"><Outlet /></main>
 
-      <PhoneBar here={here} running={active} />
+      <PhoneBar here={here} running={active} whereTo={whereTo} />
 
-      <Palette open={palette} onOpenChange={setPalette} />
+      <Palette open={palette} onOpenChange={setPalette} whereTo={whereTo} />
       <LockScreen />
       <Toaster />
     </div>
