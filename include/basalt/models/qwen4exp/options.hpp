@@ -83,7 +83,6 @@ struct Options : CommonOptions {
     std::string q2_experts;
     double q2_cache_gib = model::flag_default::q2_cache_gib;
     double q2_score = model::flag_default::q2_score;
-    int q2_draft_cost = model::flag_default::q2_draft_cost;   ///< 1: a request that uses them drafts by the measured cost of a row (DraftRule, DraftCost)
     /// Capture each layer as THREE graphs and time them from outside the capture, which is the only
     /// valid way to get a per-stage table on the real graph.  Prints and exits; it is a measurement, not a run.
     bool gpu_stages = false;

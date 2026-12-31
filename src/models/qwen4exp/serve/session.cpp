@@ -669,11 +669,6 @@ Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, const Dr
 int Session::own_window(const float* chance, int n) const {
     const int cap = (e_.df_on || e_.dm_on) ? e_.S : e_.S_mtp;
     if (solo_now() && e_.solo_rule_on_ && !e_.df_on && !e_.dm_on) return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
-    if (solo_now() && e_.solo_q2_ > 0 && !e_.df_on && !e_.dm_on) {
-        int T = 1;
-        while (T - 1 < n && T < cap && basalt::core::draft_keep(e_.solo_cum_.table, chance, T - 1, e_.q2_th_)) ++T;
-        return e_.solo_longer_ ? std::min({T + 1, n + 1, cap}) : T;
-    }
     int T = 1;
     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
     // DMTP has already paid for both T1 and the parallel block. Keep more of that block when the extra verification

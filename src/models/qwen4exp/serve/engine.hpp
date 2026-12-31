@@ -841,19 +841,6 @@ private:
     bool solo_skip_on_ = false;   // mtp_skip: a round makes no drafts when the rule expects none to pay
     bool solo_skipped_ = false;   // the last solo round made none (its rows wait in the drafter's store)
     basalt::core::DraftRuleAdapt solo_rule_{};
-    // replies whose light misses come from Q2_0 copies pay another price for a row: the same rule on times of their own, one a setting (q2miss 1, 2)
-    basalt::core::DraftRuleAdapt q2_rules_[2]{};
-    int solo_q2_ = 0;          // the setting the running solo reply drafts by (0: not by a measured cost)
-    double q2_tokens_[2] = {}, q2_ms_[2] = {};   // the same rounds' kept tokens and time, decayed
-    float q2_th_ = 0.0f;       // the running solo reply's threshold by that price
-    bool solo_longer_ = false; // this round's window takes one draft more than the rule, so that longer windows stay measured
-    int64_t solo_rounds_ = 0;
-    static constexpr int kLongerEvery = 64;
-    int q2_priced(int b) {   // (3: a prompt's rows, which draft nothing)
-        const int own = o.q2_draft_cost != 0 && q2_.on() ? stage_state(0, b >= 0 ? b : 0).q2miss : 0;
-        return own < 3 ? own : 0;
-    }
-    basalt::core::DraftRuleAdapt& rule_now() { return solo_q2_ > 0 ? q2_rules_[solo_q2_ - 1] : solo_rule_; }
     struct Q2Windows { int64_t windows = 0, drafts = 0, kept = 0; basalt::core::Q2Experts::Stats at; } q2w_{};   // since the last log line
     void q2_note(int b, int drafts, int kept, float threshold);
     /// Performance mode for short prompts, around the prompt path's read of one part: its missed experts come from their Q2_0 copies, which stay as

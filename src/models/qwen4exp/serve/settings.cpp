@@ -110,13 +110,6 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                        .min = 0, .max = 1, .step = 0.05, .real = true,
                        .get = [&e] { return e.q2_.score; },
                        .set = [&e](double v) { e.q2_.score = v; return std::string(); }});
-    if (e.q2_.on())
-        out.push_back({.key = "q2-draft-cost", .group = "draft", .label = "Draft length with 2-bit copies",
-                       .help = "How many drafts a window takes for a reply that uses 2-bit copies and runs alone: 1 by what a drafted token was measured to cost with them, "
-                               "0 by the usual rule, made for misses at full weight.",
-                       .get = [&e] { return (double) e.o.q2_draft_cost; },
-                       .set = [&e](double v) { e.o.q2_draft_cost = (int) v; return std::string(); },
-                       .choices = {0, 1}});
     // the MTP's window: its draft graphs and the verifier were captured for the start's length, so shorter only
     if (e.mtp_on && !e.df_on && !e.dm_on && e.S_mtp > 2)
         out.push_back({.key = "mtp-max-t", .group = "draft", .label = "Draft window",

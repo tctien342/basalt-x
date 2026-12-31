@@ -108,10 +108,7 @@ served ([running](../running.md)).
 Which experts have a copy is decided by how often a reply that takes copies missed them, times the CPU time a copy saves for their format (an IQ3_XXS
 expert saves about twice what an IQ4_XS one does). Replies that take no copies change nothing in that ranking.
 
-While such a request runs alone, `q2-draft-cost` 1 keeps a draft while the chance that it is accepted pays for the time a row was measured to add, at the
-tokens a millisecond of now, with times of their own for `drafts` and `all`; one window in 64 takes a draft more so that longer ones stay measured.
-0 keeps the usual rule, which windows shared by several requests always use. `basalt q2` in the log says every 256 windows how much was light, how
-much came from copies and how the drafts paid.
+`basalt q2` in the log says every 256 windows how much was light, how much came from copies and how many drafts were made and kept.
 
 Flash-Next IQ4_XS on two RTX 5060 Ti and two Xeon E5-2683 v4, 24 GiB of copies (four kinds of reply and four at once, tokens a second added up; median
 of three in turn): off 422, `drafts` 436, `all` 457 (450 with the usual drafting rule), quality mode `performance` 451. With 8 GiB about 38 % of the

@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 fdf2936a42c3d5ac2a3b6a25a4071dc7fb5a77e1e1e2f813b3ad29be9d47c329
+// table sha256 bbd117e48008ca41a1c77f19ecf2456a9e2e40f9b3134af2f749edf24d97b92a
 // models sha256 8da994fe0592292e7c7495e7cb43c620003b2486c91f23dd4f61484972a11b07
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -139,7 +139,6 @@ BASALT_FLAG(prompt_cache, "--prompt-cache", Int, true, false, 0x0, 0x7ff, 0, "",
 BASALT_FLAG(prompt_cache_every, "--prompt-cache-every", I64, false, false, 0x401, 0x7ff, 0, "", "", "basalt")
 BASALT_FLAG(prompt_cache_root, "--prompt-cache-root", I64, true, false, 0x0, 0x7ff, 0, "", "", "basalt")
 BASALT_FLAG(q2_cache_gib, "--q2-cache-gib", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
-BASALT_FLAG(q2_draft_cost, "--q2-draft-cost", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(q2_experts, "--q2-experts", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(q2_score, "--q2-score", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(ram_reserve_mib, "--ram-reserve-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
