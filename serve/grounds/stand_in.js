@@ -125,19 +125,20 @@ var ground$begin = (() => {
 
   const dice = (seed) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 } }
   const off = (b, x, y) => Math.hypot(Math.max(b.x - x, 0, x - b.x - b.w), Math.max(b.y - y, 0, y - b.y - b.h))
+  /** As the page's `demo` and `tall` (ground.ts) stand: three cards with the sheet in the free place, or four with the sheet under them. */
   function places(w, h, scale, seed) {
-    const wide = w > 1200, edge = 64, title = { x: edge, y: 52, w: w * 0.6, h: 96 }, foot = [{ x: edge, y: h - 58, w: 420, h: 26 }, { x: w - edge - 300, y: h - 58, w: 300, h: 26 }], cards = []
-    const cols = wide ? 3 : 2, many = wide ? 3 : 4, rows = many / cols, gap = 24, cw = (w - 2 * edge - (cols - 1) * gap) / cols, ch = (h - 190 - 90 - (rows - 1) * gap) / rows
-    for (let i = 0; i < many; i++) cards.push({ x: edge + (i % cols) * (cw + gap), y: 190 + Math.floor(i / cols) * (ch + gap), w: cw, h: ch, hue: ["#e8a15c", "#5fa8d3", "#7bc47f", "#c58bd6"][i] })
-    const words = [title, ...foot]
-    return { w, h, scale, seed, random: dice(seed), title, foot, cards, away: (x, y) => Math.min(...words.map((b) => off(b, x, y))),
+    const wide = w > 1200, edge = wide ? 44 : 40, many = wide ? 3 : 4, gap = 30, cw = (w - 2 * edge - gap) / 2, ch = (h - edge - (wide ? 104 : 330) - gap) / 2, cards = []
+    for (let i = 0; i < many; i++) cards.push({ x: edge + (i % 2) * (cw + gap), y: edge + Math.floor(i / 2) * (ch + gap), w: cw, h: ch, hue: ["#5179ea", "#ee8434", "#3fa65c", "#dc5db4"][i] })
+    const title = wide ? { x: edge + cw + gap, y: h - 198, w: cw, h: 94 } : { x: edge, y: h - 306, w: w - 2 * edge, h: 130 }
+    const foot = wide ? [{ x: 44, y: h - 66, w: 122, h: 24 }, { x: 1300, y: h - 62, w: 256, h: 20 }] : [{ x: 40, y: h - 70, w: 166, h: 33 }, { x: 811, y: h - 63, w: 349, h: 27 }]
+    return { w, h, scale, seed, random: dice(seed), title, foot, cards, away: (x, y) => Math.min(...foot.map((b) => off(b, x, y))),
       near(x, y) { let best = { far: Infinity, card: 0 }; cards.forEach((b, i) => { const far = off(b, x, y); if (far < best.far) best = { far, card: i } }); return best } }
   }
 
   Object.assign(globalThis, { Path2D: Path2DStand, OffscreenCanvas: OffscreenCanvasStand, ImageData: ImageDataStand, Date: DateStand })
   try { performance.now = () => ++ticks * 997 } catch { /* then it stays */ }
   // the first two are the same but for the moment: they must ask for the same. All in one go: the page has loaded when they are over
-  const RUNS = [[1600, 900, 0.2, 7], [1600, 900, 0.2, 7], [1600, 900, 2, 7], [1200, 1500, 1, 11], [1200, 6000, 1, 12]]
+  const RUNS = [[1600, 1000, 0.2, 7], [1600, 1000, 0.2, 7], [1600, 1000, 2, 7], [1200, 1400, 1, 11], [1600, 6000, 1, 12]]
   function run(make, i) {
     const [w, h, scale, seed] = RUNS[i], at = places(w, h, scale, seed), canvas = { width: Math.round(w * scale), height: Math.round(h * scale) }, { x, seen } = context(canvas, [scale, 0, 0, scale, 0, 0]), began = clock()
     const tell = (what) => say("basalt-touched " + JSON.stringify({ run: i, w, h, ms: Math.round(clock() - began), read, ...what }))

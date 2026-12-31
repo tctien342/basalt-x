@@ -55,7 +55,7 @@ class Check:
         if seen is not None and seen["hangs"]:          # all together or one of them? Only one drawing that has no end is a fault for sure
             seen = look(f", {LARGE}")
             if seen is not None and seen["hangs"]:
-                return False, [fault("time", "It works on and on: one drawing of 3200 x 1800 pixels took more than 5 seconds without an end. Aim for less than one, and give every loop an end")]
+                return False, [fault("time", "It works on and on: one drawing of 3200 x 2000 pixels took more than 5 seconds without an end. Aim for less than one, and give every loop an end")]
         if seen is None:
             return None, []
         for e in seen["errors"]:

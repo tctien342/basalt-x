@@ -319,7 +319,7 @@ class Browser(unittest.TestCase):
         from serve.compare.check import Checker
         check, function = checks.Check(Checker(os.environ["BASALT_SANDBOX_VENV"], os.environ["BASALT_BROWSER"])), "function ground(x, at) {{\n{}\n}}".format
         cases = {function(self.BASE + k): v for k, v in self.CASES.items()}
-        cases |= {function(""): ("empty", None), function('x.fillStyle = "#123"; x.fillRect(0, 0, at.w, at.h)'): ("empty", None), function("x.fillRect(0, 0, 1600, 900); x.fillRect(5, 5, 5, 5)"): ("holes", None), "let other": ("none", None)}
+        cases |= {function(""): ("empty", None), function('x.fillStyle = "#123"; x.fillRect(0, 0, at.w, at.h)'): ("empty", None), function("x.fillRect(0, 0, 1600, 1000); x.fillRect(5, 5, 5, 5)"): ("holes", None), "let other": ("none", None)}
         cases |= dict.fromkeys(re.findall(r"```js\n(.*?)```", GUIDE.read_text(), re.S))      # the guide's examples keep its rules
         self.assertEqual(len(cases), len(self.CASES) + 6)
         got, left = {}, list(cases)
