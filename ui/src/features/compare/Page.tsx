@@ -33,12 +33,13 @@ export function Page({ source, writing, kind, width, title, zoom = 1, large = fa
     eye.observe(box.current!)
     return () => { eye.disconnect(); runner.leave(id) }
   }, [id])
+  // also when it begins or ends to run: one that has no picture yet gets it then, and does not leave an empty card when another is run
   useEffect(() => {
     if (!key || !near) return
     const stop = new AbortController()
     picture(source, kind, width, stop.signal).catch(() => { /* not wanted any more */ })
     return () => stop.abort(new Error("away"))
-  }, [key, near, source, kind, width])
+  }, [key, near, source, kind, width, runs])
   const some = grown || seen || live
   useEffect(() => { if (some) onSeen() }, [some, onSeen])
   const whole = !!key
