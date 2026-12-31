@@ -19,8 +19,8 @@ def parse_args(description):
     ap = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sections-from", metavar="PACK.basalt",
                     help="with --checkpoint or --gguf: the drafter and vision projector come from this .basalt; everything "
-                         "else from the checkpoint or the GGUF. With a qwen4 --checkpoint of another layer count only the "
-                         "drafter does (Agnes-3.1-Pro with Flash-Next's draft layer)")
+                         "else from the checkpoint or the GGUF. For a qwen4 model of another layer count only the drafter "
+                         "does (Agnes-3.1-Pro with Flash-Next's draft layer): a GGUF then has its own --mmproj, or --no-vision")
     ap.add_argument("--gguf", action="append", metavar="FILE",
                     help="the model's GGUF: shard 1 of a split model (the others are found beside it), or repeat per shard")
     ap.add_argument("--mmproj", help="vision projector GGUF (required unless --no-vision)")
@@ -109,7 +109,10 @@ def parse_args(description):
     ap.add_argument("--chat-template", metavar="FILE",
                     help="with --exl3: FILE becomes the pack's chat template instead of --sections-from's")
     ap.add_argument("--ngram-from-base", action="store_true",
-                    help="with --exl3: the n-gram table is BASE's even when DIR holds ngram_embedding.safetensors")
+                    help="with --exl3: the n-gram table is BASE's even when DIR holds ngram_embedding.safetensors; with --gguf: "
+                         "BASE's in place of the GGUF's, compared with it, and the shard that holds only the table may be missing")
+    ap.add_argument("--rope-yarn", metavar="FACTOR:CONTEXT",
+                    help="with a qwen4exp --gguf that lost its model's YaRN keys (Agnes-3.1-Pro: 4:262144): write them into the pack")
     ap.add_argument("--workers", type=int, default=16, help="with --checkpoint or --exl3: converter processes")
     ap.add_argument("--drafter", metavar="DIR", help="with a qwen35 --checkpoint: a DFlash 2 block drafter (z-lab's "
                     "DFlash2DraftModel safetensors and config.json) added as dflash.* tensors; with a gemma4 "
@@ -150,8 +153,10 @@ def parse_args(description):
         model_type = checkpoint_model_type(Path(a.checkpoint))
         if model_type not in Q4.TEXT_TYPES or model_type in Q4.DENSE_TYPES:
             ap.error("--no-checkpoint-mtp needs a Qwen4 MoE checkpoint")
-    if a.ngram_from_base and not a.exl3:
-        ap.error("--ngram-from-base needs --exl3")
+    if a.ngram_from_base and not a.exl3 and not (a.gguf and a.sections_from):
+        ap.error("--ngram-from-base needs --exl3, or --gguf with --sections-from")
+    if a.rope_yarn and not a.gguf:
+        ap.error("--rope-yarn needs --gguf")
     if a.exl3 and (a.verify or a.dspark or a.dfly or a.dmtp or a.into or a.undo_dir or a.roll_back or a.requant_dense_q6k
                    or a.experts_mxfp8 or a.mlp_nvfp4 or a.dense_q6k):
         ap.error("--exl3 takes --sections-from, --out, --dense-q8-0, --chat-template, --ngram-from-base, --name, "

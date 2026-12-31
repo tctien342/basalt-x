@@ -3,25 +3,34 @@
 [Agnes-AI/Agnes-3.1-Pro](https://huggingface.co/Agnes-AI/Agnes-3.1-Pro) is [Flash-Next](qwen38-flash-next.md) fine-tuned, with layers 20 to 23
 written out three times: 56 layers where Flash-Next has 48, every width the same. It runs on Flash-Next's code and kernels (`qwen4exp`).
 
-**Nothing here has run on the released weights yet.** The converter, the chat template and the RoPE are tested on small models with random weights.
+**Nothing here has run on the released weights yet.** The converter, the chat template and the RoPE are tested on small models with random weights,
+and the converter's plan on a GGUF header of the real size.
 
 ## Pack
 
+From a GGUF (its first shard; llama.cpp's names, as Flash-Next's GGUFs have them), with the MTP drafter of a Flash-Next pack:
+
 ```sh
-python3 tools/convert/convert.py --checkpoint Agnes-3.1-Pro --name "Agnes-3.1-Pro NVFP4-DQ8" --out Agnes-3.1-Pro-NVFP4-DQ8.basalt
+python3 tools/convert/convert.py --gguf Agnes-3.1-Pro-Q4_K_M-00001-of-00004.gguf --mmproj mmproj.gguf \
+    --sections-from Qwen3.8-FN-NVFP4-DQ8.basalt --out Agnes-3.1-Pro-Q4_K_M.basalt      # --dry-run first: the sections and sizes, nothing written
 ```
 
-- The checkpoint is a 396 GB download. The pack is estimated at 145 GB.
-- The release has no draft layer. `basalt serve` runs such a pack with `--spec 0`, one token per window.
-- `--sections-from Qwen3.8-FN-NVFP4-DQ8.basalt` puts Flash-Next's MTP drafter into the pack, and nothing else of that file. How many of its drafts
-  this model accepts is not measured. A drafter changes the speed, not the text.
+- Of a pack with another layer count only the drafter is taken, so the vision tower is this model's own `--mmproj` (or `--no-vision`). How many of
+  Flash-Next's drafts this model accepts is not measured; a drafter changes the speed, not the text. Without `--sections-from` there is none: `--spec 0`.
+- `--ngram-from-base` takes the n-gram table from that pack too (samples of the two models' tables were the same). A table in the GGUF is compared with it
+  first, by SHA-256 or, when the types differ, by the values of 4,096 rows; another table is refused. The shard that holds only the table need not be there.
+- A GGUF under another architecture name is read as `qwen4exp` when its keys have exactly Flash-Next's widths, else refused.
+- Without YaRN keys a 56-layer GGUF is refused: its writer dropped them. `--rope-yarn 4:262144` writes them into the pack.
+- `--verify PACK --gguf ...` reads the pack back against the GGUF.
+
+The released safetensors convert as well (`--checkpoint DIR --dense-q8-0`, with or without `--sections-from`): a 396 GB download, a pack of about 145 GB.
 
 `basalt serve` fills the experts' VRAM from an expert profile, and none is shipped for this model. Make the first one from Flash-Next's, and let the
 server learn its own from there:
 
 ```sh
 python3 tools/agnes_profile.py data/profiles/qwen4exp-48x512.prof agnes-56x512.prof
-basalt serve Agnes-3.1-Pro-NVFP4-DQ8.basalt --spec 0 --kv int8 --expert-profile agnes-56x512.prof --expert-profile-save agnes-learned-56x512.prof
+basalt serve Agnes-3.1-Pro-Q4_K_M.basalt --spec 0 --kv int8 --expert-profile agnes-56x512.prof --expert-profile-save agnes-learned-56x512.prof
 ```
 
 ## Architecture
