@@ -11,7 +11,8 @@ one knowledge pack. On with `--train`; its files are in `<train path>/knowledge/
   `../github.py` to `api.github.com` (dropped when a redirect leaves the host).
 - `../github.py`: GitHub for this folder and the skills library. A check of an unchanged folder is one request, a changed one three (commit, file list, licence); files come from
   raw.githubusercontent.com, which counts for no limit. At the limit nothing is asked until it is over (`limit` of the check), and the source is due then.
-- `listing.py`: the pages behind a link. A GitHub folder by its commit and file list; else the nearest `llms.txt`; else the sitemap; else
+- `listing.py`: the pages behind a link. A GitHub folder by its commit and file list; of a link to one file that file, and of a README or index also
+  the documents below its folder that it links to (one step); else the nearest `llms.txt`; else the sitemap; else
   the links are followed (at most 300 pages). Only pages below the link's own folder, at most 2,000.
 - `library.py`: a library's name, or its page on context7.com, to the project's own repository or site (`POST /v1/knowledge/find`). Context7 only names them; none of its text is ever read as a source, and its links are refused as one.
 - `pages.py`: a page as text (HTML without menus, Markdown/MDX without front matter and components, text, PDF by `pdftotext`). It runs as its own

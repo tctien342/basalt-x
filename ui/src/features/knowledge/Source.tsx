@@ -71,7 +71,7 @@ export function SourcePage({ id }: { id: string }) {
           {taught && (trains || step === "read" || step === "empty") ? <Part id="next"><Next source={s} overview={overview.data!} step={step} pack={found} run={run} busy={busy} /></Part> : null}
           {trains ? <Part id="facts"><FactList source={s} run={run} /></Part> : null}
           {taught && trains ? <Part id="learning"><Learning source={s} overview={overview.data!} step={step} run={run} change={() => setWriting("facts")} /></Part> : null}
-          <Samples source={s} showAll={() => setSearch({ page: s.page_list[0].key })} />
+          <Samples source={s} showAll={() => { const first = s.page_list[0]; if (first) setSearch({ page: first.key }) }} />
           <Pages source={s} run={run} />
         </div>
         <div className="flex min-w-0 flex-col gap-4">

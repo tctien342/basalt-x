@@ -17,6 +17,7 @@ SITEMAPS_MAX = 20
 PAGE_TYPES = "text/markdown, text/html;q=0.8, text/plain;q=0.7, application/pdf;q=0.5"
 _ASSET = re.compile(r"\.(png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|json|xml|zip|gz|tgz|tar|mp4|webm|mp3|woff2?|ttf|exe|dmg|whl)$", re.I)
 _REPO = re.compile(r"[A-Za-z0-9][\w.-]*")
+_INDEX = re.compile(r"(readme|index)\.(mdx?|markdown)", re.I)
 
 
 @dataclass
@@ -114,6 +115,16 @@ def is_document(item: dict, name: str) -> bool:
         and not any(p.startswith(".") or p == "node_modules" for p in name.split("/"))
 
 
+def _linked(text: str, path: str) -> set[str]:
+    """The paths in the repository that the Markdown file `path` links to."""
+    out = set()
+    for m in re.finditer(r"\]\(\s*<?([^)\s>]{1,1000})|^ {0,3}\[[^\]\n]{1,300}\]:\s*<?([^\s>]{1,1000})", text, re.M):
+        to = (m.group(1) or m.group(2)).split("#")[0].split("?")[0]
+        if to and not re.match(r"[A-Za-z][\w+.-]*:|//", to):
+            out.add(posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(to)) if to[0] != "/" else unquote(to).lstrip("/")))
+    return out
+
+
 def _github(web: Web, repo: str, ref: str, path: str, one: bool, known_commit: str | None) -> Listing:
     commit = github.head(web, repo, ref, known_commit)
     out = Listing("github", f"the files of {repo}{'/' + path if path else ''} on GitHub", f"{repo.split('/')[1]}{': ' + path if path else ''}", commit=commit)
@@ -123,12 +134,19 @@ def _github(web: Web, repo: str, ref: str, path: str, one: bool, known_commit: s
     got = github.tree(web, repo, commit, base)
     if got.get("truncated"):
         raise WebError("the repository is too large to list: link to its documentation folder")
+    chosen = {path} if one else None
+    if one and _INDEX.fullmatch(posixpath.basename(path)):          # an index stands for the documents it links to
+        reply = github.raw(web, github.raw_url(repo, commit, path))
+        if reply.status == 200:
+            chosen |= _linked(reply.text(), path)
     for item in got["tree"]:
         name = posixpath.join(base, str(item.get("path")))
-        if not is_document(item, name) or (one and name != path):
+        if not is_document(item, name) or (chosen is not None and name not in chosen):
             continue
         out.entries.append(Entry(name, github.raw_url(repo, commit, name), tag=item.get("sha"),
                                  show=f"https://github.com/{repo}/blob/{quote(ref, safe='')}/{quote(name)}"))
+    if one and len(out.entries) > 1:
+        out.how = f"{path} of {repo} on GitHub and the documents it links to"
     try:
         licence = (github.read(web, f"repos/{repo}/license", "licence").get("license") or {}).get("spdx_id")
         out.licence = licence if licence != "NOASSERTION" else None

@@ -55,6 +55,11 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
 
+it("opens a source whose pages are not read yet", async () => {
+  open("/models/knowledge/next", [source({ page_list: [], pages: 0, state: "checking" })])
+  expect(await screen.findByRole("button", { name: "Delete source" })).toBeTruthy()
+})
+
 describe("training a pack", () => {
   const learnt = { v: 2, at: NOW, facts: 40, weak: 12, pages: 2, of: 2, rows: 500, test: {}, languages: ["en"], error: null }
   it("says how much, how long and that the engine is off, before it starts", async () => {

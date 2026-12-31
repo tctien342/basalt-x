@@ -194,6 +194,18 @@ class Listing(unittest.TestCase):
         got = self.look("https://docs.example/guide/index.html")
         self.assertEqual((got.kind, [(e.key[-1], e.tag) for e in got.entries]), ("sitemap", [("a", "2026-12-01"), ("b", None)]))
 
+    def test_an_index_on_github_brings_what_it_links_to(self):
+        api, raw = "https://api.github.com/repos/o/r", f"https://raw.githubusercontent.com/o/r/{COMMIT}/docs/guide/"
+        self.site.put(f"{api}/commits/main", COMMIT, type="text/plain")
+        self.site.put(f"{api}/git/trees/{COMMIT}:docs/guide?recursive=1", json.dumps({"tree": [
+            {"path": p, "type": "blob", "sha": p, "size": 10} for p in ("README.md", "a.md", "in/b c.md", "ref.md", "alone.md", "run.sh")]}))
+        self.site.put(raw + "README.md", "[`a`](a.md#top) [b](<./in/b%20c.md>) [sh](run.sh) [up](../../x.md) [gone](gone.md) [web](https://docs.example/alone.md) [top](#x)\n\n[r]: ref.md\n", type="text/plain")
+        self.site.put(raw + "a.md", "[alone](alone.md)", type="text/plain")
+        got = self.look("https://github.com/o/r/blob/main/docs/guide/README.md")
+        self.assertEqual([e.key for e in got.entries], [f"docs/guide/{n}" for n in ("README.md", "a.md", "in/b c.md", "ref.md")])
+        self.assertIn("the documents it links to", got.how)
+        self.assertEqual([e.key for e in self.look("https://github.com/o/r/blob/main/docs/guide/a.md").entries], ["docs/guide/a.md"])     # any other file is that file
+
     def test_github(self):
         api = "https://api.github.com/repos/o/r"
         self.site.put(f"{api}/commits/main", COMMIT, type="text/plain")
