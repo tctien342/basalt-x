@@ -38,9 +38,15 @@ class Runs(Base):
         self.assertEqual([r.get("pack") for r in with_("flash", "dq8", True).list()["runs"]], [None, "dq8", "iq4"])
         self.assertEqual([r.get("pack") for r in with_("nemo", "n", False).list()["runs"]], ["n"])
 
+    def test_the_speedups_and_the_size_of_the_pack(self):
+        kept = benchmarks.Benchmarks(self.path, pack="dq8", size=132)
+        self.assertEqual({k: v for k, v in kept.save({**RUN, "speedups": ["MTP drafting"]}).items() if k in ("speedups", "size")}, {"speedups": ["MTP drafting"], "size": 132})
+        self.assertNotIn("speedups", benchmarks.Benchmarks(self.path, pack="iq4").save(RUN))                          # an older page
+        self.assertEqual([r.get("size") for r in benchmarks.Benchmarks(self.path, pack="iq4", size=90).list()["runs"]], [90, 132])      # its own is known now, the other's was kept
+
     def test_what_is_refused(self):
         self.svc.benchmarks = benchmarks.Benchmarks(self.path)
-        bad = [{"model": " "}, {"parallel": 3}, {"parallel": True}, {"rows": {**RUN["rows"], "conv": {**ROW, "each": "x"}}}, {"gpu": 1}, {"setup": "x"}, {"setup": ["x" * 200]}, {"rows": {}}, {"rows": {**RUN["rows"], "conv": {**ROW, "tps": -1}}}, {"rows": {**RUN["rows"], "conv": {**ROW, "est": 1}}}, {"shared": 1}, {"more": 1}]
+        bad = [{"model": " "}, {"parallel": 3}, {"parallel": True}, {"rows": {**RUN["rows"], "conv": {**ROW, "each": "x"}}}, {"gpu": 1}, {"setup": "x"}, {"setup": ["x" * 200]}, {"speedups": "x"}, {"speedups": ["x"] * 13}, {"rows": {}}, {"rows": {**RUN["rows"], "conv": {**ROW, "tps": -1}}}, {"rows": {**RUN["rows"], "conv": {**ROW, "est": 1}}}, {"shared": 1}, {"more": 1}]
         for change in bad:
             self.assertEqual(self.request("POST", "/v1/benchmarks", {**RUN, **change})[0], 400, change)
         self.assertEqual(self.request("POST", "/v1/benchmarks", RUN, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})[0], 403)
