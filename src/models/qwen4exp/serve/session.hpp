@@ -326,6 +326,7 @@ private:
     ExpertList list_;                      // the list of a reply whose number moves
     std::vector<float> asked_;             // experts_step's
     int left_was_ = 0, left_run_ = 0, left_said_ = 0;   // settings_left_out: the last window's, for how many windows, and what was told
+    float k_told_ = 0;                     // the experts a token it told last, 0: none
     int64_t looked_ = -1;                  // the position of its last look, -1: none yet in this reply
     std::vector<uint32_t> prompt_hist_;    // what the prompt read last picked, for choose_experts
     int64_t prompt_hist_tokens_ = 0;

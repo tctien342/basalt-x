@@ -130,7 +130,11 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
         reply = 0;
     }
     const bool trims = e_.stage_state(0, b_).adapt != 0;
-    if (!list_.on() && !trims && (reply_kept_ == 0 || looked_ >= 0)) return false;   // (a number that stays is told once)
+    if (!list_.on() && !trims && (reply_kept_ == 0 || looked_ >= 0)) {   // (a number that stays is told once)
+        if (looked_ >= 0 || k_told_ == 0) return false;
+        k_told_ = 0;   // the reply before in this slot left a number, and this one has none yet: max thinking trims nothing
+        return true;
+    }
     const int place = basalt::kernels::kExpertSets + 1 + b_;
     std::string err;
     uint64_t picks = 0, rows = 0;
@@ -138,6 +142,7 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
         if (list_.on()) (void) basalt::kernels::expert_set_counts(place, nullptr, err);
         if (trims) basalt::kernels::route_trim_counts(b_, picks, rows);
         looked_ = pos;
+        k_told_ = 0;
         now.kept = list_.on() ? list_.mean() : reply_kept_;
         return true;
     }
@@ -154,7 +159,7 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
     looked_ = pos;
     now.kept = list_.on() ? list_.mean() : reply_kept_;
     if (trims) basalt::kernels::route_trim_counts(b_, picks, rows);
-    now.k = rows > 0 ? (float) ((double) picks / (double) rows) : 0.0f;
+    k_told_ = now.k = rows > 0 ? (float) ((double) picks / (double) rows) : 0.0f;
     return true;
 }
 
