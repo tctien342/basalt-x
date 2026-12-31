@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
 import { escEmpties } from "@/components/ui/find"
 import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
+import { Sideways } from "@/components/ui/sideways"
 import { CopyButton, Markdown } from "@/features/models/bits"
 import { errorText } from "@/features/models/domain"
 import { searched, sectionFor, sectionsOf, type Section } from "./sections"
@@ -24,9 +25,9 @@ export function Docs({ at, insert, begin }: { at: { word: string; n: number }; /
       <SearchInput label="Search the docs" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={escEmpties(query, () => setQuery(""))} />
       {at.word && !aim && !query ? <p role="status" className="text-sm text-fg-3">Nothing is written about <code className="font-mono">{at.word}</code>.</p> : null}
       {query ? <p role="status" className="sr-only">{found.length} sections found</p> : (
-        <nav aria-label="Sections" className="flex max-h-24 flex-wrap gap-x-3 gap-y-0.5 overflow-y-auto text-sm">
+        <nav aria-label="Sections" className="text-sm"><Sideways row="gap-3">
           {sections.filter((s) => s.depth < 3).map((s) => <button key={s.id} type="button" className="min-h-7 rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline" onClick={() => box.current?.querySelector(`[data-section="${CSS.escape(s.id)}"]`)?.scrollIntoView({ block: "start" })}>{s.title}</button>)}
-        </nav>
+        </Sideways></nav>
       )}
       <div ref={box} tabIndex={0} role="region" aria-label="Docs" className="min-h-0 flex-1 overflow-y-auto pr-1 max-lg:max-h-[70dvh]">
         {!sections.length ? <Empty title="No docs yet">This server has none.</Empty> : found.length ? found.map((s) => <Part key={s.id} s={s} marked={aim?.id === s.id && !query} insert={insert} begin={begin} />) : <Empty title="Nothing found">No section has all of these words.</Empty>}

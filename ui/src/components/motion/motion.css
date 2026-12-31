@@ -186,3 +186,9 @@ html[data-hidden] *, html[data-hidden] ::before, html[data-hidden] ::after { ani
 .lora-wind { position: relative; overflow: hidden; }
 .lora-wind::after { content: ""; position: absolute; inset: 0 0 0 -200%; background: linear-gradient(90deg, var(--own), var(--s1), var(--s2), var(--s3), var(--own)) 0 0 / 66.6667% 100%; animation: lora-wind 4s linear infinite; animation-play-state: inherit; }
 @media (prefers-reduced-motion: reduce) { .lora-wind::after { animation: none; } }
+
+/* a list whose next answer takes a while: its old rows stay, dim, under a light that passes; an answer within 150 ms is not announced */
+.late > * { opacity: 0.45; transition: opacity var(--t-move) var(--ease-out) 150ms; }
+.late::before { content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: 2px; background: linear-gradient(90deg, transparent, var(--fg-3), transparent) 0 0 / 40% 100% no-repeat; animation: late 1.2s ease-in-out 150ms infinite backwards; }
+@keyframes late { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+@media (prefers-reduced-motion: reduce) { .late::before { animation: none; background: var(--line-strong); } }

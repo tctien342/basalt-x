@@ -23,8 +23,8 @@ class Talk(unittest.TestCase):
                                          request_ctx=types.SimpleNamespace(background=None))
         self.mon = self.svc.monitor = monitor.Monitor(self.svc)
 
-    def ask(self, messages, answer="fine", think="", session=None, calls=(), private=(), end=True):
-        rec = self.mon.begin("/v1/chat/completions", {"model": "m", "messages": messages})
+    def ask(self, messages, answer="fine", think="", session=None, calls=(), private=(), end=True, headers=None):
+        rec = self.mon.begin("/v1/chat/completions", {"model": "m", "messages": messages}, headers=headers, peer=("192.0.2.57", 1))
         self.mon.talk(messages, session)
         chunks = [{"choices": [{"delta": {"reasoning_content": think}}]}]
         for body, rows, shown in private:
@@ -42,6 +42,16 @@ class Talk(unittest.TestCase):
 
     def rows(self, **kw):
         return monitor.conversations([self.svc], **kw)["sessions"]
+
+    def test_a_conversation_has_the_client_that_its_address_is_known_for(self):
+        python = {"User-Agent": "Python/3.11 aiohttp/3.12.15"}
+        self.ask([U("a tide clock")], headers=python)
+        self.assertEqual([s["who"]["id"] for s in self.rows()], ["python"])
+        self.ask([U("### Task:\nGenerate a concise title summarizing the chat history.\n")], headers=python)
+        self.ask([U("one that runs")], headers=python, end=False)
+        got = monitor.conversations([self.svc], who="open-webui")
+        self.assertEqual(({s["who"]["id"] for s in got["sessions"]}, len(got["sessions"]), {g["who"] for g in got["groups"]}), ({"open-webui"}, 3, {"open-webui"}))
+        self.assertEqual(monitor.conversation([self.svc], got["sessions"][0]["id"])["session"]["who"]["id"], "open-webui")
 
     def test_a_conversation_is_found_by_what_was_said_also_after_a_restart(self):
         one = [U("Make a page")]
@@ -65,6 +75,21 @@ class Talk(unittest.TestCase):
         for text in ("one", "two"):
             self.ask([U(text)], session="s-1")
         self.assertEqual([(t["title"], t["requests"]) for t in self.rows()], [("one", 2)])
+
+    def test_the_list_by_client_alias_and_state(self):
+        for i, (model, agent) in enumerate((("a", "opencode/1.19.6"), ("b", "opencode/1.19.6"), ("a", "curl/8.14.1"))):
+            self.mon.begin("/v1/chat/completions", {"model": model, "messages": [U(f"talk {i}")]}, headers={"User-Agent": agent})
+            self.mon.talk([U(f"talk {i}")], f"s{i}")
+            if i == 1:
+                self.mon.json(500, {"error": {"message": "broke"}})
+            if i < 2:
+                self.mon.finish()
+        self.svc.request_log.flush()
+        titles = lambda **kw: [t["title"] for t in self.rows(**kw)]
+        self.assertEqual((titles(who="opencode"), titles(model="a"), titles(state="failed"), titles(state="running")), (["talk 1", "talk 0"], ["talk 2", "talk 0"], ["talk 1"], ["talk 2"]))
+        got = monitor.conversations([self.svc], limit=1, who="opencode")
+        self.assertEqual((got["more"], [w["id"] for w in got["whos"]], sum(g["count"] for g in got["groups"])), (True, ["curl", "opencode"], 3))
+        self.assertEqual(titles(who="opencode", before=got["sessions"][0]["last"]), ["talk 0"])
 
     def test_the_steps_and_where_they_stand(self):
         shown = "\n\n**🧮 Tools** · 1/1 ok · 0123456789ab\n```\n6*7 → 42\n```\n"

@@ -19,7 +19,7 @@ from serve.api import systemone
 from serve.adapted import base_of, on_replica
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
-from serve import ROOT, background, expert_modes, file_store, notes_api, responses_ws, steering, websocket
+from serve import ROOT, background, clients, expert_modes, file_store, notes_api, responses_ws, steering, websocket
 from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
@@ -43,7 +43,7 @@ from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStar
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, remote_reason)
 from serve.live import AnswerNowRefused, SteerRefused
-from serve.monitor import clear as clear_monitor, gather, more as monitor_more, conversation, conversations
+from serve.monitor import clear as clear_monitor, gather, name_client, more as monitor_more, conversation, conversations
 from serve.prompt import ContextOverflow
 from serve.router import POOL_PREFIX_CHARS, Router
 from serve.session_dates import session_date_kw
@@ -100,6 +100,7 @@ MODEL_PATHS = frozenset({
 # Routes that mutate server/model state: require JSON + same-origin (or trusted origin) before reading any body
 OWN_PAGE_ROUTES = {
     "/api/monitor/clear": "the request monitor can be cleared",
+    "/api/monitor/clients": "a client can be named",
     "/sleep": "the model can be put to sleep or woken",
     "/wake": "the model can be put to sleep or woken",
     "/pause": "the server can be paused and resumed",
@@ -145,7 +146,7 @@ V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_token
 # checks answer on both: a proxy in front of the API reads them as much as a watcher of the page does.
 WEB_PATHS = frozenset({
     "", "/api-monitor", "/monitor.html", "/notes", "/status", "/notes/dream", *notes_api.GET, *notes_api.POST,
-    "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/clear",
+    "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/clear", "/api/monitor/clients",
     "/api/pricing", "/api/totals-reset", "/api/docs/search", "/api/docs/read", "/api/salty/config",
     "/api/salty/propose", "/api/salty/save", *CONFIG_ROUTES,
     "/load", "/unload", "/sleep", "/wake", "/pause", "/models/load", "/models/unload",
@@ -635,13 +636,16 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*notes_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
                 return
+            if path == "/api/monitor/clients":              # those a request can be named as by hand
+                return self._json(200, {"clients": clients.choices()}) if self._authorized() else None
             if path == "/api/monitor":
                 if not self._authorized():
                     return
                 q = parse_qs(urlsplit(self.path).query)
+                before = {"before": float(q["before"][0])} if re.fullmatch(r"\d{1,12}(\.\d{1,9})?", (q.get("before") or [""])[0]) else {}
                 if "sessions" in q:
                     size = (q.get("limit") or [""])[0]
-                    return self._json(200, conversations(router.services, int(size) if re.fullmatch(r"[1-9]\d{0,5}", size) else 60, (q.get("find") or [""])[0]))
+                    return self._json(200, conversations(router.services, int(size) if re.fullmatch(r"[1-9]\d{0,5}", size) else 60, **{k: q[k][0] for k in ("find", "who", "model", "state") if k in q}, **before))
                 if "session" in q:
                     at = {k: float(q[k][0]) for k in ("after", "before") if re.fullmatch(r"\d{1,12}(\.\d{1,9})?", (q.get(k) or [""])[0])}
                     data = conversation(router.services, q["session"][0], **at)
@@ -649,7 +653,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 rid = (q.get("id") or [None])[0]
                 at = [(q.get(k) or ["0" if k == "steps" else ""])[0] for k in ("output", "reasoning", "steps")]      # how much of the two texts the reader has
                 data = monitor_more(router.services, rid, *map(int, at)) if rid and all(re.fullmatch(r"\d{1,7}", n) for n in at) else gather(
-                    router.services, rid, **{k: q[k][0] for k in ("kind", "model", "state", "find") if k in q},
+                    router.services, rid, **{k: q[k][0] for k in ("kind", "model", "state", "who", "find") if k in q}, **before,
                     **({"limit": int(q["limit"][0])} if re.fullmatch(r"[1-9]\d{0,5}", (q.get("limit") or [""])[0]) else {}))
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
@@ -824,6 +828,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if path == "/v1/engine/settings":
                     shown = router.shown()
                     return self._json(*shown.engine_settings.post(router.replicas_for(shown), req.get("set")))
+                if path == "/api/monitor/clients":
+                    return self._json(*name_client(router.services, req))
                 if path == "/v1/engine/guard" and router.device_guard is not None:
                     return self._json(*router.device_guard.post(req.get("set")))
                 if path == "/v1/engine/profile":
@@ -1071,7 +1077,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return                                   # without `console` takes_chat_template refuses them
                 self._whose(path in background.GENERATES)
                 if path in background.GENERATES:
-                    self.svc.monitor.begin(path, req)
+                    self.svc.monitor.begin(path, req, headers=self.headers, peer=self.client_address)
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = requested if variant is not None else self.svc.model
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
@@ -1260,7 +1266,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return self._model_not_available(path, f"The decision model '{arm.name}' (alias '{arm.alias}') is not "
                                                        f"available on this server: {why}")
             self._whose(True)
-            svc.monitor.begin(path, req, arm.alias)
+            svc.monitor.begin(path, req, arm.alias, self.headers, self.client_address)
             svc.request_ctx.path = path
             svc.request_ctx.model = arm.alias
             svc.request_ctx.arrived = time.time()

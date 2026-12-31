@@ -329,7 +329,7 @@ function NotesOf({ space, onSpace }: { space: string; onSpace(name: string): voi
                 <SearchInput ref={searchBox} label="Search all notes" className="mt-2.5" value={typed.text} onChange={(e) => setTyped({ from: q, text: e.target.value })} onKeyDown={searchKeys} />
                 {inbox ? null : (
                   <>
-                    {wide ? <Segmented label="Kind" className="mt-2 flex [&>button]:flex-1 [&>button]:justify-center" value={kind} onChange={(k) => filter({ kind: k })}
+                    {wide ? <Segmented label="Kind" className="mt-2 flex [&_button]:flex-1 [&_button]:justify-center" value={kind} onChange={(k) => filter({ kind: k })}
                       options={[{ value: "", label: "All" }, ...KINDS.map((k) => ({ value: k as string, label: kindLabel(k) }))]} /> : null}
                     <div className="mt-2 flex gap-2">
                       {wide ? null : (

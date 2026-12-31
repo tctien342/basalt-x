@@ -30,9 +30,9 @@ class Kept(unittest.TestCase):
         svc.monitor = monitor.Monitor(svc)
         return svc
 
-    def ask(self, text, model="m", think="", answer="fine", fail=False, path="/v1/chat/completions", **req):
+    def ask(self, text, model="m", think="", answer="fine", fail=False, path="/v1/chat/completions", headers=None, peer=None, **req):
         mon = self.svc.monitor
-        rec = mon.begin(path, {"model": model, "messages": [{"role": "user", "content": text}], **req})
+        rec = mon.begin(path, {"model": model, "messages": [{"role": "user", "content": text}], **req}, headers=headers, peer=peer)
         if fail:
             mon.json(500, {"error": {"message": "broke"}})
         else:
@@ -115,6 +115,81 @@ class Kept(unittest.TestCase):
         self.svc.monitor.finish()                                                   # cleared while it ran: not kept
         self.svc.request_log.flush()
         self.assertEqual(asked(), [])
+
+    def test_who_asked_is_kept_and_can_be_asked_for(self):
+        mon = self.svc.monitor
+        for agent in ("opencode/1.19.6", "claude-cli/2.1.358 (external, cli)", "opencode/1.19.7"):
+            mon.begin("/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": agent}]}, headers={"User-Agent": agent, "X-Private": "secret"})
+            mon.finish()
+        self.svc.request_log.flush()
+        got = monitor.gather([self.svc], who="opencode")
+        self.assertEqual([(r["asked"], r["who"]["version"]) for r in got["requests"]], [("opencode/1.19.7", "1.19.7"), ("opencode/1.19.6", "1.19.6")])
+        self.assertEqual({g["who"]: g["count"] for g in got["groups"]}, {"opencode": 2, "claude-code": 1})
+        self.assertEqual([w["name"] for w in got["whos"]], ["Claude Code", "OpenCode"])
+        self.assertNotIn("secret", json.dumps(monitor.gather([self.svc], got["requests"][0]["id"])))
+
+    def _from(self, peer, text):
+        """A finished chat of a program that says only its library."""
+        return self.ask(text, headers={"User-Agent": "Python/3.11 aiohttp/3.12.15"}, peer=(peer, 1))["id"]
+
+    def test_a_client_is_known_by_what_only_it_asks_or_by_its_owner(self):
+        title = "### Task:\nGenerate a concise title summarizing the chat history.\n### Guidelines:"
+        first, other = self._from("192.0.2.57", "a tide clock"), self._from("192.0.2.58", "a script")
+        ids = lambda: {r["asked"]: r["who"]["id"] for r in monitor.gather([self.svc])["requests"] if not r["asked"].startswith("###")}
+        self.assertEqual(ids(), {"a tide clock": "python", "a script": "python"})
+        self._from("192.0.2.57", title)
+        self.assertEqual(ids(), {"a tide clock": "open-webui", "a script": "python"})                          # an earlier one too, and nobody else
+        self.assertEqual(monitor.gather([self.svc], first)["who"]["how"], "words")
+        self.assertEqual({g["who"]: g["count"] for g in monitor.gather([self.svc])["groups"]}, {"open-webui": 2, "python": 1})
+        self.assertEqual([r["id"] for r in monitor.gather([self.svc], who="python")["requests"]], [other])
+
+        self.ask("from a harness", headers={"User-Agent": "opencode/1.19.7"})
+        self.ask("from nowhere", headers={})
+        others = monitor.gather([self.svc], who="other")
+        self.assertEqual([r["asked"] for r in others["requests"]], ["from nowhere", "a script"])               # what is known of each stays with it
+        self.assertEqual({w["id"] for w in others["whos"] if w.get("other")}, {"python", "unknown"})
+
+        key = monitor.gather([self.svc], first)["from"]["key"]
+        self.assertEqual(monitor.name_client([self.svc], {"key": key, "client": "name:Kitchen tablet"})[0], 200)
+        self.assertEqual(ids()["a tide clock"], "name:Kitchen tablet")                                         # the owner's word goes first
+        self.assertIn({"id": "name:Kitchen tablet", "name": "Kitchen tablet", "kind": "named"}, monitor.gather([self.svc])["whos"])
+        self.svc = self.start()                                                                                # kept over a restart, with the same key
+        self.assertEqual(ids()["a tide clock"], "name:Kitchen tablet")
+        self.assertEqual(monitor.gather([self.svc], self._from("192.0.2.57", "after the restart"))["who"]["name"], "Kitchen tablet")
+        self.assertEqual(monitor.name_client([self.svc], {"key": key, "client": None}), (200, {"client": None}))
+        self.assertEqual(ids()["a tide clock"], "open-webui")                                                  # taken back: what the words showed
+        for bad in ({}, {"key": key}, {"key": "x", "client": "pi"}, {"key": key, "client": "nobody"}):
+            self.assertEqual(monitor.name_client([self.svc], bad)[0], 400)
+        monitor.name_client([self.svc], {"key": key, "client": "librechat"})
+        self.svc.request_log.clear()                                                                           # forgets what the words showed, not what the owner said
+        self.assertEqual(set(self.svc.request_log.called.values()), {("librechat", "hand")})
+        self.assertFalse([f for f in os.listdir(os.path.dirname(self.path)) if b"192.0.2.57" in open(os.path.join(os.path.dirname(self.path), f), "rb").read()])
+
+    def test_who_asked_of_requests_from_before_it_was_kept_comes_from_their_text(self):
+        old = self.ask("older", system="You are Claude Code, Anthropic's official CLI for Claude.")
+        self.ask("nobody says")
+        log = self.svc.request_log
+        with log._db() as db:
+            db.execute("UPDATE requests SET summary = json_remove(summary, '$.who'), doc = doc")
+            for ident, doc in db.execute("SELECT id, doc FROM requests").fetchall():
+                db.execute("UPDATE requests SET doc = ? WHERE id = ?", (zlib.compress(json.dumps({k: v for k, v in json.loads(zlib.decompress(doc)).items() if k != "who"}).encode()), ident))
+            before = db.execute("SELECT * FROM requests").fetchall()
+        self.svc = self.start()
+        self.ask("new")                                                             # the older ones are read before the first is written
+        self.assertEqual([r["asked"] for r in monitor.gather([self.svc], who="claude-code")["requests"]], ["older"])
+        self.assertEqual([r["asked"] for r in monitor.gather([self.svc], who="unknown")["requests"]], ["new", "nobody says"])
+        self.assertEqual(monitor.gather([self.svc], old["id"])["who"]["id"], "claude-code")
+        with self.svc.request_log._db() as db:                                      # and stay as they were
+            self.assertEqual(db.execute("SELECT * FROM requests WHERE json_extract(summary, '$.asked') != 'new'").fetchall(), before)
+
+    def test_a_list_goes_on_where_the_last_page_ended(self):
+        for i in range(7):
+            self.ask(f"q{i}")
+        seen, before, more = [], float("inf"), True
+        while more:
+            got = monitor.gather([self.svc], limit=3, before=before)
+            seen, before, more = seen + [r["asked"] for r in got["requests"]], got["requests"][-1]["started_at"], got["more"]
+        self.assertEqual(seen, [f"q{i}" for i in reversed(range(7))])
 
     def test_older_than_a_week_goes_and_not_before(self):
         import time

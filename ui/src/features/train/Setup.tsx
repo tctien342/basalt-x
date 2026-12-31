@@ -11,6 +11,7 @@ import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { Select } from "@/components/ui/select"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { Sideways } from "@/components/ui/sideways"
 import { errorText } from "@/features/models/domain"
 import { useChanged, useOpenPage } from "@/features/script"
 import { int, tokens } from "@/lib/format"
@@ -42,17 +43,19 @@ export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void
   return (
     <div className="mx-auto flex w-full max-w-220 flex-col gap-4">
       <nav aria-label="Setup steps">
-        <ol className="flex flex-wrap gap-1">
-          {steps.map(([id, label], i) => (
-            <li key={id}>
-              <button type="button" disabled={!job && id !== "goal"} aria-current={id === step ? "step" : undefined} onClick={() => go(id)}
-                className={cn("flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors disabled:opacity-45", id === step ? "bg-raised text-fg" : "text-fg-2 hover:bg-hover")}>
-                <span aria-hidden="true" className={cn("num flex size-5 items-center justify-center rounded-full border text-xs", id === step ? "border-fg text-fg" : "border-line-strong text-fg-3")}>{i + 1}</span>
-                {label}
-              </button>
-            </li>
-          ))}
-        </ol>
+        <Sideways at={step}>
+          <ol className="flex gap-1">
+            {steps.map(([id, label], i) => (
+              <li key={id}>
+                <button type="button" disabled={!job && id !== "goal"} aria-current={id === step ? "step" : undefined} onClick={() => go(id)}
+                  className={cn("flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors disabled:opacity-45", id === step ? "bg-raised text-fg" : "text-fg-2 hover:bg-hover")}>
+                  <span aria-hidden="true" className={cn("num flex size-5 items-center justify-center rounded-full border text-xs", id === step ? "border-fg text-fg" : "border-line-strong text-fg-3")}>{i + 1}</span>
+                  {label}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </Sideways>
       </nav>
       {step === "goal" ? <Goal key={job?.id ?? "new"} job={job} refresh={refresh} /> : null}
       {job && step === "data" ? <DataStep key={job.id} job={job} refresh={refresh} next={() => go(list ? "settings" : "test")} /> : null}

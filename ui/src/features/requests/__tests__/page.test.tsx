@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterAll, afterEach, expect, it } from "bun:test"
 import { createMemoryRouter, RouterProvider } from "react-router"
 
@@ -13,8 +13,8 @@ const rec = (id: string, extra: object = {}) => ({
 })
 
 let records = [rec("r1"), rec("r2"), rec("run", { state: "generating", wallclock_s: null, output: "so far" })]
-let frame: object | null = null, log: object = {}
-const calls: string[] = []
+let frame: object | null = null, log: object = {}, hold: ((url: string) => Promise<void>) | null = null
+const calls: string[] = [], named: unknown[] = []
 const real = globalThis.fetch
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
 globalThis.fetch = ((input: string, init?: RequestInit) => {
@@ -22,7 +22,11 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   if (url.includes("/api/state/stream")) return frame ? Promise.resolve(new Response(`event: state\ndata: ${JSON.stringify(frame)}\n\n`)) : new Promise<Response>(() => {})
   calls.push(`${init?.method ?? "GET"} ${url}`)
   if (url === "/api/monitor/clear") { records = records.filter((r) => r.state === "generating"); return json({ remaining: 1 }) }
-  if (url.startsWith("/api/monitor?limit=")) return json({ requests: records, in_flight: 1, capacity: 100, ...log })
+  if (url === "/api/monitor/clients") { if (init?.method === "POST") named.push(JSON.parse(String(init.body))); return json({ clients: [{ id: "open-webui", name: "Open WebUI", kind: "web" }] }) }
+  if (url.startsWith("/api/monitor?limit=")) {
+    const q = new URL(url, "http://x").searchParams, got = { requests: records.filter((r) => (!q.get("who") || (r as { who?: { id: string } }).who?.id === q.get("who")) && r.started_at < Number(q.get("before") ?? Infinity)), in_flight: 1, capacity: 100, ...log }
+    return (hold?.(url) ?? Promise.resolve()).then(() => json(got))
+  }
   const more = new URL(url, "http://x").searchParams, found = records.find((r) => r.id === more.get("id"))
   if (found && more.has("output")) { const { input: _, ...rest } = found; return json({ ...rest, output: found.output.slice(Number(more.get("output"))), reasoning: "" }) }
   return found ? json(found) : json({ error: { message: "request not found" } }, 404)
@@ -98,6 +102,8 @@ it("tells the kinds apart, filters by kind and alias, and shows a decision with 
   await waitFor(() => expect(screen.queryByText("Notes: curator") === null && !!screen.getByText("hello there")).toBe(true))
   await pickOption(screen.getByLabelText("Alias"), "base-fast"); await settle()
   expect(screen.getByText("No request matches")).toBeTruthy()
+  fireEvent.click(screen.getByText("Show all requests")); await settle()
+  expect(router.state.location.search).toBe("")
   cleanup(); records = kept
 })
 
@@ -116,10 +122,99 @@ it("with a log on the server: its counts, its filters, older ones on demand, and
   expect(screen.getAllByText("Hit the limit").length).toBeGreaterThan(0)
   expect(screen.getByText(/^20 tokens, 0\.50 s$/)).toBeTruthy()
   fireEvent.click(screen.getByText("Show older")); await settle()
-  expect(calls.at(-1)).toBe("GET /api/monitor?limit=200")
-  await pickOption(screen.getByLabelText("Kind of request"), "decision"); await settle()
+  expect(calls).toContain(`GET /api/monitor?limit=100&before=${records[0].started_at}`)
+  await pickOption(screen.getByRole("combobox", { name: "Kind of request" }), "decision"); await settle()
   expect(calls.at(-1)).toBe("GET /api/monitor?limit=100&kind=decision")
+  await pickOption(screen.getByRole("combobox", { name: "Kind of request" }), ""); await settle()
+  expect(router.state.location.search).toBe("")                   // or the next list would begin with it
   cleanup(); records = kept; log = {}
+})
+
+it("filters by client in the address; the old rows stay dimmed until the answer, and a late one replaces nothing", async () => {
+  const kept = records, who = (id: string, name: string) => ({ id, name, kind: "harness" })
+  records = [rec("w1", { kind: "chat", asked: "from codex", who: who("codex", "Codex") }), rec("w2", { kind: "chat", asked: "from pi", who: who("pi", "Pi") })]
+  log = { days: 7, more: false, whos: [who("codex", "Codex"), who("pi", "Pi")], groups: [{ kind: "chat", model: "m", state: "completed", who: "codex", count: 7 }, { kind: "chat", model: "m", state: "completed", who: "pi", count: 3 }] }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/w1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  const list = () => screen.getByRole("list", { name: "Requests, newest first" }), press = async (name: RegExp) => { fireEvent.click(screen.getByRole("button", { name })); await settle() }
+  await waitFor(() => expect(list().textContent).toContain("from pi"), { timeout: 4000 })
+  const go = new Map<string, () => void>()
+  hold = (url) => new Promise((done) => go.set(new URL(url, "http://x").searchParams.get("who") ?? "", done))
+  await press(/^Codex/)
+  expect(router.state.location.search).toBe("?who=codex")
+  expect(list().textContent).toContain("from pi")
+  expect(list().closest("[aria-busy]")).toBeTruthy()
+  await press(/^Pi/)
+  await act(async () => { go.get("codex")!() }); await settle()   // too late: the other one is asked now (lib/usePoll.ts: one at a time)
+  expect([list().textContent!.includes("from pi"), !!list().closest("[aria-busy]")]).toEqual([true, true])
+  await act(async () => { go.get("pi")!() }); await settle()
+  expect([list().textContent!.includes("from pi"), list().textContent!.includes("from codex"), !!list().closest("[aria-busy]")]).toEqual([true, false, false])
+  expect(screen.getAllByRole("img", { name: "Pi" }).length).toBeGreaterThan(0)
+  hold = null
+  await press(/^Pi/)
+  expect(router.state.location.search).toBe("")
+  cleanup(); records = kept; log = {}
+})
+
+it("names each client whose sign is not its own, and has those that are not known as one at the end", async () => {
+  const kept = records, many = [["codex", "Codex", "harness"], ["crush", "Crush", "harness"], ["curl", "curl", "sdk"], ["console", "Basalt-X", "console"], ["python", "Python", "sdk"], ["name:Kitchen", "Kitchen", "named"]].map(([id, name, kind]) => ({ id, name, kind, ...(kind === "sdk" ? { other: true } : {}) }))
+  records = [rec("m1", { kind: "chat", who: many[2] })]
+  log = { days: 7, more: false, whos: many, groups: many.map((w, i) => ({ kind: "chat", model: "m", state: "completed", who: w.id, count: 70 - i })) }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/m1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  const group = await screen.findByRole("group", { name: "Client" }, { timeout: 4000 }), seen = () => [...group.querySelectorAll("button")].map((b) => [...b.children].filter((c) => !c.className.includes("sr-only")).map((c) => c.textContent).join(" ").trim())
+  await waitFor(() => expect(seen()).toEqual(["70", "Crush 69", "Basalt-X 67", "Kitchen 65", "Other 134"]), { timeout: 4000 })
+  expect(within(screen.getByRole("list", { name: "Requests, newest first" })).getByRole("img", { name: "curl" })).toBeTruthy()      // the row says what is known
+  fireEvent.click(screen.getByRole("button", { name: /^Other/ })); await settle()
+  expect(router.state.location.search).toBe("?who=other")
+  expect(calls.some((c) => c.includes("who=other"))).toBe(true)
+  expect(screen.getByRole("button", { name: /^All/ }).textContent).toContain("134")
+  await act(async () => { await router.navigate("/requests/m1?who=python") }); await settle()      // an older link: by itself, as asked
+  await waitFor(() => expect(seen()).toContain("Python 66"), { timeout: 4000 })
+  expect(seen().at(-1)).toBe("Other 68")
+  cleanup(); records = kept; log = {}
+})
+
+it("names a client that says only its library, and takes the name back", async () => {
+  const kept = records, python = { id: "python", name: "Python", kind: "sdk", version: "3.11" }, from = { key: "0".repeat(24), place: "an address that ends in .57" }
+  records = [rec("n1", { kind: "chat", who: python, from }), rec("n2", { kind: "chat", who: { id: "pi", name: "Pi", kind: "harness" } })]
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/n1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  expect((await screen.findByText(/^Python 3.11, from an address that ends in .57/, undefined, { timeout: 4000 })).textContent).toContain("Name this client")
+  fireEvent.click(screen.getByRole("button", { name: "Name this client" })); await settle()
+  await pickOption(screen.getByRole("combobox", { name: "Client" }), "open-webui"); await settle()
+  fireEvent.click(screen.getByRole("button", { name: "Save" })); await settle()
+  expect(named).toEqual([{ key: from.key, client: "open-webui" }])
+  records = [{ ...records[0], who: { id: "name:Kitchen", name: "Kitchen", kind: "named", how: "hand" } } as never, records[1]]
+  await act(async () => { await router.navigate("/requests/n2") }); await settle()
+  expect(screen.queryByRole("button", { name: /this client|the name/ })).toBeNull()      // it said who it is
+  await act(async () => { await router.navigate("/requests/n1") })
+  fireEvent.click(await screen.findByRole("button", { name: "Change the name" }, { timeout: 4000 })); await settle()
+  expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Kitchen")
+  fireEvent.click(screen.getByRole("button", { name: "Take the name back" })); await settle()
+  expect(named.at(-1)).toEqual({ key: from.key, client: null })
+  expect(screen.queryByRole("dialog")).toBeNull()
+  cleanup(); records = kept
+})
+
+it("is as it was left when one comes back: its filter and the opened request, but the newest again if that had opened by itself", async () => {
+  const kept = records
+  records = [rec("b1"), rec("b2"), rec("b3")]
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }, { path: "/else", element: <p>elsewhere</p> }], { initialEntries: ["/else"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  const go = async (to: string) => { await act(async () => { await router.navigate(to) }); await settle() }, at = () => router.state.location.pathname + router.state.location.search
+  await go("/requests/b2?show=failed"); await go("/else"); await go("/requests")
+  expect(at()).toBe("/requests/b2?show=failed")
+  fireEvent.click(await screen.findByText("Show all requests", undefined, { timeout: 4000 })); await settle()
+  await waitFor(() => expect(screen.getByRole("list", { name: "Requests, newest first" }).textContent).toContain("model-b1"), { timeout: 4000 })
+  await go("/else"); await go("/requests")
+  expect(at()).toBe("/requests/b2")
+  await go("/requests"); await go("/else")                         // the bare address, once there: the newest opens
+  records = [rec("b0"), ...records]
+  await go("/requests")
+  await waitFor(() => expect(screen.getByRole("list", { name: "Requests, newest first" }).textContent).toContain("model-b0"), { timeout: 4000 })
+  expect(at()).toMatch(/^\/requests\/b[01]$/)
+  cleanup(); records = kept
 })
 
 it("says which template led the thinking, with the tokens of each phase", async () => {

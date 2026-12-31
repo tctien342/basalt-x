@@ -14,9 +14,9 @@ import re
 import threading
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 
-from serve import mini_batch, scratch, talks
+from serve import clients, mini_batch, scratch, talks
 from serve.request_log import DAYS, text_only
 from serve.talks import file_note, slim
 
@@ -216,8 +216,8 @@ class Monitor:
         self._benches: dict[str, dict] = {}             # conversation -> {"at", "running", "tool", "ran"}: where private tools ran lately
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, path: str, req: dict, model: str | None = None):
-        """`model`: the alias that answers, when the request does not name it that way."""
+    def begin(self, path: str, req: dict, model: str | None = None, headers=None, peer=None):
+        """`model`: the alias that answers, when the request does not name it that way. `headers`, `peer` (the socket's address): they say which client asks (serve/clients.py)."""
         log = getattr(self.svc, "request_log", None)
         try:
             raw = json.dumps(text_only(req), ensure_ascii=False, indent=2)       # a picture's bytes would push the text out
@@ -229,8 +229,12 @@ class Monitor:
         own = call is not None                           # the server's own work: not its text
         kind = _kind(path, own)
         asked = "" if own else _decided(req) if kind == "decision" else _line(req["prompt"][:20 * ASKED], ASKED) if isinstance(req.get("prompt"), str) else _asked(req)
+        who = clients.named("own") if own else clients.of(headers or {}, req)
+        origin = clients.origin(log.salt, peer, headers, who) if log is not None and headers is not None and not own else None
+        if origin and (client := clients.proof(headers, req)):
+            log.proven(origin["key"], client)
         record = {"id": uuid.uuid4().hex[:12], "path": path, "model": model or req.get("model") or self.svc.model, "kind": kind,
-                  "task": getattr(call, "what", "") if own else "",
+                  "task": getattr(call, "what", "") if own else "", "who": who, "from": origin,
                   "started_at": time.time(), "finished_at": None, "state": "queued",
                   "stream": bool(req.get("stream")),
                   "response_format": fmt.get("type") if isinstance(fmt, dict) else None,
@@ -715,7 +719,8 @@ def _log(services):
 
 
 def more(services, request_id: str, output: int, reasoning: int, steps: int = 0):
-    return next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning, steps)) is not None), None)
+    found, log = next((r for svc in services if (r := svc.monitor.more(request_id, output, reasoning, steps)) is not None), None), _log(services)
+    return log.named(found) if found and log is not None else found
 
 
 TURNS = 40                      # requests of a conversation at a time
@@ -727,23 +732,31 @@ def _alive(services) -> list[tuple[dict, dict]]:
     for svc in services:
         with svc.monitor.lock:
             rows += [(Monitor._summary(r), Monitor._detail(r)) for r in svc.monitor.records if r["session"] and not r["_saved"]]
-    return sorted(rows, key=lambda x: x[0]["started_at"])
+    log = _log(services)
+    return sorted(((log.named(summary), detail) for summary, detail in rows), key=lambda x: x[0]["started_at"])
 
 
-def conversations(services, limit: int = 60, find: str = "") -> dict:
-    """The conversations, the latest first. `kept`: whether the server keeps them at all."""
+def conversations(services, limit: int = 60, find: str = "", who: str = "", model: str = "", state: str = "", before: float = float("inf")) -> dict:
+    """The conversations that fit, the latest first; with `before` those whose last request ended earlier, for a list that goes on. `state`: "running" or "failed".
+    `kept`: whether the server keeps them at all. `groups`: how many there are of each client, aliases and state, whatever was asked for."""
     if (log := _log(services)) is None:
         return {"sessions": [], "kept": False, "days": DAYS, "more": False}
-    limit, alive = min(limit, LISTED[1]), _alive(services)
-    rows = {t["id"]: t for t in log.talks.list(limit + 1, find)}
-    more, new = len(rows) > limit, {}
+    limit, alive, new = min(limit, LISTED[1]), _alive(services), {}
+    rows = {t["id"]: t for t in log.talks.rows()}
     for summary, detail in alive:
         ident = detail["session"]
-        new[ident] = talks.add(new.get(ident) or rows.get(ident) or log.talks.get(ident), summary, detail)
+        new[ident] = talks.add(new.get(ident) or rows.get(ident), summary, detail)
         if summary["finished_at"] is None:
             new[ident].update(now=(detail["steps"][-1]["calls"][0]["tool"] if detail["steps"] and detail["steps"][-1]["ms"] is None else ""), tail=summary.get("tail", ""))
-    rows.update({i: t for i, t in new.items() if i in rows or find.casefold() in " ".join([t["title"], *t["models"], i]).casefold()})
-    return {"sessions": sorted(rows.values(), key=lambda t: (t["running"] > 0, t["last"]), reverse=True)[:limit], "kept": True, "days": DAYS, "more": more and limit < LISTED[1]}
+    rows.update(new)
+
+    def fits(t):
+        return (not who or clients.fits(t["who"]["id"], who)) and (not model or model in t["models"]) and (not state or (t["running"] if state == "running" else t["failed"]) > 0) \
+            and t["last"] < before and find.casefold() in " ".join([t["title"], *t["models"], t["id"]]).casefold()
+    fit = sorted(filter(fits, rows.values()), key=lambda t: (t["running"] > 0, t["last"]), reverse=True)
+    groups = Counter((t["who"]["id"], tuple(t["models"]), "running" if t["running"] else "failed" if t["failed"] else "") for t in rows.values())
+    return {"sessions": fit[:limit], "kept": True, "days": DAYS, "more": len(fit) > limit, "whos": clients.known(g[0] for g in groups),
+            "groups": [{"who": w, "models": m, "state": s, "count": n} for (w, m, s), n in groups.items()]}
 
 
 def conversation(services, ident: str, after: float = 0.0, before: float = float("inf")) -> dict | None:
@@ -763,12 +776,23 @@ def conversation(services, ident: str, after: float = 0.0, before: float = float
     return {"session": row, "turns": turns, "more": more}
 
 
+def name_client(services, req: dict) -> tuple[int, dict]:
+    """POST /api/monitor/clients: which client asks from there. `key` as a request's `from` has it; `client`: a known id, "name:" and an own name, or null to take it back."""
+    log, key, client = _log(services), req.get("key"), clients.given(req.get("client"))
+    if log is None:
+        return 503, {"error": {"message": "the requests are not kept on this server"}}
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{24}", key) or client is None and req.get("client", "") is not None:
+        return 400, {"error": {"message": "send key, the one of a request, and client: a known one, name: and a name of up to 40 characters, or null"}}
+    log.call(key, client)
+    return 200, {"client": client}
+
+
 LISTED = (100, 1000)            # rows of the log in the list: when not asked otherwise, and at most
 
 
-def gather(services, request_id: str | None = None, limit: int = LISTED[0], kind: str = "", model: str = "", state: str = "", find: str = ""):
+def gather(services, request_id: str | None = None, limit: int = LISTED[0], kind: str = "", model: str = "", state: str = "", find: str = "", who: str = "", before: float = float("inf")):
     """The monitor's answer over every configured model: one list, newest first, each record naming its model.
-    With a log: the running ones and the log's newest that fit the filters, and how many the log has of each kind, model and state."""
+    With a log: the running ones and the log's newest that fit the filters, and how many the log has of each kind, model, state and client. `before`: those that began earlier."""
     log = _log(services)
     if request_id:
         if log is not None and (found := log.get(request_id)) is not None:          # the whole of it; memory has its start
@@ -776,18 +800,21 @@ def gather(services, request_id: str | None = None, limit: int = LISTED[0], kind
         for svc in services:
             found = svc.monitor.snapshot(request_id)
             if found is not None:
-                return found
+                return log.named(found) if log is not None else found
         return None
     parts = [svc.monitor.snapshot() for svc in services]
     requests = sorted((r for part in parts for r in part["requests"]), key=lambda r: r["started_at"], reverse=True)
     if log is not None:
+        requests = [log.named(r) for r in requests]
+
         def fits(r):
-            return (not kind or r["kind"] == kind) and (not model or r["model"] == model) and (not state or (r["finished_at"] is None if state == "running" else r["state"] == state)) \
+            return r["started_at"] < before and (not kind or r["kind"] == kind) and (not model or r["model"] == model) and (not who or clients.fits(r["who"]["id"], who)) and (not state or (r["finished_at"] is None if state == "running" else r["state"] == state)) \
                 and find.casefold() in " ".join(str(r[k]) for k in ("asked", "task", "model", "path", "id")).casefold()
-        kept = log.list(min(limit, LISTED[1]) + 1, kind, model, state, find)
+        kept = log.list(min(limit, LISTED[1]) + 1, kind, model, state, who, find, before)
+        groups = log.groups() + [{"kind": r["kind"], "model": r["model"], "state": r["state"], "who": r["who"]["id"], "count": 1} for r in requests]
         new = {r["id"] for r in requests}
         rows = sorted([r for r in requests if fits(r)] + [r for r in kept[:min(limit, LISTED[1])] if r["id"] not in new], key=lambda r: r["started_at"], reverse=True)
-        return {"requests": rows, "in_flight": sum(part["in_flight"] for part in parts), "days": DAYS, "more": len(kept) > min(limit, LISTED[1]) and limit < LISTED[1],
-                "groups": log.groups() + [{"kind": r["kind"], "model": r["model"], "state": r["state"], "count": 1} for r in requests]}
+        return {"requests": rows, "in_flight": sum(part["in_flight"] for part in parts), "days": DAYS, "more": len(kept) > min(limit, LISTED[1]),
+                "groups": groups, "whos": clients.known(g["who"] for g in groups)}
     return {"requests": requests,
             "in_flight": sum(part["in_flight"] for part in parts), "capacity": RECORDS * len(services)}

@@ -5,6 +5,7 @@ import { cn } from "cn"
 
 import { Button, IconButton } from "@/components/ui/button"
 import { Modal } from "@/components/ui/overlay"
+import { Sideways } from "@/components/ui/sideways"
 import { lazyPicture } from "@/lib/picture"
 import { extOf, isPicture, isText, sizeWords, textOf, type Attachment } from "./attach"
 import { download } from "./copy"
@@ -58,31 +59,36 @@ export function Files({ files, reading = 0, onRemove, className }: { files: Atta
   const [open, setOpen] = useState<Attachment | null>(null), small = !!onRemove
   if (!files.length && !reading) return null
   const show = (a: Attachment) => (isPicture(a) || isText(a) ? setOpen(a) : download(a.name, a.url))
+  const list = (
+    <>
+      {files.map((a, i) => (
+        <li key={i} data-on={small && i === files.length - 1 ? "" : undefined} className={cn("group/file relative flex max-w-full min-w-0", small && "arrive")}>
+          {isPicture(a) && a.url ? (
+            <>
+              <button type="button" aria-label={`Open ${a.name}`} title={a.name} onClick={() => show(a)} className="overflow-hidden rounded-md border border-line-strong transition-colors hover:border-fg-3">
+                <Picture url={a.url} className={small ? "size-14 object-cover" : "max-h-56 max-w-full object-contain not-[[src]]:size-40"} />
+              </button>
+              {small ? null : <IconButton label={`Download ${a.name}`} size="sm" variant="secondary" className="absolute top-1.5 right-1.5 size-8! opacity-0 transition-opacity group-focus-within/file:opacity-100 group-hover/file:opacity-100 pointer-coarse:size-9! pointer-coarse:opacity-100" onClick={() => download(a.name, a.url)}><IconDownload /></IconButton>}
+            </>
+          ) : isPicture(a) && a.later ? (
+            <div role="img" aria-label={`${a.name}, loading`} className="size-40 rounded-md border border-line-strong bg-raised" />
+          ) : (
+            <button type="button" disabled={!a.url} aria-label={`${isText(a) ? "Open" : "Download"} ${a.name}`} onClick={() => show(a)}
+              className={cn("flex min-w-0 items-center gap-2.5 rounded-md border border-line-strong bg-surface px-3 text-left transition-colors hover:border-fg-3 [&>svg]:size-5 [&>svg]:shrink-0 [&>svg]:text-fg-3", small ? "h-14 max-w-60 pr-8" : "min-h-12 max-w-72 py-1.5", !a.fix && "disabled:opacity-60")}>
+              {icon(a)}<span className="min-w-0"><span className="block truncate text-sm font-medium" title={a.fix?.path ?? a.name}>{a.fix?.path ?? a.name}</span><span className="num block truncate text-xs text-fg-3" title={a.fix?.why}>{a.fix ? a.fix.why : a.url || a.later ? sizeWords(a.size) : "Not kept"}</span></span>
+            </button>
+          )}
+          {onRemove ? <IconButton label={`Remove ${a.name}`} size="sm" className="absolute -top-2 -right-2 size-6! rounded-full border border-line-strong bg-surface [&_svg]:size-3.5" onClick={() => onRemove(i)}><IconX /></IconButton> : null}
+        </li>
+      ))}
+      {reading ? <li role="status" className="grid h-14 place-items-center rounded-md border border-dashed border-line-strong px-4 text-sm text-fg-3">{reading === 1 ? "Reading a file…" : `Reading ${reading} files…`}</li> : null}
+    </>
+  )
   return (
     <>
-      <ul aria-label={small ? "Files that go with it" : "Files"} className={cn("flex flex-wrap items-end gap-2", className)}>
-        {files.map((a, i) => (
-          <li key={i} className={cn("group/file relative flex max-w-full min-w-0", small && "arrive")}>
-            {isPicture(a) && a.url ? (
-              <>
-                <button type="button" aria-label={`Open ${a.name}`} title={a.name} onClick={() => show(a)} className="overflow-hidden rounded-md border border-line-strong transition-colors hover:border-fg-3">
-                  <Picture url={a.url} className={small ? "size-14 object-cover" : "max-h-56 max-w-full object-contain not-[[src]]:size-40"} />
-                </button>
-                {small ? null : <IconButton label={`Download ${a.name}`} size="sm" variant="secondary" className="absolute top-1.5 right-1.5 size-8! opacity-0 transition-opacity group-focus-within/file:opacity-100 group-hover/file:opacity-100 pointer-coarse:size-9! pointer-coarse:opacity-100" onClick={() => download(a.name, a.url)}><IconDownload /></IconButton>}
-              </>
-            ) : isPicture(a) && a.later ? (
-              <div role="img" aria-label={`${a.name}, loading`} className="size-40 rounded-md border border-line-strong bg-raised" />
-            ) : (
-              <button type="button" disabled={!a.url} aria-label={`${isText(a) ? "Open" : "Download"} ${a.name}`} onClick={() => show(a)}
-                className={cn("flex min-w-0 items-center gap-2.5 rounded-md border border-line-strong bg-surface px-3 text-left transition-colors hover:border-fg-3 [&>svg]:size-5 [&>svg]:shrink-0 [&>svg]:text-fg-3", small ? "h-14 max-w-60 pr-8" : "min-h-12 max-w-72 py-1.5", !a.fix && "disabled:opacity-60")}>
-                {icon(a)}<span className="min-w-0"><span className="block truncate text-sm font-medium" title={a.fix?.path ?? a.name}>{a.fix?.path ?? a.name}</span><span className="num block truncate text-xs text-fg-3" title={a.fix?.why}>{a.fix ? a.fix.why : a.url || a.later ? sizeWords(a.size) : "Not kept"}</span></span>
-              </button>
-            )}
-            {onRemove ? <IconButton label={`Remove ${a.name}`} size="sm" className="absolute -top-2 -right-2 size-6! rounded-full border border-line-strong bg-surface [&_svg]:size-3.5" onClick={() => onRemove(i)}><IconX /></IconButton> : null}
-          </li>
-        ))}
-        {reading ? <li role="status" className="grid h-14 place-items-center rounded-md border border-dashed border-line-strong px-4 text-sm text-fg-3">{reading === 1 ? "Reading a file…" : `Reading ${reading} files…`}</li> : null}
-      </ul>
+      {/* those that are being chosen on one line, the last one in sight, with room for the crosses at their corners */}
+      {small ? <div className={className}><Sideways className="-mt-2" at={files.at(-1)?.name}><ul aria-label="Files that go with it" className="flex items-end gap-2 pt-2 pr-2">{list}</ul></Sideways></div>
+        : <ul aria-label="Files" className={cn("flex flex-wrap items-end gap-2", className)}>{list}</ul>}
       <Opened file={open} among={open && isPicture(open) ? files.filter((a) => isPicture(a) && a.url) : []} onGo={setOpen} onClose={() => setOpen(null)} />
     </>
   )

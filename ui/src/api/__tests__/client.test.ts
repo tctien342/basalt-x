@@ -145,6 +145,7 @@ describe("URL shapes", () => {
     await api.control.totalsReset()
     await api.control.cacheClear()
     await api.control.monitorClear()
+    await api.control.nameClient("0a", null)
     expect(calls.map((c) => `${c.init?.method ?? "GET"} ${c.url} ${String(c.init?.body ?? "")}`)).toEqual([
       'POST /v1/load {"model":"basalt"}',
       'POST /v1/unload {"model":"basalt"}',
@@ -154,6 +155,7 @@ describe("URL shapes", () => {
       "POST /api/totals-reset {}",
       "POST /v1/cache/clear {}",
       "POST /api/monitor/clear {}",
+      'POST /api/monitor/clients {"key":"0a","client":null}',
     ])
   })
 

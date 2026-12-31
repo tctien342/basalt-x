@@ -44,7 +44,7 @@ describe("the conversation", () => {
 
   it("reads Anthropic blocks and names a picture instead of printing it", () => {
     expect(turns({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "look" }, { type: "image", source: { data: "AAAA" } }, { type: "tool_result", content: [{ type: "text", text: "ok" }] }] }] }))
-      .toEqual([["text", "System", "", "s"], ["text", "User", "", "look\n\n[Image, not shown here]"], ["result", "Result", "", "ok"]])
+      .toEqual([["text", "System", "", "s"], ["text", "User", "", "look\n\n[image]"], ["result", "Result", "", "ok"]])
   })
 
   it("reads Responses items and keeps a call without arguments", () => {

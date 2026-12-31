@@ -12,6 +12,7 @@ import { ListSearch, NothingFound, useFind, useKept } from "@/components/ui/find
 import { Confirm, Menu, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Select } from "@/components/ui/select"
+import { Sideways } from "@/components/ui/sideways"
 import { toast } from "@/components/ui/toast"
 import { bytes, int } from "@/lib/format"
 import { Clamp, Markdown } from "./bits"
@@ -158,7 +159,7 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
                         {s.description ? <Clamp>{s.description}</Clamp> : null}
                         {s.update?.error ? <p className={cn("flex flex-wrap items-center gap-x-2 text-sm", s.update.limit ? "text-warn" : "text-err")}><Badge tone={state.tone}>{state.word}</Badge><span><Failure {...s.update} /></span></p> : null}
                         <div className="mt-auto pt-1"><Files skill={s} /></div>
-                        {users.length ? <p className="flex flex-wrap items-center gap-1 border-t border-line pt-2 text-sm text-fg-3"><span className="mr-1">Used by</span>{users.map((u) => <Link key={u} to={`/models/aliases/${encodeURIComponent(u)}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{u}</Link>)}</p> : null}
+                        {users.length ? <div className="flex items-center gap-2 border-t border-line pt-2 text-sm text-fg-3"><span className="shrink-0">Used by</span><Sideways className="flex-1" row="gap-1">{users.map((u) => <Link key={u} to={`/models/aliases/${encodeURIComponent(u)}`} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{u}</Link>)}</Sideways></div> : null}
                       </Panel>
                     </li>
                   )

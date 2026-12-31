@@ -2,7 +2,7 @@
  * The request monitor's data as the page shows it: states in words, token counts under either API's names, the
  * conversation read out of a request body (whole or cut short) and the match of a running request to its slot.
  */
-import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, PrivateStep, SlotRow } from "@/api/types"
+import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, PrivateStep, Session, SessionsResponse, SlotRow, Who, Origin } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
 import { ledName, type Led } from "@/features/thinking/domain"
 import type { RanIn } from "@/features/thinking/modes"
@@ -46,6 +46,9 @@ export type Rec = MonitorRequestRecord & {
   steps?: PrivateStep[]
   /** The conversation it belongs to. */
   session?: string
+  /** The client that sent it; absent from older servers. */
+  who?: Who
+  from?: Origin | null
 }
 
 export type Kind = "chat" | "completion" | "background" | "decision"
@@ -269,22 +272,41 @@ export type Filter = "all" | "running" | "failed"
 const passes: Record<Filter, (r: Rec) => boolean> = { all: () => true, running: isLive, failed: (r) => r.state === "error" }
 
 /** A request, or (`count`) so many alike. */
-export type Counted = Pick<Rec, "state" | "model" | "kind" | "background"> & { count?: number }
+export type Counted = Pick<Rec, "state" | "model" | "kind" | "background"> & { who?: string | Who; count?: number }
+const whoOf = (r: Counted) => (typeof r.who === "string" ? r.who : r.who?.id ?? "")
 const sum = (list: Counted[]) => list.reduce((n, r) => n + (r.count ?? 1), 0)
 export const filterCounts = (list: Counted[]) => ({ all: sum(list), running: sum(list.filter(isLive)), failed: sum(list.filter((r) => r.state === "error")) })
 
-/** The models in the list by how often they are there, and the kinds; the one chosen is always among them. */
-export function facets(list: Counted[], kind: string, model: string): { kinds: [Kind, number][]; models: [string, number][] } {
+/** The models in the list by how often they are there, the kinds and the clients; the one chosen is always among them. */
+export function facets(list: Counted[], kind: string, model: string, who = ""): { kinds: [Kind, number][]; models: [string, number][]; whos: [string, number][] } {
   const count = <K extends string>(of: (r: Counted) => K, chosen: string): [K, number][] => {
     const n = new Map<K, number>(chosen ? [[chosen as K, 0]] : [])
     for (const r of list) n.set(of(r), (n.get(of(r)) ?? 0) + (r.count ?? 1))
     return [...n].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
   }
-  return { kinds: count(kindOf, kind), models: count((r) => r.model, model) }
+  return { kinds: count(kindOf, kind), models: count((r) => r.model, model), whos: count(whoOf, who).filter(([id]) => id) }
 }
-export const within = <T extends Counted>(list: T[], kind: string, model: string): T[] => list.filter((r) => (!kind || kindOf(r) === kind) && (!model || r.model === model))
+export const within = <T extends Counted>(list: T[], kind: string, model: string, who = ""): T[] => list.filter((r) => (!kind || kindOf(r) === kind) && (!model || r.model === model) && (!who || whoOf(r) === who))
+/** All that say only their library or nothing, as one; the server knows the id as a filter (serve/clients.py). */
+const OTHER: Who = { id: "other", name: "Other", kind: "unknown" }
+/** The counts with those put together. One of them that the address asks for by its own id stays by itself. */
+export function together<T extends { who?: string | Who }>(groups: readonly T[], whos: readonly Who[] = [], chosen = ""): T[] {
+  const ids = new Set(whos.filter((w) => w.other && w.id !== chosen).map((w) => w.id))
+  return groups.map((g) => (typeof g.who === "string" && ids.has(g.who) ? { ...g, who: OTHER.id } : g))
+}
+/** The clients that were counted, by name, the others at the end. */
+export const named = (list: [string, number][], whos: readonly Who[] = []): [Who, number][] =>
+  list.map(([id, n]): [Who, number] => [id === OTHER.id ? OTHER : whos.find((w) => w.id === id) ?? { id, name: id, kind: "unknown" }, n]).sort(([a], [b]) => Number(a === OTHER) - Number(b === OTHER))
 
-export function filtered(list: Rec[], filter: Filter, query: string, base?: string | null): Rec[] {
+/** The same for conversations, each of which may have been answered by several aliases. */
+export function sessionFacets(groups: NonNullable<SessionsResponse["groups"]>, asked: { model: string; who: string }) {
+  const all = groups.filter((g) => (!asked.model || g.models.includes(asked.model)) && (!asked.who || g.who === asked.who)), many = (list: typeof groups) => list.reduce((n, g) => n + g.count, 0)
+  const count = (of: (g: (typeof groups)[number]) => string[], chosen: string) => { const n = new Map(chosen ? [[chosen, 0]] : []); for (const g of groups) for (const k of of(g)) n.set(k, (n.get(k) ?? 0) + g.count); return [...n].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)) }
+  return { all: many(all), running: many(all.filter((g) => g.state === "running")), failed: many(all.filter((g) => g.state === "failed")), models: count((g) => g.models, asked.model), whos: count((g) => [g.who], asked.who) }
+}
+export const endOf = (s: Session) => s.last
+
+export function filtered<T extends Rec>(list: readonly T[], filter: Filter, query: string, base?: string | null): T[] {
   const hit = finder(query)
   return list.filter((r) => passes[filter](r) && hit([r.asked, r.task, aliasName(r.model, base), r.model, r.path, r.id]))
 }
@@ -351,14 +373,24 @@ export interface Turn {
   text: string
   /** The tool's name, for a call. */
   name?: string
+  /** Of a call and its result: which belong together. */
+  id?: string
+  /** Of a result: what the call was given. */
+  given?: string
 }
 
 const WHO: Record<string, string> = { system: "System", developer: "Developer", user: "User", assistant: "Assistant" }
 const whoIs = (role: string) => WHO[role] ?? role
 
-interface Part { type?: string; text?: string; thinking?: string; name?: string; input?: unknown; content?: unknown; output?: unknown; summary?: unknown; source?: { data?: string }; image_url?: unknown }
+interface Part { id?: string; tool_use_id?: string; type?: string; text?: string; thinking?: string; name?: string; input?: unknown; content?: unknown; output?: unknown; summary?: unknown; source?: { data?: string }; image_url?: unknown }
 
-/** Text of a content value: a string, or the blocks of the three APIs. Pictures are named, not shown. */
+/** A picture of a message: the server's note of what it was, or its address, which the page loads only when it is one of its own. */
+function pictureIn(p: Part): string {
+  const url = p.source?.data ?? (typeof p.image_url === "string" ? p.image_url : (p.image_url as { url?: string } | undefined)?.url) ?? (p.source as { url?: string } | undefined)?.url ?? ""
+  return /^https?:\/\/\S+$/.test(url) ? `![Picture](${url})` : /^\[[\w.+/-]+, [\d,]+ KB\]$/.test(url) ? url : "[image]"
+}
+
+/** Text of a content value: a string, or the blocks of the three APIs. */
 export function plain(c: unknown): string {
   if (typeof c === "string") return c
   if (c == null) return ""
@@ -368,7 +400,7 @@ export function plain(c: unknown): string {
     const p = (raw ?? {}) as Part
     if (p.type === "text" || p.type === "input_text" || p.type === "output_text" || p.type === "summary_text" || p.type === "reasoning_text") return p.text ?? ""
     if (p.type === "tool_result" || p.type === "function_call_output") return plain(p.content ?? p.output)
-    if (/image/.test(p.type ?? "")) return "[Image, not shown here]"
+    if (/image/.test(p.type ?? "")) return pictureIn(p)
     return JSON.stringify(raw, null, 2)
   }).filter(Boolean).join("\n\n")
 }
@@ -383,7 +415,7 @@ export const pretty = argsText
 
 interface Message {
   role?: string; type?: string; content?: unknown; output?: unknown; name?: string; arguments?: unknown; input?: unknown; summary?: unknown
-  reasoning_content?: unknown; tool_calls?: { function?: { name?: string; arguments?: unknown } }[] | null
+  call_id?: string; tool_call_id?: string; reasoning_content?: unknown; tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[] | null
 }
 interface Body {
   system?: unknown; instructions?: unknown; messages?: unknown; input?: unknown; prompt?: unknown
@@ -399,14 +431,14 @@ export interface Conversation {
   asked: string[]
 }
 
-const call = (name: unknown, args: unknown): Turn => ({ kind: "call", who: "Tool call", name: String(name || "tool"), text: argsText(args) })
-const result = (content: unknown): Turn => ({ kind: "result", who: "Result", text: plain(content) })
+const call = (name: unknown, args: unknown, id?: string): Turn => ({ kind: "call", who: "Tool call", name: String(name || "tool"), text: argsText(args), id })
+const result = (content: unknown, id?: string): Turn => ({ kind: "result", who: "Result", text: plain(content), id })
 
 function messageTurns(m: Message): Turn[] {
-  if (m.type === "function_call" || m.type === "custom_tool_call") return [call(m.name, m.arguments ?? m.input)]
-  if (m.type === "function_call_output" || m.type === "custom_tool_call_output") return [result(m.output)]
+  if (m.type === "function_call" || m.type === "custom_tool_call") return [call(m.name, m.arguments ?? m.input, m.call_id)]
+  if (m.type === "function_call_output" || m.type === "custom_tool_call_output") return [result(m.output, m.call_id)]
   if (m.type === "reasoning") return [{ kind: "thinking", who: "Thinking", text: plain(m.summary) || plain(m.content) }]
-  if (m.role === "tool") return [result(m.content)]
+  if (m.role === "tool") return [result(m.content, m.tool_call_id)]
   const who = whoIs(m.role || m.type || "message"), out: Turn[] = []
   if (typeof m.reasoning_content === "string") out.push({ kind: "thinking", who: "Thinking", text: m.reasoning_content })
   if (Array.isArray(m.content)) {
@@ -415,14 +447,14 @@ function messageTurns(m: Message): Turn[] {
     const flush = () => { if (text.length) out.push({ kind: "text", who, text: plain(text) }); text = [] }
     for (const raw of m.content) {
       const p = (raw ?? {}) as Part
-      if (p.type === "tool_use") { flush(); out.push(call(p.name, p.input)) }
-      else if (p.type === "tool_result") { flush(); out.push(result(p.content)) }
+      if (p.type === "tool_use") { flush(); out.push(call(p.name, p.input, p.id)) }
+      else if (p.type === "tool_result") { flush(); out.push(result(p.content, p.tool_use_id)) }
       else if (p.type === "thinking") { flush(); out.push({ kind: "thinking", who: "Thinking", text: p.thinking ?? "" }) }
       else text.push(raw)
     }
     flush()
   } else out.push({ kind: "text", who, text: plain(m.content ?? m.output ?? (m.type ? m : "")) })
-  for (const t of m.tool_calls ?? []) out.push(call(t.function?.name, t.function?.arguments))
+  for (const t of m.tool_calls ?? []) out.push(call(t.function?.name, t.function?.arguments, t.id))
   return out
 }
 
@@ -451,6 +483,8 @@ export function conversation(input: string, truncated = false): Conversation | n
     isNum(body.temperature) ? `temperature ${body.temperature}` : "", isNum(body.top_p) ? `top p ${body.top_p}` : "",
     body.response_format?.type ? `${body.response_format.type} answer` : "",
   ].filter(Boolean)
+  const calls = new Map(turns.filter((t) => t.kind === "call" && t.id).map((t) => [t.id, t.text]))
+  for (const t of turns) if (t.kind === "result" && t.id) t.given = calls.get(t.id)
   return { turns: turns.filter((t) => t.text || t.kind === "call"), cut, asked }
 }
 
@@ -493,13 +527,6 @@ export function ran(e: MetricsRequest | undefined): string[] {
     ssd ? `${percent(ssd)} from the SSD` : "",
     isNum(e.vision_encode_ms) ? `pictures read in ${duration(e.vision_encode_ms / 1000)}` : "",
   ].filter(Boolean)
-}
-
-/** Prose with ``` fences split out: odd parts are code. */
-export function fenced(text: string): string[] {
-  const parts = text.split(/```[^\n]*\n([\s\S]*?)(?:```|$)/)
-  if (parts.length === 1) return parts
-  return parts.map((s, i) => (i % 2 ? s.replace(/\n$/, "") : s.replace(i ? /^\n+/ : /^/, "").replace(i < parts.length - 1 ? /\n+$/ : /$/, "")))
 }
 
 /* ---------- copying ---------- */

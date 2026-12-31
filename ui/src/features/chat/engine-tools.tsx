@@ -6,7 +6,7 @@ import { cn } from "cn"
 import type { PrivateCall, PrivateStep } from "@/api/types"
 import { Button } from "@/components/ui/button"
 import { LookedUpList, useLookedUp } from "@/features/knowledge/LookedUp"
-import { Given, Output } from "@/features/requests/OwnCalls"
+import { Given, Output } from "@/features/requests/Content"
 import { gist, pieces, toolName } from "@/features/requests/trace"
 import { duration } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
@@ -53,7 +53,7 @@ function Call({ call, ms, live, began }: { call: PrivateCall; ms: number | null;
       </button>
       {open ? (
         <div className="mt-1 mb-2 ml-2 grid gap-2.5 border-l border-line pl-4">
-          <Given raw={call.args} />
+          <Given name={call.tool} raw={call.args} />
           {call.result !== undefined ? <Output label={failed ? "What went wrong" : "Result"} text={call.result} cut={call.cut} /> : live ? <p className="text-sm text-fg-3">The result comes when it is done.</p> : null}
         </div>
       ) : null}

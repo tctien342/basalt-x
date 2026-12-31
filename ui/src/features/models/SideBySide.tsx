@@ -4,6 +4,7 @@ import { IconPlayerPlay, IconPlayerStopFilled } from "@tabler/icons-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
+import { Sideways } from "@/components/ui/sideways"
 import { int } from "@/lib/format"
 import { Markdown } from "./bits"
 import { errorText, type Defaults } from "./domain"
@@ -75,7 +76,7 @@ export function SideBySide({ name, speed, disabled, onBusy }: { name: string; sp
               : <Button size="sm" type="submit" disabled={!!disabled || !input.trim()} title={disabled}><IconPlayerPlay />Compare</Button>}
           </span>
         </div>
-        {!run ? <div className="flex flex-wrap gap-1.5">{IDEAS.map(([label, text]) => <Button key={label} size="sm" variant="ghost" disabled={!!disabled} title={text} onClick={() => void start(text)}>{label}</Button>)}</div> : null}
+        {!run ? <Sideways row="gap-1.5">{IDEAS.map(([label, text]) => <Button key={label} size="sm" variant="ghost" disabled={!!disabled} title={text} onClick={() => void start(text)}>{label}</Button>)}</Sideways> : null}
       </form>
       {run ? (
         <div className="@container grid gap-3">

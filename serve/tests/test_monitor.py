@@ -375,6 +375,45 @@ class MonitorTest(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_a_client_is_named_from_our_own_page_only(self):
+        import tempfile
+        from pathlib import Path
+
+        from serve.engine.mock import MockEngine
+        from serve.frontend import ChatTemplate
+        from serve.handler import serve
+        from serve.request_log import RequestLog
+        from serve.service import Service
+        from serve.util.text import ByteTokenizer
+        tok, tmp = ByteTokenizer(), tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        svc = Service(MockEngine(tok, "ok", max_context=4096), tok, ChatTemplate.from_file(Path(__file__).resolve().parents[2] / "serve/chat_template.jinja"))
+        svc.api_key, svc.request_log = "k3y", RequestLog(tmp.name + "/requests.sqlite")
+        httpd = serve(svc, port=0)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def ask(path, body=None, key="k3y", **headers):
+            req = urllib.request.Request(base + path, data=body if body is None else json.dumps(body).encode(), headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", **headers})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, {}
+        try:
+            self.assertEqual(ask("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}, **{"User-Agent": "Python/3.11 aiohttp/3.12.15"})[0], 200)
+            svc.request_log.flush()
+            row = ask("/api/monitor?limit=1")[1]["requests"][0]
+            self.assertEqual((row["who"]["id"], row["from"]["place"]), ("python", "this machine"))
+            self.assertIn({"id": "open-webui", "name": "Open WebUI", "kind": "web"}, ask("/api/monitor/clients")[1]["clients"])
+            name = {"key": row["from"]["key"], "client": "open-webui"}
+            self.assertEqual([ask("/api/monitor/clients", key="no")[0], ask("/api/monitor/clients", name, key="no")[0], ask("/api/monitor/clients", name, Origin="http://evil.example.com")[0], ask("/api/monitor/clients", {"key": "x", "client": None})[0]], [401, 401, 403, 400])
+            self.assertEqual(ask("/api/monitor/clients", name), (200, {"client": "open-webui"}))
+            self.assertEqual(ask("/api/monitor?limit=1")[1]["requests"][0]["who"], {"id": "open-webui", "name": "Open WebUI", "kind": "web", "how": "hand"})
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
     def test_a_refusal_with_a_body_keeps_its_answer(self):
         # A refusal answered without reading the request's body leaves unread bytes in the receive buffer;
         # a connection closed that way is reset on Windows and the client can lose the answer (the flake

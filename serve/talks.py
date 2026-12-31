@@ -11,6 +11,7 @@ import threading
 import zlib
 from collections import OrderedDict
 
+
 KNOWN = 20_000                  # digests in memory; the file has the others
 NEW, TEXT = 20_000, 16_000      # characters kept of a new message, and of a call's arguments or result
 TABLES = ("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, talk TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID",
@@ -68,7 +69,7 @@ class Talks:
     """The part of the request log about conversations. `log`: gives a connection to its file; the log's thread writes."""
 
     def __init__(self, log):
-        self.log, self.lock, self.known = log, threading.Lock(), OrderedDict()
+        self.log, self.lock, self.known, self.read = log, threading.Lock(), OrderedDict(), (-1, [])      # `read`: what `rows` gave, and at which change of the log
 
     def of(self, keys: list[str]) -> str:
         """The conversation that the first known one of `keys` names, or a new one."""
@@ -107,15 +108,18 @@ class Talks:
         for table in ("said", "talks", "turns"):
             db.execute(f"DELETE FROM {table}")
 
-    def list(self, limit: int, find: str = "") -> list[dict]:
-        with self.log._db() as db:
-            rows = db.execute("SELECT doc FROM talks WHERE instr(find, ?) OR ? = '' ORDER BY last DESC LIMIT ?", (find.casefold(), find, limit)).fetchall()
-        return [json.loads(r[0]) for r in rows]
+    def rows(self) -> list[dict]:
+        """All of them, read again only after a write: a poll filters and counts them."""
+        seen = self.log.changed
+        if self.read[0] != seen:
+            with self.log._db() as db:
+                self.read = (seen, [self.log.named(json.loads(r[0])) for r in db.execute("SELECT doc FROM talks")])
+        return self.read[1]
 
     def get(self, talk: str) -> dict | None:
         with self.log._db() as db:
             row = db.execute("SELECT doc FROM talks WHERE id = ?", (talk,)).fetchone()
-        return json.loads(row[0]) if row else None
+        return self.log.named(json.loads(row[0])) if row else None
 
     def turns(self, talk: str, after: float, before: float, limit: int) -> tuple[list[dict], bool]:
         """(the newest that started after and before these times, the oldest first; whether there are more of them)."""
@@ -131,6 +135,8 @@ def add(doc: dict | None, summary: dict, detail: dict) -> dict:
     out = usage.get("completion_tokens") or usage.get("output_tokens") or 0
     if summary["model"] not in doc["models"]:
         doc["models"] = [*doc["models"], str(summary["model"])]
+    if (who := summary.get("who")) and (who["id"] != "unknown" or not doc.get("who")):
+        doc["who"], doc["from"] = who, summary.get("from")
     if not doc["title"] or summary["started_at"] < doc["first"]:
         doc["title"] = summary.get("asked") or doc["title"]
     doc.update(first=min(doc["first"], summary["started_at"]), last=max(doc["last"], end), requests=doc["requests"] + 1, failed=doc["failed"] + (summary["state"] == "error"),

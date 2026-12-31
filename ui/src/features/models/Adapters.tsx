@@ -13,6 +13,7 @@ import { ListSearch, NothingFound, useFind } from "@/components/ui/find"
 import { Confirm, Menu, Modal, Sheet, type MenuItem } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
+import { Sideways } from "@/components/ui/sideways"
 import { toast } from "@/components/ui/toast"
 import { ago, bytes, familyStem } from "@/lib/format"
 import {
@@ -216,9 +217,9 @@ function Plate({ a, busy, base, hidden, top, atWork, writing, failed, onWords, o
           <Sizes a={a} top={top} onBits={onBits} />
           <div className="min-w-0 text-sm">
             <p className="mb-1.5 text-fg-3">{a.aliases.length ? `In ${a.aliases.length} ${a.aliases.length === 1 ? "alias" : "aliases"}` : "No alias"}{a.engine.last_used && !(atWork && loaded) ? <span className="num">, last used {ago(a.engine.last_used, now)}</span> : null}</p>
-            {a.aliases.length ? <p className="flex flex-wrap gap-1">{a.aliases.map((name) => (
+            {a.aliases.length ? <Sideways row="gap-1">{a.aliases.map((name) => (
               <Link key={name} to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link>
-            ))}</p> : inUse(a) ? <Link to={newAliasWith(a.id)} className="rounded-sm underline underline-offset-3">Make an alias with it</Link> : null}
+            ))}</Sideways> : inUse(a) ? <Link to={newAliasWith(a.id)} className="rounded-sm underline underline-offset-3">Make an alias with it</Link> : null}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3 text-sm text-fg-3">

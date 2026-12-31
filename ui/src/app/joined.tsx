@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { Link, useLocation } from "react-router"
 import { cn } from "cn"
 
 import { Glider } from "@/components/motion"
+import { Sideways } from "@/components/ui/sideways"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { KeptPages } from "./kept"
 import { worthKeeping } from "./last"
@@ -41,13 +42,11 @@ export function Joined() {
   )
 }
 
-/** The views of a page. Each is a link; the open one is marked, and on a phone brought into sight when they do not all fit. */
+/** The views of a page. Each is a link; the open one is marked, and in sight when they do not all fit. */
 export function Views({ entry, at, counts = {}, leadsTo = {} }: { entry: NavEntry; at: View; counts?: Counts; /** Instead of the bare address of a view. The open one has that, so a click on it takes its filters off. */ leadsTo?: Readonly<Record<string, string>> }) {
-  const box = useRef<HTMLElement>(null)
-  // sideways only: `scrollIntoView` would move the page too, which has its own place to come back to
-  useEffect(() => { const nav = box.current, on = nav?.querySelector<HTMLElement>("[data-on]"); if (nav && on) nav.scrollLeft = on.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2 }, [at])
   return (
-    <nav ref={box} aria-label={`${entry.label} views`} className="relative flex w-fit max-w-full gap-0.5 overflow-x-auto rounded-md bg-raised p-0.5 [scrollbar-width:none] max-sm:w-full">
+    <nav aria-label={`${entry.label} views`} className="flex w-fit max-w-full rounded-md bg-raised max-sm:w-full">
+      <Sideways at={at.to} className="flex-1" row="gap-0.5 p-0.5">
       <Glider className="rounded-sm bg-surface shadow-[0_0_0_1px_var(--line-strong)]" />
       {entry.views!.map((v) => (
         <Link key={v.to} to={v === at ? v.to : leadsTo[v.to] ?? v.to} data-on={v === at ? "" : undefined} aria-current={v === at ? "page" : undefined}
@@ -55,6 +54,7 @@ export function Views({ entry, at, counts = {}, leadsTo = {} }: { entry: NavEntr
           {v.label}{counts[v.to] != null ? <span className="num font-normal text-fg-3 max-sm:hidden">{counts[v.to]}</span> : null}
         </Link>
       ))}
+      </Sideways>
     </nav>
   )
 }
