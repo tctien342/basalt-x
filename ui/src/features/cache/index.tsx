@@ -12,6 +12,7 @@ import { Meter } from "@/components/ui/meter"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
+import { AsOf } from "@/features/engine/as-of"
 import { ExpertMatrix } from "@/features/engine/matrix-panel"
 import { bytes, percent } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
@@ -37,11 +38,17 @@ export default function CacheView() {
   const feed = usePoll<CachesResponse>("caches", () => api.control.caches(), { intervalMs: 4000 }), [ask, setAsk] = useState<CacheRow | null>(null), [open, setOpen] = useState(false)
   const old = feed.error instanceof ApiError && feed.error.status === 404, d = feed.data
 
-  const reset = async () => {
+  // what became of each one asked for: "" while the engine has not taken it, which can last as long as the reply it is at; else why it was not emptied
+  const [asked, setAsked] = useState<Record<string, string>>({})
+  const reset = () => {
     if (!ask) return
-    const r = await api.control.cacheReset(ask.key), t = textOf(ask.key)
-    toast(t.done ?? `${t.label}: emptied, ${bytes(r.freed)} freed`)
-    feed.refresh()
+    const { key } = ask, t = textOf(key)
+    setAsked((a) => ({ ...a, [key]: "" }))
+    api.control.cacheReset(key).then((r) => {
+      setAsked(({ [key]: _done, ...rest }) => rest)
+      toast(t.done ?? `${t.label}: emptied, ${bytes(r.freed)} freed`)
+      feed.refresh()
+    }, (e) => setAsked((a) => ({ ...a, [key]: e instanceof Error ? e.message : String(e) })))
   }
 
   return (
@@ -54,10 +61,11 @@ export default function CacheView() {
           <div className="grid grid-cols-1 gap-4">
             {feed.stale ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>The server does not answer. These are the last figures.</ErrorNote> : null}
             {ENGINE_NOTE[d.engine] ? <p role="status" className="text-sm text-fg-2">{ENGINE_NOTE[d.engine]}</p> : null}
+            <AsOf s={d.as_of_s} />
             <Panel title="Where they are"><div className="grid gap-6 pt-1 lg:grid-cols-3">{lanes(d).map((l) => <Bar key={l.place} lane={l} />)}</div></Panel>
             {grouped(d.caches).map((g) => (
               <div key={g.title} className="flex min-w-0 flex-col gap-4">
-                <Panel title={g.title} note={g.note}><ul className="divide-y divide-line">{g.rows.map((r) => <Row key={r.key} r={r} onReset={(row) => { setAsk(row); setOpen(true) }} />)}</ul></Panel>
+                <Panel title={g.title} note={g.note}><ul className="divide-y divide-line">{g.rows.map((r) => <Row key={r.key} r={r} asked={asked[r.key]} onReset={(row) => { setAsk(row); setOpen(true) }} />)}</ul></Panel>
                 {g.rows.some((r) => r.key === "expert-profile") ? <Learned /> : null}
               </div>
             ))}
@@ -93,7 +101,7 @@ function Bar({ lane: l }: { lane: Lane }) {
 }
 
 const WHERE: Record<Place, string> = { vram: "Graphics cards", ram: "RAM", ssd: "SSD" }
-function Row({ r, onReset }: { r: CacheRow; onReset(r: CacheRow): void }) {
+function Row({ r, asked, onReset }: { r: CacheRow; asked?: string; onReset(r: CacheRow): void }) {
   const t = textOf(r.key), note = noteOf(r), facts = figures(r), full = r.room > 0 && r.room !== r.bytes
   return (
     <li id={`cache-${r.key}`} tabIndex={-1} className="grid gap-x-6 gap-y-2 py-3 first:pt-1 last:pb-0 md:grid-cols-[minmax(0,1fr)_15rem_7.5rem] md:items-center">
@@ -101,13 +109,14 @@ function Row({ r, onReset }: { r: CacheRow; onReset(r: CacheRow): void }) {
         <h3 className="font-medium">{t.label}</h3>
         <p className="text-sm text-pretty text-fg-2">{t.what}</p>
         {facts.length || note ? <p className="num mt-0.5 text-sm text-pretty text-fg-3">{[note, ...facts].filter(Boolean).join(" · ")}</p> : null}
+        {asked ? <p role="alert" className="mt-0.5 text-sm text-pretty text-err">Not emptied: {asked}</p> : asked === "" ? <p role="status" className="mt-0.5 text-sm text-pretty text-fg-2">Being emptied. The engine does it as soon as it can, at the latest after the replies it is writing.</p> : null}
       </div>
       <div className="min-w-0">
         <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm"><span className="num text-fg">{sizeOf(r)}</span><span className="text-fg-3">{WHERE[r.place]}</span></p>
         {full ? <Meter className="mt-1.5" total={r.room} label={`${t.label}: ${sizeOf(r)}`} parts={[{ label: "Held", value: r.bytes, className: tone(r.place, 0) }]} /> : null}
       </div>
       <div className="md:text-right">
-        {r.reset ? <Button onClick={() => onReset(r)} aria-label={`Reset cache: ${t.label}`}>Reset cache</Button>
+        {r.reset ? <Button disabled={asked === ""} onClick={() => onReset(r)} aria-label={`Reset cache: ${t.label}`}>Reset cache</Button>
           : r.key === "experts-kept" ? <Link to="/engine/settings?q=fast-start" className="rounded-sm text-sm text-fg-2 underline underline-offset-3 hover:text-fg">Fast restart</Link>
           : <span className="text-sm text-fg-3">No reset now</span>}
       </div>

@@ -42,10 +42,10 @@ class Routes(Base):
             self.asked.append(key)
             return reset(key)
         self.engine.reset_cache = one
-        self.svc.caches.seen = None
+        self.svc.caches.told._of.clear()
 
     def rows(self):
-        self.svc.caches.seen = None
+        self.svc.caches.told._of.clear()
         status, body = self.request("GET", "/v1/caches")
         self.assertEqual(status, 200)
         return body, {r["key"]: r for r in body["caches"]}

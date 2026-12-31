@@ -14,12 +14,12 @@ import os
 import re
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 from serve.api.systemone import BUILT_IN      # the default of DECISION_KEY: the config's default arm
 from serve.config import secret_name
 from serve.engine.errors import EngineDied
+from serve.engine.last_answer import PerEngine, aged
 from serve.engine_profile import MOST_WINDOWS, EngineProfile
 from serve.knowledge import rerank
 from serve.totals import totals_path_for_model
@@ -89,6 +89,15 @@ def _row(key: str, group: str, label: str, help: str, value, default, **more) ->
 def _engine_rows(engine) -> list[dict]:
     """Without the rests: the device guard sets those (serve/device_guard.py)."""
     return [_row(**r) for r in json.loads(engine.set_command("SET"))["settings"] if r["group"] != "guard"]
+
+
+def _taken(answer: str, value):
+    """The value that the engine says it runs with now (`OK key value`), as its table writes it."""
+    try:
+        took = float(answer.split()[2])
+        return int(took) if took == int(took) else took
+    except (IndexError, ValueError, OverflowError):
+        return value
 
 
 def _running(svc) -> bool:
@@ -195,11 +204,12 @@ class EngineSettings:
     """One model's live settings: what is listed, what a POST changes, and the stored changes."""
 
     def __init__(self, path: str | None = None):
-        self.path, self.lock = path, threading.Lock()
+        self.path, self.lock = path, threading.Lock()      # one change at a time; a listing takes no lock, for a change waits for the engine
         self.stored = self._load()
         self.refused: dict[str, str] = {}      # key -> why its stored value was not applied
         self.defaults: dict[str, float] = {}   # the config's values: of the bridge's own settings and of START_KEYS
-        self.matrix_lock, self.matrix = threading.Lock(), None     # the last expert matrix: (when, it)
+        self.told = PerEngine(lambda svc: _engine_rows(svc.engine))         # the engine's rows
+        self.matrix = PerEngine(lambda svc: json.loads(svc.engine.set_command("EXPERTS")), fresh_s=1.0)
         self.windows = EngineProfile()
         self.guard_lock, self.guarded = threading.Lock(), {"thinking": 0, "answers": 0, "calls": 0}     # what the loop guard did since the server's start
 
@@ -374,9 +384,18 @@ class EngineSettings:
                 print(f"[server] warning: settings: the engine's list was not read, missed_q2 stays off: {e}", flush=True)
         engine.info["missed_q2"] = int(there)
 
-    def _rows(self, svcs) -> list[dict]:
+    def loaded(self, svc) -> None:
+        """After every start and wake of the engine: what it said before is forgotten, and it is asked at once."""
+        info = getattr(svc.engine, "info", None) or {}
+        for fact, what in (("settings", self.told), ("matrix", self.matrix), ("profile", self.windows.told)):
+            if info.get(fact):
+                what.loaded(svc)
+
+    def _rows(self, svcs) -> tuple[list[dict], float]:
+        """The table, and how many seconds ago the engine said its part of it."""
         live = [s for s in svcs if _usable(s)]
-        rows = _engine_rows(live[0].engine) if live else []
+        told, age = self.told.of(live[0]).look() if live else ([], 0.0)
+        rows = [dict(r) for r in told]
         rows += self._bridge_rows(svcs[0])
         if live:
             words = getattr(live[0].engine, "spawn", None)
@@ -385,30 +404,24 @@ class EngineSettings:
             r["default"] = self.defaults.get(r["key"], r["default"])     # the engine calls its start value the default
             r["changed"] = r["value"] != r["default"]
             r["note"] = "; ".join(x for x in (r["note"], self.refused.get(r["key"])) if x)
-        return sorted(rows, key=lambda r: GROUPS.index(r["group"]) if r["group"] in GROUPS else len(GROUPS))
+        return sorted(rows, key=lambda r: GROUPS.index(r["group"]) if r["group"] in GROUPS else len(GROUPS)), age
 
     def experts(self, svcs) -> tuple[int, dict]:
-        """The engine's `EXPERTS` answer, asked at most about once a second for all viewers. 404: this model or engine has
+        """The engine's last `EXPERTS` answer, asked for at most about once a second for all viewers. 404: this model or engine has
         no matrix; 503: no running engine to ask now."""
         def error(status, message):
             return status, {"error": {"type": "server_error" if status >= 500 else "invalid_request_error",
                                       "message": message}}
-        with self.matrix_lock:
-            if self.matrix and time.monotonic() - self.matrix[0] < 1.0:
-                return 200, self.matrix[1]
-            svc = next((s for s in svcs if _running(s)), None)
-            if svc is None:
-                return error(503, "the model is not loaded or is asleep")
-            if not (getattr(svc.engine, "info", None) or {}).get("matrix"):
-                return error(404, "this engine has no expert matrix")
-            try:
-                matrix = json.loads(svc.engine.set_command("EXPERTS", timeout=30.0))
-            except (EngineDied, TimeoutError, ValueError) as e:
-                return error(503, str(e))
-            if not matrix.get("layers"):
-                return error(404, "this model has no experts")
-            self.matrix = (time.monotonic(), matrix)
-            return 200, matrix
+        svc = next((s for s in svcs if _running(s)), None)
+        if svc is None:
+            return error(503, "the model is not loaded or is asleep")
+        if not (getattr(svc.engine, "info", None) or {}).get("matrix"):
+            return error(404, "this engine has no expert matrix")
+        try:
+            matrix, age = self.matrix.of(svc).look()
+        except (EngineDied, TimeoutError, ValueError) as e:
+            return error(503, str(e))
+        return (200, aged(matrix, age)) if matrix.get("layers") else error(404, "this model has no experts")
 
     def profile(self, svcs, windows=None) -> tuple[int, dict]:
         """`GET|POST /v1/engine/profile`; `windows`: a POST's, how many to measure (0 ends it)."""
@@ -418,8 +431,8 @@ class EngineSettings:
 
     def get(self, svcs) -> tuple[int, dict]:
         try:
-            with self.lock:
-                return 200, {"settings": self._rows(svcs), "overrides_path": self.path}
+            rows, age = self._rows(svcs)
+            return 200, aged({"settings": rows, "overrides_path": self.path}, age)
         except (EngineDied, TimeoutError, ValueError) as e:
             return 503, {"error": {"type": "server_error", "message": str(e)}}
 
@@ -455,7 +468,8 @@ class EngineSettings:
         if not live:
             raise EngineDied("the engine is not running")
         for svc in live:
-            svc.engine.set_command(f"SET {row['key']} {_text(value)}")
+            took = _taken(svc.engine.set_command(f"SET {row['key']} {_text(value)}"), value)
+            self.told.of(svc).change(lambda rows, took=took: [{**r, "value": took} if r["key"] == row["key"] else r for r in rows])
 
     def post(self, svcs, changes) -> tuple[int, dict]:
         """`{"set": {key: value}}`: all checked first, then applied; a refusal by the engine takes the applied ones back."""
@@ -463,7 +477,7 @@ class EngineSettings:
             raise ValueError('send {"set": {key: value, ...}}')
         with self.lock:
             try:
-                rows = {r["key"]: r for r in self._rows(svcs)}
+                rows = {r["key"]: r for r in self._rows(svcs)[0]}
             except (EngineDied, TimeoutError) as e:
                 return 503, {"error": {"type": "server_error", "message": str(e)}}
             plan, errors = [], {}
@@ -505,6 +519,7 @@ class EngineSettings:
                 print(f"[server] settings: {key} {_text(row['value'])} -> {_text(value)}", flush=True)
             self._save()
             try:
-                return 200, {"applied": applied, "settings": self._rows(svcs)}
+                rows, age = self._rows(svcs)
+                return 200, aged({"applied": applied, "settings": rows}, age)
             except (EngineDied, TimeoutError, ValueError) as e:
                 return 200, {"applied": applied, "settings": [], "error": str(e)}

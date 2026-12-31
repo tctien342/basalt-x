@@ -1,4 +1,6 @@
 """Transport and output state owned by one launch of the resident engine."""
+import collections
+import contextlib
 import queue
 import subprocess
 import threading
@@ -13,6 +15,39 @@ from serve.engine.process_lines import AUTO_FLAGS, PreemptClock, conversation_fa
 FATAL_PREFIXES = ("ERR verify: timed out at layer ", "ERR verify batch: timed out at layer ",
                   "ERR verify: an earlier window never finished", "ERR verify batch: an earlier window never finished")
 NOT_KNOWN = "ERR expected: GEN "      # what an engine says of a command it does not know; the server sends no such request
+
+
+class InOrder(queue.Queue):
+    """The answers to lines that the engine takes in the order they were sent, however many are under way: each goes to the one who sent the
+    line, also when that one waits no more, so that a late answer is never taken for the next one's."""
+
+    def __init__(self):
+        super().__init__()
+        self._turn, self._askers, self._ended = threading.Lock(), collections.deque(), False
+
+    def asker(self) -> queue.Queue:
+        """Where the answer to the line that is sent next will come; None at the engine's end."""
+        with self._turn:
+            mine = queue.Queue()
+            if self._ended:
+                mine.put(None)
+            else:
+                self._askers.append(mine)
+            return mine
+
+    def not_sent(self, mine: queue.Queue) -> None:
+        with self._turn, contextlib.suppress(ValueError):
+            self._askers.remove(mine)
+
+    def put(self, line, block=True, timeout=None) -> None:
+        with self._turn:
+            self._ended = self._ended or line is None
+            to = list(self._askers) if line is None else [self._askers[0]] if self._askers else []
+            for mine in to:
+                self._askers.popleft()
+                mine.put(line)
+        if not to:
+            super().put(line, block, timeout)
 
 
 class EngineRun:
@@ -40,7 +75,7 @@ class EngineRun:
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
         self.lora_q: queue.Queue = queue.Queue()        # the LORA command answers, never a reply line
         self.unknown: set[str] = set()                  # LORA or PLEPACK, once this engine did not know the word
-        self.set_q: queue.Queue = queue.Queue()         # the SET, EXPERTS and PEER answers, never a reply line
+        self.set_q = InOrder()                          # the SET, EXPERTS, PROFILE and PEER answers, never a reply line
         # the native command each request thread runs, the slot it numbered and when it was recorded (under slot_cv):
         # a record belongs to one request's thread, and a restart drops them all, since no command outlives the engine
         # that read it. The time is there for a reader that held a request's status across the record: a thread's ident

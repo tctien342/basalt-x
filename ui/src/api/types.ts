@@ -944,6 +944,8 @@ export interface EngineSetting {
 export interface EngineSettingsResponse {
   settings: EngineSetting[]
   overrides_path?: string
+  /** The engine's part is what it said so many seconds ago: it was too busy to answer. Absent while it is of now. */
+  as_of_s?: number
 }
 
 /** GET /v1/engine/experts: where every routed expert is. `home` and `heat` are base64, layers x experts bytes, row by row. */
@@ -970,6 +972,8 @@ export interface CachesResponse {
   engine: "up" | "busy" | "asleep" | "unloaded" | "unknown"
   caches: CacheRow[]
   places: Partial<Record<CacheRow["place"], { total: number; used: number }>>
+  /** The engine's part is what it said so many seconds ago: it was too busy to answer. Absent while it is of now. */
+  as_of_s?: number
 }
 
 export interface ExpertsResponse {
@@ -982,6 +986,8 @@ export interface ExpertsResponse {
   heat: string
   counts: Record<string, number>
   window_s: number
+  /** The engine's part is what it said so many seconds ago: it was too busy to answer. Absent while it is of now. */
+  as_of_s?: number
 }
 
 /** One lane of the machine in a mean window: ms at work and ms waiting for another; the rest it is idle. */
@@ -1008,4 +1014,4 @@ export interface ProfileResult {
   sample?: ProfileSample | null
 }
 /** GET /v1/engine/profile. */
-export interface ProfileResponse { available: boolean; why?: string; state?: "off" | "waiting" | "running"; want?: number; done?: number; result?: ProfileResult | null }
+export interface ProfileResponse { available: boolean; why?: string; state?: "off" | "waiting" | "running"; want?: number; done?: number; result?: ProfileResult | null; /** As in EngineSettingsResponse. */ as_of_s?: number }

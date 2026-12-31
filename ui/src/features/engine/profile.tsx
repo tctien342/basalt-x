@@ -18,6 +18,7 @@ import { streamReply } from "@/features/models/stream"
 import { ago, aliasName, fixed, int, isNum, percent } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { usePoll } from "@/lib/usePoll"
+import { AsOf } from "./as-of"
 import { copyText, message } from "./copy"
 import { byRows, compare, cost, drafts, idle, inShort, keep, KEEP, kindWord, laneName, LAYER_PARTS, layerMs, loadKept, mainPoint, perWords, setOf, signedMs, split, stageWords, textOf, waits, when, type Change, type Per } from "./profile-data"
 import { STRIPES, Timeline } from "./profile-timeline"
@@ -38,7 +39,7 @@ export default function ProfileView() {
   const pace = useRef(HOUR)   // it is read again and again only while something is measured
   // no try around it: the React Compiler leaves a component with such a block as it is, and this one has 48 layers to draw
   const feed = usePoll("engine-profile", () => api.control.profile().then((r) => {
-    pace.current = r.available && r.state && r.state !== "off" ? 500 : HOUR
+    pace.current = r.available && r.state && r.state !== "off" ? 500 : r.as_of_s ? 2000 : HOUR
     return r
   }, (e) => {
     if (pace.current < HOUR) pace.current = 2000
@@ -59,6 +60,7 @@ export default function ProfileView() {
   const unit = <Segmented<Per> label="Figures for" value={per} onChange={setPer} options={[{ value: "token", label: "A token" }, { value: "window", label: "A window" }]} />
   return (
     <div className="grid gap-4">
+      <AsOf s={data.as_of_s} />
       <Measure state={data.state ?? "off"} want={data.want ?? 0} done={data.done ?? 0} last={result?.at} refresh={feed.refresh} />
       {error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>The last reading failed; this is the one before: {message(error)}</ErrorNote> : null}
       {result ? <>
@@ -110,8 +112,9 @@ function Measure({ state, want, done, last, refresh }: { state: "off" | "waiting
   }
   const cancel = async () => {
     reply.current?.abort()
+    setBusy(true)
     try { await api.control.setProfile(0) } catch (e) { setNote(`It could not be stopped: ${message(e)}`) }
-    refresh()
+    setBusy(false); refresh()
   }
   return (
     <Panel title="Measure" signal={last ?? 0} light="var(--ok)">
@@ -121,7 +124,7 @@ function Measure({ state, want, done, last, refresh }: { state: "off" | "waiting
           <span className="text-sm font-medium text-fg-2">Windows at most</span>
           <Segmented<(typeof WINDOWS)[number]> label="How many windows" className="h-9 items-center" value={windows} onChange={setWindows} options={WINDOWS.map((v) => ({ value: v, label: v }))} />
         </div>
-        {on || test ? <Button onClick={() => void cancel()}><IconPlayerStopFilled />Stop</Button> : <Button variant="primary" disabled={busy} onClick={() => void start()}><IconPlayerPlay />Measure</Button>}
+        {on || test ? <Button disabled={busy} onClick={() => void cancel()}><IconPlayerStopFilled />{busy ? "Stopping…" : "Stop"}</Button> : <Button variant="primary" disabled={busy} onClick={() => void start()}><IconPlayerPlay />{busy ? "Starting…" : "Measure"}</Button>}
         {on ? (
           <div className="min-w-48 flex-1 pb-1">
             <p role="status" className="num mb-1.5 text-sm text-fg-2">{state === "waiting" ? (test ? "The test prompt is being read" : "Waiting: it begins when the next reply is written") : `Window ${int(done)} of at most ${int(want)}`}</p>

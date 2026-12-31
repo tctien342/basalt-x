@@ -9,6 +9,7 @@ import threading
 import time
 
 from serve.engine.errors import EngineDied
+from serve.engine.last_answer import PerEngine, aged
 
 MOST_WINDOWS = 256
 IDLE_S = 300          # a measurement that nobody asks about for so long ends: stamped windows are a little slower
@@ -16,7 +17,8 @@ IDLE_S = 300          # a measurement that nobody asks about for so long ends: s
 
 class EngineProfile:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()                # one question or measurement at a time; a look (GET) does not take it
+        self.told = PerEngine(self._look)           # what the last look showed
         self.result: dict | None = None
         self.seen: dict = {}          # the request that decoded while this measurement ran
         self.open = False             # a measurement was started and its result is not taken yet
@@ -30,13 +32,22 @@ class EngineProfile:
             return error(503, "the model is not loaded or is asleep")
         if not (getattr(svc.engine, "info", None) or {}).get("profile"):
             return error(404, "this engine has no profile")
+        try:
+            if words is None:
+                shown, age = self.told.of(svc).look()
+            else:
+                shown, age = self._look(svc, words), 0.0
+                self.told.of(svc).put(shown)
+        except (EngineDied, TimeoutError, ValueError) as e:
+            return error(503, str(e))
+        return (200, aged(shown, age)) if shown.get("available") else error(404, "this model has no profile")
+
+    def _look(self, svc, words: int | None = None) -> dict:
+        """Asks the engine, takes a result that is whole, and ends a measurement whose reply is over; what is shown then."""
         with self.lock:
-            try:
-                got = self._ask(svc, words)
-            except (EngineDied, TimeoutError, ValueError) as e:
-                return error(503, str(e))
+            got = self._ask(svc, words)
             if not got.get("layers"):
-                return error(404, "this model has no profile")
+                return {"available": False}
             if words:
                 self.open, self.seen = True, {}
             elif self.open and got["on"] and got["done"] and not self._note_request(svc):
@@ -46,12 +57,12 @@ class EngineProfile:
                 self._note_request(svc)
                 if not got["on"]:
                     self.result, self.open = self._named(svc, got["result"]) if got["result"] else self.result, False
-            return 200, {"available": True, "state": "off" if not got["on"] else "running" if got["done"] else "waiting",
-                         "want": got["want"], "done": got["done"], "result": self.result}
+            return {"available": True, "state": "off" if not got["on"] else "running" if got["done"] else "waiting",
+                    "want": got["want"], "done": got["done"], "result": self.result}
 
     @staticmethod
     def _ask(svc, words: int | None = None) -> dict:
-        return json.loads(svc.engine.set_command("PROFILE" if words is None else f"PROFILE {words}", timeout=30.0))
+        return json.loads(svc.engine.set_command("PROFILE" if words is None else f"PROFILE {words}"))
 
     def _watch(self, svc, on: bool) -> None:
         if self.timer is not None:

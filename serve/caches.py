@@ -9,16 +9,16 @@ from __future__ import annotations
 import os
 import shutil
 import threading
-import time
 from pathlib import Path
 
 from serve.api import documents
 from serve.engine.errors import EngineDied
+from serve.engine.last_answer import PerEngine, aged
 from serve.engine.flags import flag_value
 from serve.util.ram import meminfo_mib
 
 LOOK_S = 1.0            # the engine is asked at most this often, for all viewers
-ANSWER_S = 30.0         # the engine answers between two windows
+ANSWER_S = 120.0        # the engine answers between two windows or two parts of a long prompt; nobody waits for that but the first look
 KERNELS = "CUDA_CACHE_PATH"
 
 
@@ -50,8 +50,8 @@ def _files(folder: str) -> tuple[int, int]:
 class Caches:
     def __init__(self, svc):
         self.svc = svc
-        self.lock = threading.Lock()                            # one look or reset at a time
-        self.seen: tuple[float, dict] | None = None             # the last listing: (when, it)
+        self.lock = threading.Lock()                            # one reset at a time
+        self.told = PerEngine(lambda svc: svc.engine.caches(timeout=ANSWER_S), fresh_s=LOOK_S)      # the engine's rows
 
     # -- the bridge's own --
     def _own(self) -> list[dict]:
@@ -109,33 +109,40 @@ class Caches:
             pass
         return out
 
-    def _engine(self) -> tuple[list[dict], str]:
-        """The engine's rows and its state; rows of an engine that does not answer now are left out, and the state says so."""
+    def loaded(self) -> None:
+        """After every start and wake of the engine: its rows are asked for at once."""
+        if (getattr(self.svc.engine, "info", None) or {}).get("caches"):
+            self.told.loaded(self.svc)
+
+    def _engine(self) -> tuple[list[dict], str, float]:
+        """The engine's rows, its state and how many seconds ago it said the rows; those of an engine that never answered are left out, and the state says so."""
         if not _up(self.svc):
-            return [], "asleep" if self.svc.loaded() else "unloaded"
+            return [], "asleep" if self.svc.loaded() else "unloaded", 0.0
         if not (getattr(self.svc.engine, "info", None) or {}).get("caches"):
-            return [], "unknown"
+            return [], "unknown", 0.0
         try:
-            rows = self.svc.engine.caches(timeout=ANSWER_S)
+            rows, age = self.told.of(self.svc).look()
             if not getattr(self.svc.vision, "media_cache", False):      # (--media-cache is off: the engine is given no picture to keep)
                 rows = [r for r in rows if r["key"] != "pictures" or r.get("entries")]
-            return rows, "up"
+            return rows, "up", age
         except TimeoutError:
-            return [], "busy"
+            return [], "busy", 0.0
         except (EngineDied, ValueError):
-            return [], "unloaded"
+            return [], "unloaded", 0.0
 
     def listing(self) -> dict:
-        with self.lock:
-            if self.seen is None or time.monotonic() - self.seen[0] >= LOOK_S:
-                rows, state = self._engine()
-                self.seen = (time.monotonic(), {"engine": state, "caches": rows + self._own(), "places": self._places()})
-            return self.seen[1]
+        rows, state, age = self._engine()
+        return aged({"engine": state, "caches": rows + self._own(), "places": self._places()}, age)
+
+    def emptied(self, *keys: str, less: int | None = None) -> None:
+        """The engine has emptied these: what it said of them before is not shown again. `less`: the bytes that one holds less, if it said so."""
+        def without(rows: list[dict]) -> list[dict]:
+            return [{**{k: r[k] for k in ("key", "place", "room", "note", "reset") if k in r}, "bytes": 0 if less is None else max(0, r["bytes"] - less)} if r["key"] in keys else r for r in rows]
+        self.told.of(self.svc).change(without)
 
     def reset(self, key: str) -> dict:
         """Empties one: {"key", "freed": bytes}. Refused with the reason, when nothing has changed."""
         with self.lock:
-            self.seen = None
             own = {r["key"]: r for r in self._own()}
             if key in own:
                 self._reset_own(key)
@@ -145,6 +152,7 @@ class Caches:
             if not (getattr(self.svc.engine, "info", None) or {}).get("caches"):
                 raise Refused("this engine cannot empty its caches one by one")
             freed = self.svc.engine.reset_cache(key)
+            self.emptied(key, less=freed)
             if key == "prompt-starts" and self.svc.warm is not None:
                 self.svc.warm.cleared()                         # they are read again, while nothing else goes on
             print(f"[server] cache {key} emptied: {freed / 2 ** 20:.0f} MiB", flush=True)

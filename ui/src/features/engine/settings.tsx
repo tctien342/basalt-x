@@ -22,6 +22,7 @@ import { int } from "@/lib/format"
 import { deviceName, guarding } from "@/lib/guard"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
+import { AsOf } from "./as-of"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { CopiesStrip } from "./copies-strip"
 import { message } from "./copy"
@@ -104,9 +105,14 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   const discard = () => { setDraft({}); setRefused({}); setError("") }
 
   const send = async (changes: Record<string, SettingValue | null>) => {
-    const r = await api.control.setSettings(changes)
-    if (r.settings.length) setAnswer({ over: feed.data, settings: r.settings })       // empty: the engine could not list them just now
-    feed.refresh()
+    setBusy(true)
+    try {
+      const r = await api.control.setSettings(changes)
+      if (r.settings.length) setAnswer({ over: feed.data, settings: r.settings })       // empty: the engine could not list them just now
+      feed.refresh()
+    } finally {
+      setBusy(false)
+    }
   }
   const apply = async () => {
     // back in the server's unit
@@ -115,7 +121,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
       return [e.setting.key, per > 1 && typeof e.value === "number" ? Math.round(e.value * per) : e.value]
     }))
     const old = before(raw, Object.keys(changes))
-    setBusy(true); setError(""); setRefused({})
+    setError(""); setRefused({})
     try {
       await send(changes)
       setDraft({})
@@ -129,8 +135,6 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
         setRefused(errors)
         setError(`Nothing was applied. ${Object.entries(errors).map(([k, v]) => `${settings.find((s) => s.key === k)?.label ?? k}: ${v}`).join("; ")}`)
       }
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -193,6 +197,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
           Only changed <span className="num text-fg-3">{changed}</span>
         </label>
       </div>
+      <AsOf s={feed.data?.as_of_s} className="pt-3" />
       {none ? <p className="pt-3 text-sm text-pretty text-fg-3">This server cannot change settings while it runs. A newer engine server shows them here.</p>
         : settings.every((s) => !s.hot || s.source === "bridge") ? <p className="pt-3 text-sm text-pretty text-fg-3">The engine's own settings are shown while a model is loaded and awake.</p> : null}
       {groups.length && wide ? (
@@ -241,7 +246,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
           {words.length ? "The search looks at names, flags and explanations." : "Nothing was changed while the engine runs."}
         </Empty>
       )}
-      {pending.length || error ? (
+      {pending.length || error || busy ? (
         <div role="group" aria-label="Changes not applied" className="arrive sticky bottom-0 z-10 -mx-4 mt-3 -mb-4 border-t border-line-strong bg-surface px-4 py-3">
           {error ? <div className="mb-2"><ErrorNote>{error}</ErrorNote></div> : null}
           {pending.length ? (
@@ -254,9 +259,10 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
               ))}
             </ul>
           ) : null}
+          {busy ? <p role="status" className="mt-1 text-sm text-pretty text-fg-2">The engine takes it as soon as it can: at once, or after the part of a long prompt that it is reading.</p> : null}
           {/* the quick chat button floats over the right end on a phone */}
           <div className="mt-2 flex flex-wrap gap-2 pr-14 md:pr-0">
-            <Button variant="primary" disabled={!live || busy || wrong || !pending.length} onClick={() => void apply()}>Apply</Button>
+            <Button variant="primary" disabled={!live || busy || wrong || !pending.length} onClick={() => void apply()}>{busy ? "Applying…" : "Apply"}</Button>
             <Button disabled={busy} onClick={discard}>Discard</Button>
           </div>
         </div>

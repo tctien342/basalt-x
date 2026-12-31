@@ -21,7 +21,7 @@ const list: EngineSetting[] = [
 ]
 
 const realFetch = globalThis.fetch
-let posted: unknown[] = [], reply: () => Response, read: () => Response
+let posted: unknown[] = [], reply: () => Response | Promise<Response>, read: () => Response
 beforeEach(() => {
   posted = []
   read = () => Response.json({ settings: list })
@@ -156,6 +156,23 @@ test("edits are collected, shown old to new, and sent together in the server's u
   await click("Apply")
   expect(posted).toEqual([{ set: { "conversation-cache-mib": 49664, "suffix-draft": null } }])
   expect(pending()).toBeNull()
+})
+
+test("while the engine is busy the view says how old its figures are, and that a change is under way", async () => {
+  let take = (_: Response) => {}
+  read = () => Response.json({ settings: list, as_of_s: 20 })
+  reply = () => new Promise((r) => { take = r })
+  await show("/engine/settings?open=writing")
+  expect(document.body.textContent).toContain("As of 20 s ago")
+  type("Draft window", "7")
+  await click("Apply")
+  expect(pending()!.textContent).toContain("Applying…")
+  expect(within(pending()!).getByRole("status").textContent).toContain("as soon as it can")
+  expect(box("Draft window").value).toBe("7")
+  read = () => Response.json({ settings: list })
+  await act(async () => { take(Response.json({ applied: [], settings: list })); await new Promise((r) => setTimeout(r, 20)) })
+  expect(pending()).toBeNull()
+  expect(document.body.textContent).not.toContain("As of")
 })
 
 test("a wrong value cannot be applied, and Discard drops the edits", async () => {

@@ -24,7 +24,8 @@ numbering. 2 is the CPU, 4 not in RAM (any other byte is shown as CPU).
 
 `decision-alias` is a setting whose value is a name; its choices are the aliases served now, sent by the server. `loop-guard-mode` (group Loop guard, `?open=loopguard`) has words too, and its row brings `did`, what the guard did since the server's start (`guardedText`). It has nothing to do with the device guard (`guard-panel.tsx`, `?open=guard`) nor with the extra passes of the group Loop.
 
-`settings.tsx` is the Settings view: from 1120 px the groups with their state stand at the left and the fields of one at the right, below that each group folds to its line of state; edits are collected, then sent together. A row is
+`settings.tsx` is the Settings view: from 1120 px the groups with their state stand at the left and the fields of one at the right, below that each group folds to its line of state; edits are collected, then sent together. In the middle of a long prompt the engine answers
+after many seconds: the server then gives what it said before with `as_of_s`, and `as-of.tsx` says so in the settings, the matrix, the profile and the caches; a change waits, and the bar says that it does. A row is
 in `settings-fields.tsx`: `LiveRow` for what can change now, `FixedRow` for the start words (`hot: false`), which are facts without a control. Under "Memory for 2-bit copies" either has `copies-strip.tsx`: how full the memory is, the way to a new size, and the hit rate of the last seconds and since the start (figures and words in `src/lib/copies.ts`, shared with the Overview). A hit rate is of the misses a copy was allowed to serve; with none asked for there is no rate.
 **All words are in `settings-text.ts`**, in the page's order: group, label, the line that is always visible, what more and less does, cost,
 when to change it, and for a start word the engine's own default, which the server does not send. `settings-text.test.ts` reads the

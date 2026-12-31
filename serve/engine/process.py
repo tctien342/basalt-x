@@ -239,7 +239,6 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
         self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart
         self.lora_lock = threading.Lock()           # one LORA command at a time, across a restart
-        self.set_lock = threading.Lock()            # one SET line at a time, across a restart
 
         self._start(lazy=lazy)
 
@@ -784,30 +783,30 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
     def set_command(self, command: str, timeout: float = 120.0) -> str:
         """A `SET`, `EXPERTS` or `PROFILE` line (src/program/serve/README.md; INFO `settings=1`, `matrix=1`, `profile=1`): it goes over stdin like
         CACHE CLEAR, the engine takes it between two windows, and the pump takes the one-line answer (`{"settings": [...]}`,
-        `OK key value` or the matrix's `{"layers": ...}`). One at a time. A refusal (`ERR SET: <why>`) or a sleeping engine is a
-        ValueError; TimeoutError when it did not answer in time."""
+        `OK key value` or the matrix's `{"layers": ...}`). Several may be under way: the engine takes all it has at its next pause and answers in
+        their order. A refusal (`ERR SET: <why>`) or a sleeping engine is a ValueError; TimeoutError when it did not answer in time."""
         if not self.alive():
             raise EngineDied("the engine is not running")
-        with self.set_lock, self.sleep_lock:
+        with self.sleep_lock:                             # the lines and their askers in one order, and not across a restart
             if self.asleep:
                 raise ValueError("the model is asleep: wake it first")
-            q = self.set_q
-            while True:                                   # an earlier call's late answer is not this one's
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    break
-            self._send(command)
+            answers = self.set_q
+            mine = answers.asker()
             try:
-                line = q.get(timeout=timeout)
-            except queue.Empty:
-                raise TimeoutError(f"the engine did not answer {command}") from None
-            if line is None:
-                raise EngineDied("the engine ended")
-            text = line.strip()
-            if text.startswith(("ERR SET:", "ERR PEER:")):
-                raise ValueError(text.partition(":")[2].strip() or "the engine refused the setting")
-            return text
+                self._send(command)
+            except BaseException:
+                answers.not_sent(mine)
+                raise
+        try:
+            line = mine.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError(f"the engine did not answer {command}") from None
+        if line is None:
+            raise EngineDied("the engine ended")
+        text = line.strip()
+        if text.startswith(("ERR SET:", "ERR PEER:")):
+            raise ValueError(text.partition(":")[2].strip() or "the engine refused the setting")
+        return text
 
     def peer(self, word: str = "", timeout: float = 60.0) -> dict:
         """`PEER [LEND|HOME]` (INFO `peer_lend=1`): the second card's expert tier lent to another process, taken back, or

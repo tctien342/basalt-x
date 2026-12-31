@@ -10,6 +10,7 @@ import { int, percent } from "@/lib/format"
 import { useTheme } from "@/lib/theme"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
+import { AsOf } from "./as-of"
 import { message } from "./copy"
 import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, swept, tally, tokenOf, type Matrix } from "./matrix"
 import { colours, paint } from "./matrix-draw"
@@ -54,6 +55,7 @@ export function ExpertMatrix({ main = 0 }: { main?: number }) {
           ) : <Skeleton className="h-56" />}
         </Panel>
       )}
+      {matrix ? <AsOf s={feed.data?.as_of_s} className="mt-2" /> : null}
     </div>
   )
 }

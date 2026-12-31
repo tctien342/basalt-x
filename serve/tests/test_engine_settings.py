@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from serve.engine.errors import EngineDied
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
+from serve.engine.process_run import EngineRun
 from serve.api.systemone import parse_decisions
 from serve.engine.lora import parse_plan
 from serve.engine_settings import LOOP, START_KEYS, EngineSettings, settings_path_of
@@ -333,7 +334,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual((status, body["layers"], body["experts"], body["counts"]["cpu_cached"]), (200, 2, 2, 1))
         self.assertEqual(self.experts()[1], body)
         self.assertEqual(self.engine.set_lines, ["EXPERTS"])
-        self.svc.engine_settings.matrix = None
+        self.svc.engine_settings.matrix._of.clear()
         self.engine.set_command = lambda command, timeout=0: '{"layers":0}'
         self.assertEqual(self.experts()[0], 404)
         self.engine.asleep = True
@@ -404,8 +405,8 @@ class Command(unittest.TestCase):
 
     def engine(self, *answers):
         engine = ProcessEngine.__new__(ProcessEngine)
-        engine.set_lock, engine.sleep_lock, engine.asleep = threading.Lock(), threading.RLock(), False
-        engine.set_q = queue.Queue()
+        engine.sleep_lock, engine.asleep = threading.RLock(), False
+        engine._run = EngineRun(ended=False)
         engine.set_q.put("OK stale 1\n")
         engine.sent = []
         engine.alive = lambda: True
@@ -436,6 +437,27 @@ class Command(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "asleep"):
             engine.set_command("SET x 1")
         self.assertEqual(engine.sent, [])
+
+    def test_several_are_under_way_and_a_late_answer_is_not_the_next_ones(self):
+        engine, got = self.engine(), {}
+        with self.assertRaises(TimeoutError):
+            engine.set_command("EXPERTS", timeout=0.05)             # its answer is still to come
+        asks = [threading.Thread(target=lambda line=line: got.update({line: engine.set_command(line, timeout=10)})) for line in ("SET", "SET x 1")]
+        for n, ask in enumerate(asks):
+            ask.start()
+            while len(engine.sent) < n + 2:                         # the second is sent while the first waits
+                ask.join(0.01)
+        for line in ('{"layers":0}\n', '{"settings":[]}\n', "OK x 1\n"):
+            engine.set_q.put(line)
+        for ask in asks:
+            ask.join(10)
+        self.assertEqual(got, {"SET": '{"settings":[]}', "SET x 1": "OK x 1"})
+        engine._send = lambda line: (_ for _ in ()).throw(EngineDied("gone"))
+        self.assertRaises(EngineDied, engine.set_command, "SET")
+        engine._send = lambda line: engine.set_q.put("OK y 2\n")
+        self.assertEqual(engine.set_command("SET y 2", timeout=1), "OK y 2")      # the line that was not sent has no answer to come
+        engine.set_q.put(None)
+        self.assertRaises(EngineDied, engine.set_command, "SET", 1)
 
     def test_the_overrides_file_is_beside_the_config(self):
         self.assertEqual(settings_path_of("/r/serve.json"), "/r/serve.settings.json")

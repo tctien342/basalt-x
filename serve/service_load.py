@@ -82,6 +82,8 @@ class ServiceLoad:
         self.loading = True
         try:
             self._ensure_loaded()
+            self.engine_settings.loaded(self)
+            self.caches.loaded()
             if self.on_loaded is not None:
                 self.on_loaded()
             # A cold load can outlast the idle timeout. Refresh it before releasing the fifo.
@@ -304,7 +306,9 @@ class ServiceLoad:
             raise ValueError("this engine has no conversation cache")
         if self.warm is not None:
             self.warm.cleared()
-        return self.engine.clear_cache()
+        gone = self.engine.clear_cache()
+        self.caches.emptied("chats-ram", "chats-ssd", "prompt-starts")
+        return gone
 
     def _say_died(self, e: Exception) -> None:
         """Print the server-window line for an engine that ended mid-request."""
