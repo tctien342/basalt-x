@@ -19,6 +19,8 @@ import { PartTabs, type Part } from "@/components/ui/part-tabs"
 import { toast } from "@/components/ui/toast"
 import { anotherLook, lookOf, looksOf } from "@/lib/avatar"
 import { bytes, familyStem, int } from "@/lib/format"
+import { usePoll } from "@/lib/usePoll"
+import { readChoice } from "@/features/engine/model-choice-data"
 import { namesOf, valueOf } from "@/features/thinking/domain"
 import { autoOf, BY, settingsOf, titleOf, withSettings } from "@/features/thinking/modes"
 import { withEdits, type PackEdits, type PacksData } from "@/features/knowledge/packData"
@@ -28,6 +30,7 @@ import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./
 import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SwitchArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { LoopGuard } from "./LoopGuard"
+import { measuredLine, type Optimisation } from "./measured"
 import { CopyButton, StillTesting } from "./bits"
 import { ChatTemplate } from "./ChatTemplate"
 import { Closeness } from "./Closeness"
@@ -208,6 +211,9 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     }
   }
   const messages = { errors, warnings }
+  // a server with one model does not say which pack it runs: the line then names the pack it was measured on
+  const pack = usePoll("model-choice", async () => readChoice(await api.modelChoice.state().catch(() => null)), { intervalMs: 60_000 }).data?.model
+  const measured = (what: Optimisation | "") => (what ? <p className="text-sm text-pretty text-fg-3">{measuredLine(what, pack)}</p> : null)
   const makeLive = async () => {
     try {
       const got = await api.lora.updateAlias(row!.name, { status: "live" })
@@ -303,6 +309,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 const { expert_reads: _, ...rest } = draft.defaults
                 set({ defaults: on ? { ...rest, expert_reads: "full" } : rest })
               }} />
+                  {measured(expert === "full" ? "" : expert.startsWith("auto-") ? "auto" : "list")}
                 </div>
               ) : null}
               {data.expert_modes?.length ? (
@@ -314,6 +321,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     const { adaptive_k: _, ...rest } = draft.defaults
                     set({ defaults: k ? { ...rest, adaptive_k: k } : rest })
                   }} />
+                  {measured(!adaptiveK ? "" : typeof adaptiveK === "string" ? adaptiveK : "needed")}
                 </div>
               ) : null}
               {data.expert_modes?.length ? (
@@ -325,6 +333,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     const { missed_q2: _, ...rest } = draft.defaults
                     set({ defaults: v === "off" ? rest : { ...rest, missed_q2: v } })
                   }} />
+                  {measured(missed === "off" ? "" : `copies-${missed}`)}
                 </div>
               ) : null}
               {data.expert_modes?.length ? (
@@ -336,6 +345,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     const { prompt_mode: _, ...rest } = draft.defaults
                     set({ defaults: on ? { ...rest, prompt_mode: "performance" } : rest })
                   }} />
+                  {measured(draft.defaults.prompt_mode === "performance" ? "copies-prompt" : "")}
                 </div>
               ) : null}
               <ThinkingModes defaults={draft.defaults} base={data.base} switchable={!!data.thinking_switch} onChange={(defaults) => set({ defaults })} />
@@ -379,6 +389,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     ]} />
                   )}
                 </Field>
+                  {measured(draft.defaults.quality_mode === "performance" ? "performance" : "")}
                 </div>
               ) : null}
               {data.loop_guard ? <LoopGuard value={draft.defaults.loop_guard as LoopGuardMode | undefined} engine={data.loop_guard} onChange={(mode) => {
