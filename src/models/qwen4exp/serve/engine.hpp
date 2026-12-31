@@ -558,6 +558,7 @@ private:
         int slots[basalt::kernels::kVerifyMaxT] = {}, lens[basalt::kernels::kVerifyMaxT] = {};
         int64_t pos[basalt::kernels::kVerifyMaxT] = {};
         int32_t tok[basalt::kernels::kVerifyMaxT] = {};
+        const int32_t* given[basalt::kernels::kVerifyMaxT] = {};   ///< DecodeRequest::given of each segment
         int R = 0, n = 0;
         int chain = 0;
         bool whole = false;   ///< a looped window: run_loop_segs ran every stage of it already

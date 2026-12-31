@@ -204,6 +204,10 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.d.history = w.history.data();
         w.d.history_len = sl.pen_n;
     }
+    if (!sl.given.empty()) {
+        given_picks(sl.given, sl.produced, 0, w.win, T, w.given);
+        w.d.given = w.given.data();
+    }
     sp.counter = (uint64_t) (sl.drawn0 + sl.produced);
     sp.loop_bias_id = guarded ? sl.loop_guard->bias_id() : -1;
     sp.loop_bias_value = sp.loop_bias_id >= 0 ? sl.loop_guard->bias() : 0.0f;

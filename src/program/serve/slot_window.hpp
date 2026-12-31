@@ -21,6 +21,7 @@ struct SlotWin {
     int n_neural = 0;            // leading drafts in win[1..n_neural] that came from the neural drafter
     int match = 0;
     std::vector<int32_t> win, out, history;
+    std::vector<int32_t> given;   // the window's part of the slot's given reply (DecodeRequest::given)
     float chance[basalt::spec::DraftPolicy::kMaxT] = {};
     Clock::time_point round0, tw0, tw1;
     basalt::model::DecodeRequest d;

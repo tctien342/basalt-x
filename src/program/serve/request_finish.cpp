@@ -285,6 +285,7 @@ Flow Request::complete() {
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
             sl.lp_ids = req_lpids;
+            sl.given = std::move(req_given);
             if (ppl != nullptr) {
                 sl.gate = std::move(ppl_own);
                 sl.gate_t = std::max(1, req_ppl_t);

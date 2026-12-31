@@ -152,6 +152,10 @@ bool SessionRequest::run_window(int T, int e0, int&) {
     d.sampling = &req_sp;
     d.history = hist_n > 0 ? history_.data() : nullptr;
     d.history_len = hist_n;
+    if (!req_given.empty()) {
+        given_picks(req_given, produced_n, e0, window, T, given_);
+        d.given = given_.data();
+    }
     forced_ = e0;
     req_sp.counter = window_counter(draws_, e0);
     tree_acc_ = -1;

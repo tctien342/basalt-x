@@ -628,6 +628,7 @@ private:
     std::vector<Block> blocks_;
     std::vector<ConvCheckpoint> inside_;   ///< stop_inside's checkpoints, ascending, their bytes written by the read
     std::vector<int32_t> history_;
+    std::vector<int32_t> given_;   ///< the window's part of req_given
     uint64_t draws_ = 0;
     int forced_ = 0;   // the window's forced prompt rows before its emitted row
     bool own_drafts_ = false;

@@ -39,4 +39,14 @@ inline ReplyRows reply_rows(const int32_t* picks, int e0, int a, int64_t produce
     return r;
 }
 
+/// A benchmark's given reply (request key given=): the picks of a window whose first `forced` rows still read the prompt and whose next pick is
+/// the reply's token `at`. Rows past the reply's end pick 0; the reply's cap ends it before them.
+inline void given_picks(const std::vector<int32_t>& reply, int64_t at, int forced, const std::vector<int32_t>& window, int rows, std::vector<int32_t>& picks) {
+    picks.assign((size_t) rows, 0);
+    for (int i = 0; i < rows; ++i) {
+        if (i < forced) picks[(size_t) i] = window[(size_t) i + 1];
+        else if (const int64_t j = at + i - forced; j < (int64_t) reply.size()) picks[(size_t) i] = reply[(size_t) j];
+    }
+}
+
 }  // namespace basalt::program::serve

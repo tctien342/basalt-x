@@ -272,6 +272,7 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     solo_T_ = r.n_tokens;
     solo_pos_ = r.pos;
     solo_own_ = r.drawn_drafts;
+    if (r.given != nullptr) std::copy(r.given, r.given + r.n_tokens, solo_out);   // before the commit and the drafts read the picks
     if (r.row_tokens != nullptr) std::copy(solo_out, solo_out + r.n_tokens, r.row_tokens);
     if (r.next_token != nullptr) *r.next_token = solo_out[r.n_tokens - 1];
     if (r.logits != nullptr && !ver.copy_logits(r.n_tokens - 1, r.logits)) return {Status::Error, "qwen4exp: the logits read failed"};

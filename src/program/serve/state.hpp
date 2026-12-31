@@ -743,6 +743,7 @@ public:
         std::unique_ptr<basalt::program::PplGate::Session> gate;
         int gate_t = 1;        ///< its verify window rows (ppl_t)
         bool gate_score = true;   ///< ppl_score=0: feed without scoring
+        std::vector<int32_t> given;   ///< given=: the reply's tokens, which stand for the picks (benchmarks)
         // the drafter's side of the slot: the drafts its session left for the slot's next window and their chances, its
         // prompt-lookup history and last proposal
         int32_t dr[basalt::spec::DraftPolicy::kMaxT] = {};

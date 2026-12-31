@@ -165,6 +165,8 @@ struct DecodeRequest {
     int* tree_accepted = nullptr;
     /// Upper bound on reply tokens left including this window, or zero if unknown. A scheduling hint only.
     int64_t output_remaining = 0;
+    /// For benchmarks (request key given=): [n_tokens] picks that stand for the window's own, so every setting writes the same text. Null: not there.
+    const int32_t* given = nullptr;
 };
 
 /// The merged tokens of an encoded picture or video group: `nx` across, `ny` down (0: placed as a sequence). `w` and `h`

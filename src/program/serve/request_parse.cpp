@@ -1,6 +1,7 @@
 // src/program/serve/request_parse.cpp - request parse operations.
 #include "err_line.hpp"
 #include "request.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/progress.hpp"
 #include "../cli/tokens.hpp"
 #include "logprobs.hpp"
@@ -66,6 +67,7 @@ Flow Request::parse() {
     req_expreads = true;
     req_adaptk = 0;
     req_q2miss = 0;
+    req_given.clear();
     req_pmode = false;
     req_loop = false;
     req_rope = 0;
@@ -134,6 +136,17 @@ Flow Request::parse() {
             else if (key == "expkeep") req_expkeep = basalt::model::ModelSession::ExpertsKept::parse(tok.c_str() + eq + 1);
             else if (key == "q2miss") req_q2miss = std::clamp(std::atoi(tok.c_str() + eq + 1), 0, 2);
             else if (key == "pmode") req_pmode = tok.substr(eq + 1) == "1";
+            else if (key == "given" && basalt::core::exp_flag("given", 0) != 0) {
+                for (const char* at = tok.c_str() + eq + 1; *at != '\0';) {
+                    char* end = nullptr;
+                    const long id = std::strtol(at, &end, 10);
+                    if (end == at || id < 0 || id >= runtime_.n_vocab) { std::printf("ERR given: expected token ids\n"); return Flow::next; }
+                    req_given.push_back((int32_t) id);
+                    at = *end == ',' ? end + 1 : end;
+                }
+                long long& want = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : max_new;   // a slot's request: its own max_new
+                want = std::min<long long>(want, (long long) req_given.size());
+            }
             else if (key == "adaptk") req_adaptk = std::max(0, std::atoi(tok.c_str() + eq + 1));
             else if (key == "experts") req_experts = std::strtoull(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "expreads") req_expreads = tok.substr(eq + 1) != "0";

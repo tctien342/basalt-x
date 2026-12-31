@@ -347,6 +347,7 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
             if (g.adapters != nullptr) ch.v0->set_slot_adapter(s.b_, adapter_of(s.b_));
         }
         lens[k] = r.n_tokens;
+        w.given[k] = r.given;
         pos[k] = r.pos;
         s.r0_ = R;
         s.rows_ = r.n_tokens;
@@ -435,6 +436,8 @@ bool Engine::slot_windows_s1(WinArgs& w, std::string& e) {
     if (loan_return_.state.active()) ++loan_return_.windows;
     const int R = w.R;
     const int n = w.n;
+    for (int k = 0, at = 0; k < n; at += w.lens[k++])
+        if (w.given[k] != nullptr) std::copy(w.given[k], w.given[k] + w.lens[k], ch.out + at);   // before the commit and the drafts read the picks
     if (n > 1 && this->ss.host_lease && bt_windows == 0)
         basalt::log::info("basalt batch", "joint window: %d rows, slots %d and %d", R, w.slots[0], w.slots[1]);
     ch.rows = R;

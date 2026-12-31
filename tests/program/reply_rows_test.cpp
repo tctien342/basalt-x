@@ -101,10 +101,21 @@ void random_request() {
     }
 }
 
+// a given reply (given=): the prompt's rows pick the prompt, then the reply from its token `at`, then 0 past its end
+void given_cases() {
+    const std::vector<int32_t> reply{21, 22, 23}, window{5, 6, 7, 8};
+    std::vector<int32_t> picks;
+    given_picks(reply, 0, 3, window, 4, picks);
+    CHECK((picks == std::vector<int32_t>{6, 7, 8, 21}));
+    given_picks(reply, 1, 0, window, 4, picks);
+    CHECK((picks == std::vector<int32_t>{22, 23, 0, 0}));
+}
+
 }  // namespace
 
 int main() {
     fixed_cases();
+    given_cases();
     for (int i = 0; i < 20000 && g_fail == 0; ++i) random_request();
     if (g_fail != 0) {
         std::printf("reply_rows_test: %d failures\n", g_fail);
