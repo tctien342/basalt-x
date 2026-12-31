@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useMemo, type ReactNode } from "react"
 import { Link } from "react-router"
 import { IconArrowDown, IconBulb, IconChevronRight, IconCopy, IconGauge } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -7,6 +7,7 @@ import type { MetricsRequest, SlotRow } from "@/api/types"
 import { Swap } from "@/components/motion"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Follow, LongList, useStay } from "@/components/ui/long-list"
 import { Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
@@ -18,10 +19,13 @@ import { Odds } from "@/features/thinking/Odds"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useNow } from "@/lib/useNow"
+import { Given, Output, Prose, Sheets, SourceSwitch } from "./Content"
+import { givesBack } from "./kinds"
 import { Journey } from "./Journey"
+import { Logo } from "./Logo"
 import { OwnCalls } from "./OwnCalls"
 import { pieces } from "./trace"
-import { conversation, copyable, counts, decision, fenced, isLive, kindOf, KINDS, ledOf, leftOut, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
+import { conversation, copyable, counts, decision, isLive, kindOf, KINDS, ledOf, leftOut, ran, ranInOf, lossyMode, pretty, rowState, took, when, type Rec, type Seen, type Turn, type View } from "./model"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
@@ -31,9 +35,10 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
   // a phone has no room for the actions in the bar that stays: they scroll with the text there
   const roomy = useMediaQuery("(min-width: 40rem)"), raw = roomy ? "Raw " : ""
   const jump = view === "conversation" && !!(d.output || d.reasoning || d.tool_calls?.length), copy = view !== "tools" && !!text
-  const actions = jump || copy ? (
-    <div className="ml-auto flex gap-1.5">
-      {jump ? <Button size="sm" variant="ghost" onClick={() => document.getElementById("latest")?.scrollIntoView({ block: "start" })}><IconArrowDown />Jump to answer</Button> : null}
+  const texts = view === "conversation" && kindOf(d) !== "decision", actions = jump || copy || texts ? (
+    <div className="ml-auto flex flex-wrap items-center gap-1.5">
+      {texts ? <SourceSwitch /> : null}
+      {jump ? <Button size="sm" variant="ghost" aria-label="Jump to the answer" onClick={() => document.getElementById("latest")?.scrollIntoView({ block: "start" })}><IconArrowDown />Answer</Button> : null}
       {copy ? <Button size="sm" variant="ghost" onClick={onCopy}><IconCopy />Copy {what}</Button> : null}
     </div>
   ) : null
@@ -42,9 +47,9 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
   return (
     <article aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
       {tall ? summary : null}
-      <Follow live={isLive(d)}>
+      <Follow end={isLive(d)} back={isLive(d) ? "Newest" : undefined}>
         {tall ? null : summary}
-        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
+        <div data-over className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
           <Segmented label="Part of the request" value={view} onChange={onView} options={[
             { value: "conversation", label: kindOf(d) === "decision" ? "Questions" : "Conversation" }, { value: "tools", label: "Tools", count: tools || null },
             { value: "request", label: raw ? "Raw request" : "Request" }, { value: "response", label: raw ? "Raw response" : "Response" }]} />
@@ -57,18 +62,6 @@ export function Reader({ d, base, slot, seen, ended, view, onView, onCopy }: { d
         </Swap>
       </Follow>
     </article>
-  )
-}
-
-/** The scroll area. A running request opens at its end, where it is being written; a reader left at the bottom stays there. */
-export function Follow({ live, children }: { live: boolean; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null), stick = useRef(live)
-  useLayoutEffect(() => { if (live && stick.current && box.current) box.current.scrollTop = box.current.scrollHeight })
-  return (
-    <div ref={box} data-reader tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none"
-      onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 40 }}>
-      {children}
-    </div>
   )
 }
 
@@ -94,11 +87,13 @@ function Summary({ d, base, slot, seen, ended, state }: { d: Rec; base?: string 
   return (
     <div className="@container px-4 pt-3 pb-3.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Logo who={d.who} className="size-5" />
         <h2 className="min-w-0 text-lg font-semibold break-all">{aliasName(d.model, base)}</h2>
         <Badge>{KINDS[kindOf(d)].one}{d.task ? `: ${d.task}` : ""}</Badge>
         <Status tone={state.tone} live={state.busy} className="font-medium">{state.word}</Status>
       </div>
       <p className="mt-0.5 flex flex-wrap gap-x-4 text-sm text-fg-3">
+        {d.who ? <span>{d.who.name}{d.who.version ? ` ${d.who.version}` : ""}</span> : null}
         <span>Started {when(d.started_at)}</span>
         <span className="font-mono break-all">POST {d.path}</span>
         <span>{[isNum(d.http_status) ? `HTTP ${d.http_status}` : "", d.stream ? "streamed" : "one reply"].filter(Boolean).join(", ")}</span>
@@ -139,10 +134,10 @@ function Decision({ d }: { d: Rec }) {
   return (
     <div className="@container flex flex-col gap-3">
       <ol className="divide-y divide-line">
-        <Row who="About"><Body text={got.about || "(nothing)"} fold={FOLD} /></Row>
+        <Row who="About"><Prose text={got.about || "(nothing)"} fold={FOLD} /></Row>
         {got.questions.map((q) => (
           <Row key={q.id} who="Question" sub={q.id}>
-            <Body text={q.ask || q.id} fold={FOLD} />
+            <Prose text={q.ask || q.id} fold={FOLD} />
             {q.yes || q.no ? <dl className="mt-1.5 grid gap-1 text-sm text-fg-3">{q.yes ? <div><dt className="inline font-medium">Yes: </dt><dd className="inline">{q.yes}</dd></div> : null}{q.no ? <div><dt className="inline font-medium">No: </dt><dd className="inline">{q.no}</dd></div> : null}</dl> : null}
             {q.noul !== undefined ? (
               <div className="mt-2 max-w-96">
@@ -162,39 +157,19 @@ function Decision({ d }: { d: Rec }) {
 
 /** Turns longer than this start folded; the last message of the request may be longer. */
 const FOLD = 900, FOLD_LAST = 3000
-/** A long conversation shows its start and its end; the middle opens on request. */
-const HEAD = 2, TAIL = 6
 
 const size = (n: number) => `${int(n)} characters`
 
-/** Text that may be long. Fenced code keeps its own look. */
-const Body = memo(function Body({ text, fold, mono }: { text: string; fold: number; mono?: boolean }) {
-  const [open, setOpen] = useState(false)
-  const folded = !open && text.length > fold * 1.25
-  const shown = folded ? text.slice(0, fold) : text
-  return (
-    <>
-      {mono ? <pre className="font-mono text-sm break-words whitespace-pre-wrap">{shown}{folded ? "…" : ""}</pre> : (
-        <div className="max-w-192 break-words whitespace-pre-wrap">
-          {fenced(shown).map((part, i) => (i % 2 ? <pre key={i} className="my-2 rounded-md bg-raised px-3 py-2 font-mono text-sm whitespace-pre-wrap">{part}</pre> : <span key={i}>{part}</span>))}
-          {folded ? "…" : ""}
-        </div>
-      )}
-      {text.length > fold * 1.25 ? <Button size="sm" variant="ghost" className="mt-1 -ml-2.5" aria-expanded={!folded} onClick={() => setOpen(!open)}>{folded ? `Show all ${size(text.length)}` : "Show less"}</Button> : null}
-    </>
-  )
-})
-
 /** Thinking is closed until asked for. */
 function Thinking({ text, note }: { text: string; note: string }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useStay("thinking", false)
   return (
     <>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="-ml-1 flex min-h-7 items-center gap-1 rounded-md pr-2 pl-1 text-fg-2 hover:bg-hover hover:text-fg">
         <IconChevronRight aria-hidden="true" className={cn("size-4 transition-transform", open && "rotate-90")} />
         {open ? "Hide" : "Show"} thinking<span className="num text-sm text-fg-3">{note}</span>
       </button>
-      {open ? <div className="mt-1 border-l-2 border-line pl-3 text-fg-2"><Body text={text} fold={4000} /></div> : null}
+      {open ? <div className="mt-1 border-l-2 border-line pl-3 text-fg-2"><Prose text={text} name="thoughts" fold={12_000} /></div> : null}
     </>
   )
 }
@@ -240,12 +215,12 @@ function LedBy({ led }: { led: Led }) {
   )
 }
 
-function Row({ who, sub, tone, id, children }: { who: string; sub?: string; tone?: string; id?: string; children: ReactNode }) {
+function Row({ who, sub, tone, id, as: Tag = "li", children }: { who: string; sub?: string; tone?: string; id?: string; as?: "li" | "div"; children: ReactNode }) {
   return (
-    <li id={id} className="grid scroll-mt-14 gap-x-4 gap-y-1 py-3 first:pt-0 @xl:grid-cols-[6.5rem_minmax(0,1fr)]">
+    <Tag id={id} className="grid scroll-mt-14 gap-x-4 gap-y-1 py-3 @xl:grid-cols-[6.5rem_minmax(0,1fr)]">
       <p className={cn("text-sm font-medium text-fg-2", tone)}>{who}{sub ? <span className="block font-normal break-all text-fg-3 @max-xl:ml-2 @max-xl:inline">{sub}</span> : null}</p>
       <div className="min-w-0">{children}</div>
-    </li>
+    </Tag>
   )
 }
 
@@ -272,11 +247,11 @@ function Thought({ text, note }: { text: string; note: string }) {
 
 function TurnRow({ t, last }: { t: Turn; last: boolean }) {
   return (
-    <Row who={t.who}>
+    <Row as="div" who={t.who}>
       {t.kind === "thinking" ? <Thought text={t.text} note={size(t.text.length)} />
-        : t.kind === "call" ? <><p className="font-mono text-sm font-medium">{t.name}</p>{t.text ? <div className="mt-1 border-l-2 border-line pl-3 text-fg-2"><Body text={t.text} fold={FOLD} mono /></div> : null}</>
-        : t.kind === "result" ? <div className="border-l-2 border-line pl-3 text-fg-2"><Body text={t.text} fold={last ? FOLD_LAST : FOLD} mono /></div>
-        : <Body text={t.text} fold={last ? FOLD_LAST : FOLD} />}
+        : t.kind === "call" ? <><p className="font-mono text-sm font-medium">{t.name}</p>{t.text ? <div className="mt-1.5"><Given name={t.name ?? ""} raw={t.text} /></div> : null}</>
+        : t.kind === "result" ? <Output text={t.text} lang={givesBack(t.given ?? "")} />
+        : <Prose text={t.text} fold={last ? FOLD_LAST : FOLD} />}
     </Row>
   )
 }
@@ -288,11 +263,8 @@ function Note({ children }: { children: ReactNode }) {
 const Caret = () => <i aria-hidden="true" className="pulse-dot mt-1 block h-3.5 w-1.5 rounded-xs bg-ember" />
 
 function Transcript({ d, led, writing }: { d: Rec; led: Led | null; writing: boolean }) {
-  const [all, setAll] = useState(false)
   const conv = useMemo(() => conversation(d.input ?? "", d.input_truncated), [d.input, d.input_truncated])
-  const turns = conv?.turns ?? []
-  const hide = !all && turns.length > HEAD + TAIL + 2 ? turns.length - HEAD - TAIL : 0
-  const row = (t: Turn, i: number) => <TurnRow key={i} t={t} last={i === turns.length - 1} />
+  const turns = useMemo(() => (conv?.turns ?? []).map((t, i) => ({ t, key: String(i) })), [conv])
   const live = isLive(d), generating = d.state === "generating", c = counts(d)
   const calls = d.tool_calls ?? []
   let answer = d.output ?? "", json = false
@@ -306,14 +278,10 @@ function Transcript({ d, led, writing }: { d: Rec; led: Led | null; writing: boo
       {!conv ? <Note>The request body could not be read as a conversation. It is under Raw request.</Note> : null}
       {conv?.cut ? <Note>The engine keeps the first {int(d.input?.length)} characters of a request. This conversation stops there: later messages, and any instructions sent after them, are not shown. The model received all of it.</Note> : null}
       {conv?.asked.length ? <p className="text-sm text-fg-3">The client asked for {conv.asked.join(", ")}.</p> : null}
-      <ol className="divide-y divide-line">
-        {hide ? (
-          <>
-            {turns.slice(0, HEAD).map(row)}
-            <li className="py-2"><Button size="sm" onClick={() => setAll(true)}>Show {int(hide)} more messages</Button></li>
-            {turns.slice(-TAIL).map((t, i) => row(t, turns.length - TAIL + i))}
-          </>
-        ) : turns.map(row)}
+      <LongList as="ol" label="What was sent" items={turns} keyOf={(x) => x.key} guess={110} row="border-b border-line" className="-mt-3 -mb-3">
+        {({ t }, i) => <TurnRow t={t} last={i === turns.length - 1} />}
+      </LongList>
+      <ol aria-label="The reply" className="divide-y divide-line">
         {conv?.cut ? <li className="py-3 text-sm text-fg-3">The stored request is cut off here.</li> : null}
         {d.reasoning ? (
           <Row id={at("thinking")} who="Thinking" tone={generating && !d.output ? "text-ember" : undefined}>
@@ -324,13 +292,13 @@ function Transcript({ d, led, writing }: { d: Rec; led: Led | null; writing: boo
         ) : null}
         {answer ? (
           <Row id={at("answer")} who="Answer" tone={generating ? "text-ember" : "text-fg"}>
-            <Body text={answer} fold={Infinity} mono={json} />{generating ? <Caret /> : null}
+            {json ? <Output text={answer} /> : <Prose text={answer} name="answer" live={live} fold={12_000} />}{generating ? <Caret /> : null}
           </Row>
         ) : null}
         {calls.map((call, i) => (
           <Row key={i} id={i === 0 ? at("call") : undefined} who="Tool call" sub="in the answer" tone={generating && i === calls.length - 1 ? "text-ember" : "text-fg"}>
             <p className="font-mono text-sm font-medium">{call.name || "tool"}</p>
-            <div className="mt-1 border-l-2 border-line pl-3 text-fg-2"><Body text={pretty(call.arguments)} fold={4000} mono /></div>
+            <div className="mt-1.5">{live ? <pre className="font-mono text-sm break-words whitespace-pre-wrap text-fg-2">{(call.arguments ?? "").slice(-4000)}</pre> : <Given name={call.name ?? ""} raw={call.arguments ?? ""} />}</div>
             {generating && !d.output && i === calls.length - 1 ? <Caret /> : null}
           </Row>
         ))}
@@ -383,7 +351,8 @@ function Raw({ d, view }: { d: Rec; view: "request" | "response" }) {
   return (
     <div className="flex flex-col gap-3">
       {cut ? <Note>Cut short: the engine keeps the first {int(body.length)} characters of a {view}.</Note> : null}
-      <pre className="font-mono text-sm break-words whitespace-pre-wrap">{pretty(body)}</pre>
+      {/* the server has laid the request out already */}
+      <Sheets text={view === "request" ? body : pretty(body)} json={/^\s*[[{]/.test(body)} />
     </div>
   )
 }

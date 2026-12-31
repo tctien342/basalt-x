@@ -10,6 +10,7 @@ export const STORAGE_KEYS = {
   sidebar: "basalt.sidebar",
   profile: "basalt.profile",
   errorsRead: "basalt.errors.read",
+  asSource: "basalt.requests.source",
 } as const
 
 export type ThemeChoice = "auto" | "light" | "dark"
@@ -122,6 +123,14 @@ export function getProfiles(): unknown[] {
 }
 export function setProfiles(list: readonly unknown[]): void {
   write(local(), STORAGE_KEYS.profile, JSON.stringify(list))
+}
+
+/* basalt.requests.source: the texts on the Requests page as they were sent, not rendered. */
+export function getAsSource(): boolean {
+  return read(local(), STORAGE_KEYS.asSource) === "yes"
+}
+export function setAsSource(on: boolean): void {
+  write(local(), STORAGE_KEYS.asSource, on ? "yes" : "no")
 }
 
 /* basalt.errors.read: the time of the newest error the reader has opened the log for, in seconds; 0 for none. */

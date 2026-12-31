@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react"
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
+import { Link, useLocation, useNavigate, useParams } from "react-router"
 import { IconArrowLeft, IconBulb, IconGauge, IconKeyboard } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Popover } from "radix-ui"
@@ -8,11 +8,9 @@ import { api, ApiError } from "@/api/client"
 import type { MetricsRequest, SlotRow } from "@/api/types"
 import { useEngine } from "@/app/engine"
 import { Page } from "@/app/page"
-import { Rows } from "@/components/motion"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
-import { SearchInput } from "@/components/ui/fields"
-import { escEmpties, useKept } from "@/components/ui/find"
+import { LongList, type LongListHandle } from "@/components/ui/long-list"
 import { Select } from "@/components/ui/select"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
@@ -24,13 +22,18 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { waitingOf } from "@/lib/waiting"
+import { Clients, FindBox, Restored, useFilters } from "./Filters"
 import { Spans } from "./Journey"
+import { ListBox, Older, useOlder } from "./List"
+import { forget, MOST, newest as latest } from "./listed"
+import { Logo } from "./Logo"
 import { ranShort } from "@/features/thinking/modes"
-import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, ledOf, ledShort, leftOut, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
+import { copyable, copyText, counts, done, endedOf, filtered, filterCounts, facets, isLive, KINDS, kindOf, named, ledOf, ledShort, leftOut, lossyMode, ranInOf, readOn, rowState, slotOf, took, watch, when, within, type Counted, type Filter, type Kind, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
-/** Rows asked for at first, and more at each "Show older"; the server sends 1,000 at most. */
-const PAGE = 100, MOST = 1000
+/** Rows asked for at a time. */
+const PAGE = 100, TAB = "requests"
+const began = (r: Rec) => r.started_at
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 const KEYS: [string, string][] = [["j  k", "Next or previous request"], ["1 – 4", "Conversation, tools, raw request, raw response"], ["c", "Copy what is shown"], ["/", "Filter the list"], ["Esc", "Back to the list on a phone"]]
 
@@ -40,28 +43,30 @@ const FRESH = 2500
 /** The list's answer for one id; `rec` is null when the engine no longer keeps it. */
 interface Detail { id: string; rec: Rec | null; seen?: Seen }
 
-export default function RequestsPage() {
-  const { id } = useParams(), navigate = useNavigate(), location = useLocation(), [params, setParams] = useSearchParams()
+export default function RequestsPage() { return <Restored tab={TAB}><Requests /></Restored> }
+
+function Requests() {
+  const { id } = useParams(), navigate = useNavigate(), location = useLocation(), { asked, set, clear: showAll } = useFilters(TAB)
   const wide = useMediaQuery("(min-width: 48rem)"), { frame } = useEngine()
-  const [query, setQuery] = useKept("requests"), [view, setView] = useState<View>("conversation"), [clearing, setClearing] = useState(false)
+  const [view, setView] = useState<View>("conversation"), [clearing, setClearing] = useState(false)
   const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set())
   const base = frame?.engine.model, slots = frame?.slots, ended = frame?.requests
 
-  const filter: Filter = params.get("show") === "running" ? "running" : params.get("show") === "failed" ? "failed" : "all"
-  const kind = params.get("kind") ?? "", model = params.get("model") ?? "", ask = { kind: kind || undefined, model: model || undefined, state: filter === "all" ? undefined : filter === "failed" ? "error" : "running", find: query.trim() || undefined }
-  const about = JSON.stringify(ask), [older, setOlder] = useState({ about, limit: PAGE }), limit = older.about === about ? older.limit : PAGE
+  const filter: Filter = asked.show === "running" || asked.show === "failed" ? asked.show : "all", { kind, model, who } = asked, query = asked.find.trim()
+  const ask = { kind: kind || undefined, model: model || undefined, who: who || undefined, state: filter === "all" ? undefined : filter === "failed" ? "error" : "running", find: query || undefined }, about = JSON.stringify(ask)
 
   const running = useRef(false)
   const feed = usePoll("requests", async () => {
-    const got = await api.monitor({ limit, ...ask })
-    running.current = ((got.requests ?? []) as Rec[]).some(isLive)
-    return got
-  }, { intervalMs: () => (running.current ? 700 : 2000), key: `${about} ${limit}` })
-  const all = ((feed.data?.requests ?? []) as Rec[]).filter((r) => !cleared.has(r.id))
+    const got = await api.monitor({ limit: PAGE, ...ask }), rows = (got.requests ?? []) as Rec[]
+    running.current = rows.some(isLive)
+    return { ...got, ...latest<Rec>(TAB, about, { rows, more: !!got.more }, began) }
+  }, { intervalMs: () => (running.current ? 700 : 2000), key: about })
+  const more = useOlder(TAB, feed.data, (row: Rec) => api.monitor({ limit: PAGE, ...ask, before: began(row) }).then((got) => ({ rows: (got.requests ?? []) as Rec[], more: !!got.more })), feed.refresh)
+  const all = (feed.data?.rows ?? []).filter((r) => !cleared.has(r.id)), late = !!feed.data && feed.data.about !== about
   // a server with a log on disk counts all it has; the list holds the newest of them
-  const every: Counted[] = feed.data?.groups ?? all, { kinds, models } = facets(every, kind, model)
-  const shown = filtered(within(all, kind, model), filter, query, base), n = filterCounts(within(every, kind, model)), kept = filterCounts(every), finished = kept.all - kept.running
-  const pick = (key: string, v: string) => setParams((p) => { const next = new URLSearchParams(p); if (v) next.set(key, v); else next.delete(key); return next }, { replace: true })
+  const every: Counted[] = feed.data?.groups ?? all, { kinds, models, whos } = facets(every, kind, model, who)
+  // one without a log knows no filters; one with a log has sent what fits, and while another answer is on its way the old rows stay
+  const shown = feed.data?.groups ? all : filtered(within(all, kind, model), filter, query, base), n = filterCounts(within(every, kind, model, who)), kept = filterCounts(every), finished = kept.all - kept.running
   const to = (rid?: string) => ({ pathname: rid ? `/requests/${rid}` : "/requests", search: location.search })
 
   // a wide screen has room for a reader, so it never stands empty
@@ -90,7 +95,8 @@ export default function RequestsPage() {
   })
   const got = id && detail.data?.id === id ? detail.data : undefined
 
-  useEffect(() => { [...document.querySelectorAll<HTMLElement>("[data-row]")].find((el) => el.dataset.row === id)?.scrollIntoView({ block: "nearest" }) }, [id])
+  const list = useRef<LongListHandle>(null)
+  useEffect(() => { if (id) list.current?.show(id) }, [id])
 
   const copy = async () => {
     if (!got?.rec) return
@@ -117,6 +123,7 @@ export default function RequestsPage() {
 
   const clear = async () => {
     await api.control.monitorClear()
+    forget(TAB); forget("sessions")
     setCleared(new Set(all.filter((r) => !isLive(r)).map((r) => r.id)))
     void navigate(to(), { replace: true })
     feed.refresh()
@@ -139,14 +146,15 @@ export default function RequestsPage() {
         {first && !wide ? first : wide || !id ? (
           <Panel className="min-h-0" bodyClassName="overflow-hidden flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
-              <SearchInput id="request-filter" label="Filter by question, model or id" count={query.trim() && feed.data ? `${int(shown.length)}${feed.data.more ? "+" : ""} found` : ""} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={escEmpties(query, () => setQuery(""))} />
-              <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => pick("show", v === "all" ? "" : v)} options={[
+              <FindBox id="request-filter" label="Filter by question, model or id" count={query && feed.data && !late ? `${int(shown.length)}${feed.data.more ? "+" : ""} found` : ""} value={asked.find} onChange={(text) => set({ find: text })} />
+              <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => set({ show: v === "all" ? "" : v })} options={[
                 { value: "all", label: "All", count: n.all }, { value: "running", label: "Running", count: n.running }, { value: "failed", label: "Failed", count: n.failed }]} />
+              <Clients list={named(whos, feed.data?.whos)} value={who} onChange={(id) => set({ who: id })} />
               {kinds.length > 1 || models.length > 1 || kind || model ? (
                 <div className="grid grid-cols-2 gap-2">
-                  <Select aria-label="Kind of request" className="w-full min-w-0" value={kind} onChange={(k) => pick("kind", k)}
+                  <Select aria-label="Kind of request" className="w-full min-w-0" value={kind} onChange={(k) => set({ kind: k })}
                     options={[{ value: "", title: "Every kind" }, ...kinds.map(([k, c]) => ({ value: k, title: `${KINDS[k]?.many ?? k} (${int(c)})`, about: KINDS[k]?.about }))]} />
-                  <Select aria-label="Alias" className="w-full min-w-0" value={model} onChange={(m) => pick("model", m)}
+                  <Select aria-label="Alias" className="w-full min-w-0" value={model} onChange={(m) => set({ model: m })}
                     options={[{ value: "", title: "Every alias" }, ...models.map(([m, c]) => ({ value: m, title: aliasName(m, base), about: `${int(c)} ${c === 1 ? "request" : "requests"}` }))]} />
                 </div>
               ) : null}
@@ -156,16 +164,15 @@ export default function RequestsPage() {
               offline ? <div className="p-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>The list did not load: {offline}.</ErrorNote></div>
                 : <div className="grid gap-3 p-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-11" />)}</div>
             ) : shown.length ? (
-              <Rows className="min-h-0 flex-1 divide-y divide-line overflow-y-auto pb-16" label="Requests, newest first">
-                {shown.map((r) => (
-                  <Item key={r.id} r={r} base={base} slot={slotOf(r, slots)} ended={endedOf(r, ended)} on={r.id === id} search={location.search} wide={wide} started={when(r.started_at)} now={isLive(r) || r.wallclock_s == null ? now : 0} />
-                ))}
-                {feed.data.more ? <li className="p-3 text-center"><Button size="sm" onClick={() => setOlder({ about, limit: limit + PAGE })}>Show older</Button></li>
-                  : feed.data.groups && shown.length >= MOST ? <li className="p-3 text-sm text-fg-3">These are the newest {int(MOST)}. Search or filter to find older ones.</li> : null}
-              </Rows>
+              <ListBox late={late}>
+                <LongList key={feed.data.about} handle={list} place={`${TAB} ${feed.data.about}`} label="Requests, newest first" items={shown} keyOf={(r) => r.id} guess={72} row="border-b border-line" onEnd={feed.data.more ? more.load : undefined}>
+                  {(r) => <Item r={r} base={base} slot={slotOf(r, slots)} ended={endedOf(r, ended)} on={r.id === id} search={location.search} wide={wide} started={when(r.started_at)} now={isLive(r) || r.wallclock_s == null ? now : 0} />}
+                </LongList>
+                <Older of={more} more={!!feed.data.more} full={!!feed.data.groups && shown.length >= MOST} />
+              </ListBox>
             ) : kept.all ? (
-              <Empty title="No request matches" action={<Button size="sm" onClick={() => { setQuery(""); setParams({}, { replace: true }) }}>Show all requests</Button>}>
-                {query ? `Nothing here contains “${query.trim()}”.` : kind || model ? "Nothing of this kind and alias is kept." : filter === "running" ? "Nothing is running right now." : "No request has failed."}
+              <Empty title="No request matches" action={<Button size="sm" onClick={showAll}>Show all requests</Button>}>
+                {query ? `Nothing here contains “${query}”.` : kind || model || who ? "Nothing that is kept fits these filters." : filter === "running" ? "Nothing is running right now." : "No request has failed."}
               </Empty>
             ) : <Empty title="No requests in the list">Calls to the API appear here as they happen.</Empty>}
           </Panel>
@@ -213,13 +220,10 @@ interface RowProps { r: Rec; base?: string | null; slot?: SlotRow; ended?: Metri
 /** One of the list, which stands as it is while the engine says nothing new about it: hundreds of them come with every reading. */
 const Item = memo(function Item({ on, search, wide, ...row }: RowProps & { on: boolean; search: string; wide: boolean }) {
   return (
-    // up to a thousand rows: those out of view are not styled, laid out or painted
-    <li className="[contain-intrinsic-size:auto_5.25rem] [content-visibility:auto]">
       <Link data-row={row.r.id} to={{ pathname: `/requests/${row.r.id}`, search }} replace={wide} state={{ list: true }} aria-current={on ? "true" : undefined}
         className={cn("block px-3 py-2 -outline-offset-2", on ? "bg-raised" : "hover:bg-hover")}>
         <Row {...row} />
       </Link>
-    </li>
   )
 })
 
@@ -239,8 +243,9 @@ function Row({ r, base, slot, ended, started, now }: RowProps) {
   ].filter(Boolean)
   return (
     <>
-      <span className="flex items-baseline justify-between gap-3">
-        <span className="min-w-0 truncate font-medium">{title || name}</span>
+      <span className="flex items-center justify-between gap-2">
+        <Logo who={r.who} className="text-fg-2" />
+        <span className="min-w-0 flex-1 truncate font-medium">{title || name}</span>
         <span className="num shrink-0 text-sm text-fg-3">{started}</span>
       </span>
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">

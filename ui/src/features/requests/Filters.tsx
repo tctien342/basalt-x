@@ -1,0 +1,52 @@
+/** What narrows the two lists. It stands in the address, and is there again when one comes back to a list by the menu. */
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import { Navigate, useLocation, useSearchParams } from "react-router"
+import { cn } from "cn"
+
+import type { Who } from "@/api/types"
+import { SearchInput } from "@/components/ui/fields"
+import { escEmpties } from "@/components/ui/find"
+import { int } from "@/lib/format"
+import { Logo } from "./Logo"
+
+const KEYS = ["show", "kind", "model", "who", "find"] as const
+export type Asked = Record<(typeof KEYS)[number], string>
+const last = new Map<string, string>()
+
+export function useFilters(tab: string) {
+  const { search } = useLocation(), [params, setParams] = useSearchParams()
+  useEffect(() => { last.set(tab, search) }, [tab, search])
+  const asked = Object.fromEntries(KEYS.map((k) => [k, params.get(k) ?? ""])) as Asked
+  const set = (next: Partial<Asked>) => setParams((p) => { const all = new URLSearchParams(p); for (const [k, v] of Object.entries(next)) if (v) all.set(k, v); else all.delete(k); return all }, { replace: true })
+  return { asked, set, clear: () => setParams({}, { replace: true }) }
+}
+/** A list opened without filters gets those that it had last. */
+export function Restored({ tab, children }: { tab: string; children: ReactNode }) {
+  const { pathname, search, state } = useLocation(), [back, setBack] = useState(() => (search ? "" : last.get(tab) ?? ""))
+  if (back && search) setBack("")
+  return back && !search ? <Navigate to={{ pathname, search: back }} state={state} replace /> : children
+}
+
+/** Words go to the address a moment after the last key, so that not every letter asks the server. */
+export function FindBox({ id, label, value, count, onChange }: { id: string; label: string; value: string; count: string; onChange(text: string): void }) {
+  const [text, setText] = useState(value), told = useRef(value), tell = useRef(onChange)
+  useEffect(() => { tell.current = onChange })
+  useEffect(() => { if (value !== told.current) { told.current = value; setText(value) } }, [value])
+  useEffect(() => { if (text === told.current) return; const t = setTimeout(() => { told.current = text; tell.current(text) }, 150); return () => clearTimeout(t) }, [text])
+  return <SearchInput id={id} label={label} count={count} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={escEmpties(text, () => setText(""))} />
+}
+
+/** The clients that asked, by how often; a press shows only one, another one all again. */
+export function Clients({ list, value, onChange }: { list: readonly (readonly [Who, number])[]; value: string; onChange(id: string): void }) {
+  if (list.length < 2 && !value) return null
+  return (
+    <div role="group" aria-label="Client" className="-ml-1 flex flex-wrap gap-0.5">
+      {list.map(([who, n]) => (
+        <button key={who.id} type="button" aria-pressed={who.id === value} title={who.name} onClick={() => onChange(who.id === value ? "" : who.id)}
+          className={cn("flex h-7 items-center gap-1.5 rounded-md px-1.5 text-sm transition-colors", who.id === value ? "bg-raised font-medium text-fg shadow-[inset_0_0_0_1px_var(--line-strong)]" : value ? "text-fg-3 hover:bg-hover hover:text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
+          <Logo who={who} silent />{who.id === value ? who.name : <span className="sr-only">{who.name}</span>}<span className="num font-normal text-fg-3">{int(n)}</span>
+        </button>
+      ))}
+    </div>
+  )
+}

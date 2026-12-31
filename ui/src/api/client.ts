@@ -128,13 +128,13 @@ export interface Api {
   /** GET /props — the server's own description (llama.cpp shape + the basalt block). */
   props(): Promise<Props>
   /** GET /api/monitor — the request monitor's list (newest first). */
-  monitor(query?: { limit?: number; kind?: string; model?: string; state?: string; find?: string }): Promise<MonitorResponse>
+  monitor(query?: { limit?: number; kind?: string; model?: string; state?: string; who?: string; find?: string; /** Those that began earlier. */ before?: number }): Promise<MonitorResponse>
   /** GET /api/monitor?id= — one request's detail; null when it left the kept list. */
   monitorDetail(id: string): Promise<MonitorRequestRecord | null>
   /** The same without the request itself, its two texts from these offsets on. An older server sends the whole record. */
   monitorMore(id: string, output: number, reasoning: number, steps?: number): Promise<MonitorRequestRecord | null>
   /** GET /api/monitor?sessions= — the conversations, the latest first. */
-  sessions(query?: { limit?: number; find?: string }): Promise<SessionsResponse>
+  sessions(query?: { limit?: number; who?: string; model?: string; state?: string; find?: string; /** Those whose last request ended earlier. */ before?: number }): Promise<SessionsResponse>
   /** GET /api/monitor?session= — one conversation with its newest requests, or those between two times. */
   session(id: string, query?: { after?: number; before?: number }): Promise<{ session: Session; turns: SessionTurn[]; more: boolean }>
   /** GET /api/logs/stream — the server log SSE; `after` resumes past a line id. */

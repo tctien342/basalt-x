@@ -13,7 +13,7 @@ const rec = (id: string, extra: object = {}) => ({
 })
 
 let records = [rec("r1"), rec("r2"), rec("run", { state: "generating", wallclock_s: null, output: "so far" })]
-let frame: object | null = null, log: object = {}
+let frame: object | null = null, log: object = {}, hold: ((url: string) => Promise<void>) | null = null
 const calls: string[] = []
 const real = globalThis.fetch
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
@@ -22,7 +22,10 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   if (url.includes("/api/state/stream")) return frame ? Promise.resolve(new Response(`event: state\ndata: ${JSON.stringify(frame)}\n\n`)) : new Promise<Response>(() => {})
   calls.push(`${init?.method ?? "GET"} ${url}`)
   if (url === "/api/monitor/clear") { records = records.filter((r) => r.state === "generating"); return json({ remaining: 1 }) }
-  if (url.startsWith("/api/monitor?limit=")) return json({ requests: records, in_flight: 1, capacity: 100, ...log })
+  if (url.startsWith("/api/monitor?limit=")) {
+    const q = new URL(url, "http://x").searchParams, got = { requests: records.filter((r) => (!q.get("who") || (r as { who?: { id: string } }).who?.id === q.get("who")) && r.started_at < Number(q.get("before") ?? Infinity)), in_flight: 1, capacity: 100, ...log }
+    return (hold?.(url) ?? Promise.resolve()).then(() => json(got))
+  }
   const more = new URL(url, "http://x").searchParams, found = records.find((r) => r.id === more.get("id"))
   if (found && more.has("output")) { const { input: _, ...rest } = found; return json({ ...rest, output: found.output.slice(Number(more.get("output"))), reasoning: "" }) }
   return found ? json(found) : json({ error: { message: "request not found" } }, 404)
@@ -98,6 +101,8 @@ it("tells the kinds apart, filters by kind and alias, and shows a decision with 
   await waitFor(() => expect(screen.queryByText("Notes: curator") === null && !!screen.getByText("hello there")).toBe(true))
   await pickOption(screen.getByLabelText("Alias"), "base-fast"); await settle()
   expect(screen.getByText("No request matches")).toBeTruthy()
+  fireEvent.click(screen.getByText("Show all requests")); await settle()
+  expect(router.state.location.search).toBe("")
   cleanup(); records = kept
 })
 
@@ -116,9 +121,37 @@ it("with a log on the server: its counts, its filters, older ones on demand, and
   expect(screen.getAllByText("Hit the limit").length).toBeGreaterThan(0)
   expect(screen.getByText(/^20 tokens, 0\.50 s$/)).toBeTruthy()
   fireEvent.click(screen.getByText("Show older")); await settle()
-  expect(calls.at(-1)).toBe("GET /api/monitor?limit=200")
+  expect(calls).toContain(`GET /api/monitor?limit=100&before=${records[0].started_at}`)
   await pickOption(screen.getByLabelText("Kind of request"), "decision"); await settle()
   expect(calls.at(-1)).toBe("GET /api/monitor?limit=100&kind=decision")
+  await pickOption(screen.getByLabelText("Kind of request"), ""); await settle()
+  expect(router.state.location.search).toBe("")                   // or the next list would begin with it
+  cleanup(); records = kept; log = {}
+})
+
+it("filters by client in the address; the old rows stay dimmed until the answer, and a late one replaces nothing", async () => {
+  const kept = records, who = (id: string, name: string) => ({ id, name, kind: "harness" })
+  records = [rec("w1", { kind: "chat", asked: "from codex", who: who("codex", "Codex") }), rec("w2", { kind: "chat", asked: "from pi", who: who("pi", "Pi") })]
+  log = { days: 7, more: false, whos: [who("codex", "Codex"), who("pi", "Pi")], groups: [{ kind: "chat", model: "m", state: "completed", who: "codex", count: 7 }, { kind: "chat", model: "m", state: "completed", who: "pi", count: 3 }] }
+  const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests/w1"] })
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
+  const list = () => screen.getByRole("list", { name: "Requests, newest first" }), press = async (name: RegExp) => { fireEvent.click(screen.getByRole("button", { name })); await settle() }
+  await waitFor(() => expect(list().textContent).toContain("from pi"), { timeout: 4000 })
+  const go = new Map<string, () => void>()
+  hold = (url) => new Promise((done) => go.set(new URL(url, "http://x").searchParams.get("who") ?? "", done))
+  await press(/^Codex/)
+  expect(router.state.location.search).toBe("?who=codex")
+  expect(list().textContent).toContain("from pi")
+  expect(list().closest("[aria-busy]")).toBeTruthy()
+  await press(/^Pi/)
+  await act(async () => { go.get("codex")!() }); await settle()   // too late: the other one is asked now (lib/usePoll.ts: one at a time)
+  expect([list().textContent!.includes("from pi"), !!list().closest("[aria-busy]")]).toEqual([true, true])
+  await act(async () => { go.get("pi")!() }); await settle()
+  expect([list().textContent!.includes("from pi"), list().textContent!.includes("from codex"), !!list().closest("[aria-busy]")]).toEqual([true, false, false])
+  expect(screen.getAllByRole("img", { name: "Pi" }).length).toBeGreaterThan(0)
+  hold = null
+  await press(/^Pi/)
+  expect(router.state.location.search).toBe("")
   cleanup(); records = kept; log = {}
 })
 
