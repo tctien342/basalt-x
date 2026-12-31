@@ -1,11 +1,15 @@
 // What a column shows of its reply: text, a page or a drawing as it grows, or the code.
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react"
 import { cn } from "cn"
 
 import { Code } from "@/features/chat/block"
 import { LiveView, type Width } from "@/features/chat/live-view"
 import { Markdown } from "@/features/chat/markdown"
-import { atTry, codeOf, fileFault, isOver, type Kind, type Side } from "./domain"
+import { Segmented } from "@/components/ui/segmented"
+import { Lines } from "@/features/script/Code"
+import { diffLines } from "@/features/script/domain"
+import { shortened } from "@/features/templates/Diff"
+import { changesOf, codeOf, fileFault, isOver, placesSaid, type Kind, type Side } from "./domain"
 
 export type View = "shown" | "code"
 
@@ -41,8 +45,17 @@ function Scroller({ writing, mark, children, className }: { writing: boolean; /*
 export function Output({ kind, side, view, width, title, zoom, roomy = false }: { kind: Kind; side: Side; view: View; width: Width; title: string; zoom?: number; /** It has the whole window. */ roomy?: boolean }) {
   const writing = !isOver(side.state) && side.state !== "checks", code = useMemo(() => codeOf(side.text, kind, writing), [side.text, kind, writing])
   const fault = useMemo(() => (kind === "svg" && !writing && code ? fileFault(code) : ""), [kind, writing, code])
-  // while a retry has nothing to show yet, the try before it stays to be seen
-  const last = side.earlier.length ? atTry(side, side.earlier.length - 1) : null, old = useMemo(() => (last && writing ? codeOf(last.text, kind, false) : ""), [last?.text, kind, writing]), key = `${side.go}.${side.earlier.length}`, [seen, setSeen] = useState(""), onSeen = useCallback(() => setSeen(key), [key])
+  // while a retry has no file yet, that of the try before is what there is
+  const n = side.earlier.length, last = n ? side.earlier[n - 1].text : "", before = useMemo(() => (last ? codeOf(last, kind, false) : ""), [last, kind]), old = writing || !side.text.trim() ? before : ""
+  // the newest try that was seen stays to be seen until a newer one shows something; those between are drawn unseen
+  const [stood, setStood] = useState({ go: side.go, at: code ? n : Math.max(0, n - 1) })
+  if (stood.go !== side.go) setStood({ go: side.go, at: code ? n : Math.max(0, n - 1) })
+  const from = Math.min(stood.at, n), onSeen = useCallback((at: number) => setStood((s) => (at > s.at ? { ...s, at } : s)), []), late = !!code && !writing && from < n
+  useEffect(() => { if (!late) return; const t = setTimeout(() => onSeen(n), 2500); return () => clearTimeout(t) }, [late, n, onSeen])          // one that never shows anything is shown as that
+  const sheets = useMemo(() => { const all = side.earlier.slice(from).map((t, k) => ({ at: from + k, code: codeOf(t.text, kind, false) })).filter((t) => t.code); return code || !all.length ? [...all, { at: n, code }] : all }, [side.earlier, from, n, kind, code])
+  const [part, setPart] = useState<"file" | "changes">("file"), patched = side.by === "patch" && !!code && !!before
+  const coming = useMemo(() => (view === "code" && writing && !code ? changesOf(side.patch) : []), [view, writing, code, side.patch])
+  const lines = useMemo(() => (view !== "code" ? null : coming.length ? coming : patched && part === "changes" ? shortened(diffLines(before, code)) : null), [view, code, coming, patched, part, before])
   if (kind === "text" || (!code && !old && (!writing || side.text.length > 400))) {
     return (
       <Scroller writing={writing} mark={side.text.length} className={cn("px-4 py-3", roomy && "py-6")}>
@@ -54,15 +67,31 @@ export function Output({ kind, side, view, width, title, zoom, roomy = false }: 
     )
   }
   if (view === "code") {
+    if (lines || patched) {
+      return (
+        <div className="flex h-full min-h-0 flex-col">
+          {patched ? <div className="shrink-0 border-b border-line px-3 py-1.5"><Segmented label="Code" value={part} onChange={(v) => setPart(v as "file" | "changes")} options={[{ value: "file", label: "Whole file" }, { value: "changes", label: placesSaid(side.places ?? 1) }]} /></div> : null}
+          <div className="min-h-0 flex-1">
+            {lines ? <Scroller writing={writing} mark={side.patch.length} className="[&_pre]:min-h-full [&_pre]:max-h-none [&_pre]:rounded-none [&_pre]:border-0"><Lines label={writing ? "The changes as they are written" : "What was changed"} lines={lines} /></Scroller>
+              : <Scroller writing={false} mark={0} className="md"><div className="md-code min-h-full border-0!"><Code lang={kind === "svg" ? "xml" : "html"} text={code} settled /></div></Scroller>}
+          </div>
+        </div>
+      )
+    }
     return <Scroller writing={writing} mark={(code || old).length} className="md"><div className="md-code min-h-full border-0!"><Code lang={kind === "svg" ? "xml" : "html"} text={code || old} settled={!writing} /></div></Scroller>
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
-        {old && seen !== key ? <LiveView key={`${side.go}.${side.earlier.length - 1}`} source={old} writing={false} picture={kind === "svg"} width={width} zoom={zoom} title={`${title}, the try before`} className="absolute inset-0" /> : null}
-        {code || !old ? <LiveView key={key} source={code} writing={writing} picture={kind === "svg"} width={width} zoom={zoom} title={title} onSeen={onSeen} className={cn("absolute inset-0 transition-opacity duration-200", old && seen !== key && "opacity-0")} /> : null}
+        {sheets.map((t, k) => <Sheet key={`${side.go}.${t.at}`} at={t.at} onSeen={onSeen} source={t.code} writing={writing && t.at === n} picture={kind === "svg"} width={width} zoom={zoom} title={t.at === n ? title : `${title}, try ${t.at + 1}`} className={cn("absolute inset-0", k > 0 && "opacity-0")} />)}
       </div>
       {fault ? <p role="status" className="line-clamp-2 border-t border-line px-3 py-1.5 text-xs text-warn" title={fault}>It would not open as a file of its own: {fault}</p> : null}
     </div>
   )
+}
+/** One try as it is drawn. It is said to be seen when its own cover has faded, so that it can take the place of another at once. */
+function Sheet({ at, onSeen, ...rest }: { at: number; onSeen(at: number): void } & Omit<ComponentProps<typeof LiveView>, "onSeen">) {
+  const [seen, setSeen] = useState(false), shows = useCallback(() => setSeen(true), [])
+  useEffect(() => { if (!seen) return; const t = setTimeout(() => onSeen(at), 220); return () => clearTimeout(t) }, [seen, onSeen, at])
+  return <LiveView {...rest} onSeen={shows} />
 }

@@ -1,5 +1,6 @@
 // What a comparison is made of, and how the code is found in a reply. No React.
 import type { Model } from "@/features/chat/store"
+import type { Line } from "@/features/script/domain"
 import type { Kind } from "./kinds"
 import type { By, Check, RunState, WhenBusy, Why } from "./wire"
 
@@ -20,8 +21,10 @@ export interface Figures { /** All it put out. */ tokens?: number; thought?: num
 /** What an alias spent on an answer: `tokens` over all its tries, `thought` and `answer` of the first one, `more` for the retries. */
 export interface Spent extends Figures { more?: number }
 /** One try at an answer; `check` null: a text, or not checked yet. */
-export interface Try { text: string; thinking: string; figures: Figures; check: Check | null }
-export interface Side { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still. */ held?: "hand" | "request"; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
+export interface Try extends Mended { text: string; thinking: string; figures: Figures; check: Check | null }
+/** How a retry was made. `by` null: the first try, or a text; "file": it was written again in full. */
+export interface Mended { by: "patch" | "file" | null; /** What the alias wrote as changes. Never a page: `text` is the whole file they led to. */ patch: string; /** How many places they changed, once they are in the file. */ places: number | null }
+export interface Side extends Mended { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still. */ held?: "hand" | "request"; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
 /** A file that goes with the prompt, by its number. */
 export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
@@ -58,6 +61,22 @@ export function tallyOf(sides: readonly Side[]): string {
   const t = { once: 0, mended: 0, partly: 0, faulty: 0 }
   for (const s of sides) { const v = verdictOf(s); if (v) t[v.end]++ }
   return tally(t)
+}
+/** The answer with a whole file in any case: while a retry writes its changes, or was stopped there, that of the try before. */
+export const withFile = (s: Side): Side => (s.text.trim() || !s.earlier.length ? s : { ...s, text: s.earlier[s.earlier.length - 1].text })
+export const placesSaid = (n: number): string => `${n} ${n === 1 ? "place" : "places"} changed`
+/** The changes of a patch as lines that go and lines that come, also while it is still written. */
+export function changesOf(patch: string): Line[] {
+  const out: Line[] = [], lines = patch.split("\n")
+  if (/^[<=>]{1,7}[ A-Z]*$/.test(lines[lines.length - 1])) lines.pop()                       // a mark that is only half there
+  let mark: Line["mark"] = " "
+  for (const text of lines) {
+    if (/^<{5,} ?SEARCH\s*$/.test(text)) { if (out.length) out.push({ mark: " ", text: "…" }); mark = "-" }
+    else if (mark === "-" && /^={5,}\s*$/.test(text)) mark = "+"
+    else if (/^>{5,} ?REPLACE\s*$/.test(text)) mark = " "
+    else if (mark !== " ") out.push({ mark, text })
+  }
+  return out
 }
 /** An answer as it was at one of its tries, from 0; the last one is the answer itself. */
 export const atTry = (s: Side, k: number): Side => (k >= s.earlier.length ? s : { ...s, ...s.earlier[k], own: s.earlier[k].figures, earlier: s.earlier.slice(0, k), state: "done", held: undefined, why: undefined, faulty: false })

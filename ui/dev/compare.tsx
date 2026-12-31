@@ -18,7 +18,7 @@ document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const NAMES = [["flash-base", "The model as it is."], ["flash-coder", "For work on code: short answers, low temperature."], ["flash-writer", "Vietnamese prose with an adapter of its own."], ["flash-uncen", "Answers without refusing."], ["flash-agent", "For agents with many tools."], ["flash-teacher", "Explains step by step."]]
 const kind = query.get("kind"), n = Number(query.get("n") ?? 0)
-if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, whenBusy: query.get("busy") ?? "share", picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
+if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, whenBusy: query.get("busy") ?? "share", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 const rest = (ms: number) => new Promise((r) => setTimeout(r, ms / speed))
 const server = comparisons({ models: NAMES.map(([id]) => id), slots: places, play: (id, n, go) => void play(id, n, go) })
@@ -32,14 +32,23 @@ async function play(id: string, n: number, go: number) {
   const step = what === "text" ? 8 : 22
   for (let i = 0; i < thinking.length && alive(); i += step) { server.think(id, n, thinking.slice(i, i + step)); await wait((step / 4 / pace) * 1000) }
   if (query.has("fail") && column === 1 && alive()) return server.fail(id, n, "The engine ran out of room for this conversation.")
-  const said = query.has("endless") && column === 1 ? text.replace("<script>", "<script>while (true) {}\n") : text
+  // what is wrong at first, and goes with each retry: one line after the other
+  const spoilt = (t: number) => { const bad = what === "svg" ? ["<!-- wheels -->", "<!-- the bird -->"] : ['<link href="https://fonts.googleapis.com/css2?family=Lora" rel="stylesheet">', '<meta name="theme" content="draft">'], head = /<svg[^>]*>|<head>|<title>/.exec(text)!; return text.replace(head[0], () => `${head[0]}${head[0] === "<title>" ? "" : "\n"}${what === "svg" || head[0] !== "<title>" ? bad.slice(Math.min(2, t - 1)).join("\n") : ""}`) }
+  const mends = w.answers[n].by === "patch" && column === 1, now = w.answers[n].try
+  if (mends) {
+    const gone = spoilt(now - 1).split("\n"), lines = spoilt(now).split("\n"), from = gone.findIndex((l, i) => l !== lines[i]), changes = `<<<<<<< SEARCH\n${gone.slice(from - 1, from + 3).join("\n")}\n=======\n${[gone[from - 1], ...gone.slice(from + 1, from + 3)].join("\n")}\n>>>>>>> REPLACE\n`
+    for (let i = 0; i < changes.length && alive(); i += 6) { server.patch(id, n, changes.slice(i, i + 6)); await wait(90 / Math.min(speed, 2)) }
+    if (alive()) server.patched(id, n, spoilt(now), 1)
+    if (alive()) server.end(id, n, { thinking: 30, answer: 60 })
+  }
+  const said = mends ? "" : query.has("faulty") && column === 1 && what !== "text" ? spoilt(now) : query.has("endless") && column === 1 ? text.replace("<script>", "<script>while (true) {}\n") : text
   for (let i = 0; i < said.length && alive(); i += step) { server.say(id, n, said.slice(i, i + step)); await wait((step / 4 / pace) * 1000 * (what === "html" ? 0.35 : 1)) }
   const round = Math.floor(n / w.columns.length)
-  if (alive()) server.end(id, n, { thinking: Math.round((thinking.length / 4) * (1 + round * 0.7)), answer: Math.round(said.length / 3.6) + round * 41, finish: query.has("cut") && column === 0 ? "length" : "stop" })
+  if (alive() && !mends) server.end(id, n, { thinking: Math.round((thinking.length / 4) * (1 + round * 0.7)), answer: Math.round(said.length / 3.6) + round * 41, finish: query.has("cut") && column === 0 ? "length" : "stop" })
   if (what === "text") return
   await rest(900)
   const tried = w.answers[n].try, bad = query.has("faulty") && ((column === 1 && tried < 3 - round) || (column === 2 && round < 2))
-  if (alive()) server.check(id, n, bad ? [{ kind: "script", text: "Uncaught TypeError: Cannot read properties of null (reading 'getContext')", line: 41, source: "const ctx = document.getElementById('cup').getContext('2d')" }, ...(tried < 2 ? [{ kind: "outside" as const, text: "https://fonts.googleapis.com/css2?family=Lora", line: 7, source: "<link href=\"https://fonts.googleapis.com/css2?family=Lora\" rel=\"stylesheet\">" }] : [])] : [], column !== 3, query.has("faulty") && column === 0 && round === 0 ? ["WebGL"] : [])
+  if (alive()) server.check(id, n, bad ? [{ kind: "script", text: "Uncaught TypeError: Cannot read properties of null (reading 'getContext')", line: 41, source: "const ctx = document.getElementById('cup').getContext('2d')" }, ...(tried < 2 ? [{ kind: "outside" as const, text: "https://fonts.googleapis.com/css2?family=Lora", line: 7, source: "<link href=\"https://fonts.googleapis.com/css2?family=Lora\" rel=\"stylesheet\">" }] : [])] : [], column !== 3, query.has("faulty") && column === 0 && round === 0 ? ["WebGL"] : [], query.has("faulty") && column > 0 ? ["asks for a font from the internet; without it another one is shown"] : [])
 }
 const flow = (lines: AsyncIterable<unknown> | Iterable<unknown>, stay = false, signal?: AbortSignal | null) => new Response(new ReadableStream({
   async start(c) {
@@ -65,7 +74,7 @@ const { EXAMPLES, NOTES } = await import("../src/features/compare/domain")
 const TITLES = ["A coffee shop's page", "Vì sao trời xanh?", "A pelican riding a bicycle", "Pomodoro timer", "Email báo dự án trễ", "Lantern street in Hội An", "Find the bug", "Bảng điều khiển trà sữa"]
 for (let i = Number(query.get("old") ?? 0); i > 0; i--) {
   const kinds = ["html", "text", "svg", "html", "text", "svg", "text", "html"] as const, k = (i * 5) % 8, what = kinds[k], size = 2 + (i % 5)
-  server.old({ prompt: EXAMPLES[what][i % 4].prompt, title: `${TITLES[k]}${i > 8 ? ` ${i}` : ""}`, kind: what, instruction: NOTES[what], repeats: 1 + (i % 3), aliases: Array.from({ length: size }, (_, c) => ({ model: NAMES[(c + i) % 6][0] })), by: i % 4 === 2 ? { who: "agent", chat: "tea" } : undefined }, (w) => {
+  server.old({ prompt: EXAMPLES[what][i % 4].prompt, title: `${TITLES[k]}${i > 8 ? ` ${i}` : ""}`, kind: what, instruction: NOTES[what], repeats: 1 + (i % 3), temperature: i % 4 === 1 ? 0 : null, aliases: Array.from({ length: size }, (_, c) => ({ model: NAMES[(c + i) % 6][0] })), by: i % 4 === 2 ? { who: "agent", chat: "tea" } : undefined }, (w) => {
     w.at = Date.now() / 1000 - i * 5400; w.started = w.at + 60; w.ended = w.at + 900
     for (const a of w.answers) { const m = made(what, a.column); Object.assign(a, { state: "done", finish: "stop", ...m, figures: { prompt_tokens: 900, tokens: 700 + a.n * 90, thinking_tokens: 200 + a.n * 30, answer_tokens: 500 + a.n * 60 }, ...(what === "text" ? {} : { check: { sound: true, browser: true, errors: [], notes: [] } }) }) }
     if (what !== "text" && i % 3 === 0) w.answers[0].try = 3

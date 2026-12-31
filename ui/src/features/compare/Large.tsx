@@ -8,7 +8,7 @@ import { IconButton } from "@/components/ui/button"
 import { int } from "@/lib/format"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-view"
-import { atTry, codeOf, isOver, letter, sideAt, type Run } from "./domain"
+import { atTry, codeOf, isOver, letter, sideAt, withFile, type Run } from "./domain"
 import { Doing, Name, Verdict, type Who } from "./Column"
 import { Output, type View } from "./Output"
 import { ViewChoice, WidthChoice } from "./choices"
@@ -31,7 +31,7 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
   }
   if (!side) return null
   const sees = (k: number) => Math.min(looks[k] ?? Infinity, run.sides[k].earlier.length), here = sideAt(run, at.place, at.round), seen = atTry(side, sees(here))
-  const code = run.kind === "text" ? side.text : codeOf(seen.text, run.kind, !isOver(side.state)) || seen.text
+  const code = run.kind === "text" ? side.text : codeOf(withFile(seen).text, run.kind, !isOver(side.state)) || seen.text
   return (
     <Dialog.Root open onOpenChange={(o) => { if (!o) onClose() }}>
       <Dialog.Portal>

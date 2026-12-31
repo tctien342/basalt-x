@@ -1,5 +1,5 @@
 // "Share your comparison": the run as one picture, made here in the browser. Nothing is sent anywhere.
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { cn } from "cn"
 import { IconCopy, IconDownload, IconShare2 } from "@tabler/icons-react"
 
@@ -15,7 +15,7 @@ import { pageStill, still, stillImage } from "@/features/chat/still"
 import { COLOURS, hash, partsOf } from "@/lib/avatar"
 import { int } from "@/lib/format"
 import type { Who } from "../Column"
-import { codeOf, scaleOf, sideAt, spread, verdictOf, type Run, type Side } from "../domain"
+import { codeOf, scaleOf, sideAt, spread, verdictOf, withFile, type Run, type Side } from "../domain"
 import { draw, PAINT, plan, sans, type Look, type Out, type Plate, type Poster, type Shape, type Shown } from "./poster"
 
 const HIGH = { desktop: 800, phone: 780 }
@@ -39,7 +39,8 @@ const loaded = async (src: string) => { const i = new Image(); i.src = src; awai
 
 const tokensOf = ({ figures: f, cut }: Side): Out["tokens"] => (f.tokens === undefined ? null : { all: f.tokens, thought: f.thought ?? 0, answer: f.answer ?? f.tokens - (f.thought ?? 0), more: f.more ?? 0, cut: !!cut })
 
-export function Share({ run, whos, width, onClose }: { run: Run; whos: Who[]; width: Width; onClose(): void }) {
+export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Who[]; width: Width; onClose(): void }) {
+  const run = useMemo(() => ({ ...given, sides: given.sides.map(withFile) }), [given])
   const [look, setLook] = useState<Look>(() => (document.documentElement.dataset.theme === "light" ? "stone" : "ember")), [shape, setShape] = useState<Shape>("wide")
   const [shown, setShown] = useState<{ url: string; png: Blob; w: number; h: number; of: string } | null>(null), [fault, setFault] = useState(""), texts = useRef<HTMLDivElement>(null), got = useRef<Promise<Got>[] | null>(null)
   const times = run.times, n = run.order.length, [drawn, setDrawn] = useState(0), [out, setOut] = useState<ReadonlySet<number>>(new Set())
@@ -82,7 +83,7 @@ export function Share({ run, whos, width, onClose }: { run: Run; whos: Who[]; wi
         }
       }))
       if (gone) return
-      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale, checked }
+      const d: Poster = { seed: hash(run.prompt), prompt: run.prompt, kind: run.kind, about: `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`, temperature: run.temperature, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale, checked }
       draw(canvas, d, p, look, Math.min(2, SIDE / p.h, Math.sqrt(AREA / (p.w * p.h))))
       const png = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"))
       if (gone) return
