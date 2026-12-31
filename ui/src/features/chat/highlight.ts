@@ -18,6 +18,14 @@ function node(t: Token): Node {
   return el
 }
 
+let last: Promise<unknown> = Promise.resolve()
+/** Work for later: one after another, each in a task of its own. What it gives calls it off. */
+export function inTurn(work: () => void): () => void {
+  let on = true
+  last = last.then(() => (on ? new Promise<void>((done) => setTimeout(() => { try { if (on) work() } finally { done() } })) : undefined))
+  return () => { on = false }
+}
+
 /** Keeps the parts that did not change, so that a selection in them stays too. */
 export function createCode(box: HTMLElement) {
   let parts: { key: string; node: Node }[] = [], shown = "", at = -Infinity, cost = 0

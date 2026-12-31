@@ -1,4 +1,5 @@
 // The small demo of each ground: the ground as a picture would have it, with a title and four cards. Made once and kept in this browser. No React.
+import { kept } from "@/lib/kept"
 import { demo, INKS, type Spec } from "./ground"
 import { GROUNDS } from "./grounds"
 import { paintCode, paintOwn, type Painted } from "./run"
@@ -25,16 +26,7 @@ export function sampled(canvas: HTMLCanvasElement | OffscreenCanvas, p: Painted,
   x.fillStyle = ink; for (const f of spec.foot) x.fillRect(f.x, f.y + 3, f.w, 9)
 }
 
-// a few KB each, for the next visit; where the browser keeps nothing they are drawn again
-const base = new Promise<IDBDatabase | null>((done) => {
-  if (typeof indexedDB === "undefined") return done(null)
-  const r = indexedDB.open("basalt.grounds", 1)
-  r.onupgradeneeded = () => { r.result.createObjectStore("tiles") }
-  r.onsuccess = () => done(r.result)
-  r.onerror = r.onblocked = () => done(null)
-})
-const keptTile = async (key: string): Promise<Blob | undefined> => { const t = (await base)?.transaction("tiles").objectStore("tiles").get(key); return t && new Promise((done) => { t.onsuccess = () => done(t.result as Blob | undefined); t.onerror = () => done(undefined) }) }
-const keepTile = async (key: string, file: Blob): Promise<void> => { try { (await base)?.transaction("tiles", "readwrite").objectStore("tiles").put(file, key) } catch { /* it is drawn again then */ } }
+const store = kept("basalt.grounds", "tiles")          // a few KB each
 
 const urls = new Map<string, string>(), asked = new Map<string, Promise<void>>(), listeners = new Set<() => void>()
 /** `code`: of a stranger's; it is only asked for when its picture is not there yet. */
@@ -45,14 +37,14 @@ export const tiles = {
     if (asked.has(id)) return
     asked.set(id, (async () => {
       const key = `${DRAWN}.${id}`
-      let file: Blob | null | undefined = await keptTile(key)
+      let file: Blob | null | undefined = await store.get(key)
       if (!file) {
         const of = GROUNDS.find((g) => g.id === id), spec = demo(7, SCALE), never = new AbortController().signal, text = of ? "" : await code?.()
         if (!of && !text) { asked.delete(id); return }
         const p = of ? await paintOwn(id, spec, never) : await paintCode(text!, spec, never), c = document.createElement("canvas")
         sampled(c, p, spec, of?.slab, of?.accent); p.picture.close()
         file = await new Promise<Blob | null>((r) => c.toBlob(r, "image/webp", 0.9))
-        if (file) void keepTile(key, file)
+        if (file) void store.put(key, file)
       }
       if (file) { urls.set(id, URL.createObjectURL(file)); for (const f of listeners) f() }
     })().catch(() => { /* its place shows its name */ }))

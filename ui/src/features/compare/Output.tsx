@@ -79,12 +79,12 @@ export function Output({ kind, side, view, width, title, zoom, roomy = false, ru
           {patched ? <div className="shrink-0 border-b border-line px-3 py-1.5"><Segmented label="Code" value={part} onChange={(v) => setPart(v as "file" | "changes")} options={[{ value: "file", label: "Whole file" }, { value: "changes", label: placesSaid(side.places ?? 1) }]} /></div> : null}
           <div className="min-h-0 flex-1">
             {lines ? <Scroller writing={writing} mark={side.patch.length} className="[&_pre]:min-h-full [&_pre]:max-h-none [&_pre]:rounded-none [&_pre]:border-0"><Lines label={writing ? "The changes as they are written" : "What was changed"} lines={lines} /></Scroller>
-              : <Scroller writing={false} mark={0} className="md"><div className="md-code min-h-full border-0!"><Code lang={kind === "svg" ? "xml" : "html"} text={code} settled /></div></Scroller>}
+              : <Scroller writing={false} mark={0} className="md"><div className="md-code min-h-full border-0!"><Code calm lang={kind === "svg" ? "xml" : "html"} text={code} settled /></div></Scroller>}
           </div>
         </div>
       )
     }
-    return <Scroller writing={writing} mark={(code || old).length} className="md"><div className="md-code min-h-full border-0!"><Code lang={kind === "svg" ? "xml" : "html"} text={code || old} settled={!writing} /></div></Scroller>
+    return <Scroller writing={writing} mark={(code || old).length} className="md"><div className="md-code min-h-full border-0!"><Code calm lang={kind === "svg" ? "xml" : "html"} text={code || old} settled={!writing} /></div></Scroller>
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
