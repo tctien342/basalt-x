@@ -55,6 +55,35 @@ class Text(unittest.TestCase):
         for text in ('<a href="https://x.example">x</a>', '<img src="data:image/png;base64,aa">', '<link rel="canonical" href="https://x.example">', '<template><img src="{{x}}"></template>', '<svg><use href="#a"/></svg>', "<style>/* url(x.png) */p{fill:url(#g)}</style>", "<script>const s='<img src=\"x.png\">'</script>"):
             self.assertEqual(self.kinds(fenced(text)), [], text)
 
+    def test_an_address_inside_another_is_none(self):
+        noise = """data:image/svg+xml,%3Csvg viewBox='0 0 9 9' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence/%3E%3C/filter%3E%3Crect filter='url(%23n)'/%3E%3C/svg%3E"""
+        raw = noise.replace("%3C", "<").replace("%3E", ">")
+        for css in (f'background-image:url("{noise}")', f'background:url("{raw}")', f"background:url({noise})", f"""background:url('{noise.replace("'", '"')}')""", "content:'url(x.png)'", "fill:url(%23a)"):
+            self.assertEqual(self.kinds(fenced(f"<style>p{{{css}}}</style><p>a")), [], css)
+            self.assertEqual(self.kinds(fenced(f"<svg {NS} viewBox='0 0 9 9'><style><![CDATA[p{{{css}}}]]></style><path/></svg>", "svg"), "svg"), [], css)
+        self.assertEqual(self.kinds(fenced(f"<p style=\"background:url(&quot;{noise}&quot;)\">a")), [])
+        self.assertEqual(self.kinds(fenced(f'<style>p{{background:url("{raw}"),url(b.png)}}</style><p>a')), ["outside"])
+
+    def test_a_style_sheet_that_is_made_to_be_slow(self):
+        began = time.monotonic()
+        for css in ("/*" * 200_000, '"\\' * 200_000, "\'\\" * 200_000, "url('\\'" * 60_000, "url( " * 100_000):
+            check.addresses(css)
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_a_font_is_a_note(self):
+        asks = ('<link rel="preconnect" href="https://fonts.gstatic.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">', "<style>@import url('https://fonts.bunny.net/css?family=inter');</style>",
+                '<style>@import "https://use.typekit.net/abc.css";</style>', "<style>@font-face{font-family:x;src:url(https://x.example/font?id=1) format('woff2')}</style>", '<link rel="preload" as="font" href="https://x.example/f">', "<style>@font-face{src:url('a.woff2')}</style>")
+        for text in asks:
+            got = self.check(fenced(text + "<p>a"), "html")
+            self.assertEqual((got["sound"], got["errors"], got["notes"]), (True, [], [check.FONT]), text)
+        self.assertEqual(self.check(fenced('<link rel="preconnect" href="https://fonts.gstatic.com"><p>a'), "html")["notes"], [])
+        got = self.check(fenced("<style>@font-face{src:url(a.woff2)} p{background:url(b.png)}</style>"), "html")
+        self.assertEqual(([e["kind"] for e in got["errors"]], got["notes"]), (["outside"], [check.FONT]))
+        got = self.check(fenced(f"<svg {NS} viewBox='0 0 9 9'><style>@import url('https://fonts.googleapis.com/css2?family=Inter');</style><text>a</text></svg>", "svg"), "svg")
+        self.assertEqual((got["sound"], got["notes"]), (True, [check.FONT]))
+        for text in ('<link rel="stylesheet" href="https://cdn.example/all.min.css">', '<script src="https://fonts.example/a.js"></script>'):
+            self.assertEqual(self.kinds(fenced(text)), ["outside"], text)
+
     def test_svg(self):
         svg = lambda inside, attrs='viewBox="0 0 9 9"': self.kinds(fenced(f"<svg {NS} {attrs}>{inside}</svg>", "svg"), "svg")       # noqa: E731
         self.assertEqual([svg("<path d='M0 0'/>"), svg("<g><text>a</text></g>", 'width="10" height="5cm"'), svg("<rect/>", 'width="100%" height="auto" viewBox="0,0,1 1"')], [[], [], []])
@@ -83,45 +112,50 @@ class Text(unittest.TestCase):
 class Gapped(unittest.TestCase):
     """What the browser said, judged: with no browser here."""
 
-    def judge(self, page, program="Lightpanda/1.0", **seen):
-        checker = Checker(None)
-        checker.run = lambda *_: {"program": program, "errors": [], "asks": [], "empty": False, "hangs": False, "notes": 0, **seen}
-        got = checker(fenced(page), "html")
+    def judge(self, *touched, program="Lightpanda/1.0", **seen):
+        """`touched`: what the page used of the things that are watched; None: the second look failed."""
+        checker, looks = Checker(None), []
+
+        def run(text, kind, stop=None, watch=None):
+            looks.append(watch)
+            return None if touched == (None,) and watch else {"program": program, "errors": [], "asks": [], "empty": False, "hangs": False, "notes": 0, "touched": list(touched) if watch else [], **seen}
+        checker.run = run
+        got = checker(fenced("<p>a</p>"), "html")
+        self.looks = len(looks)
         return got["sound"], [e["kind"] for e in got["errors"]], got["gaps"]
 
     @staticmethod
     def threw(text, compile=False):
         return {"errors": [{"text": text, "line": 1, "column": 0, "compile": compile}]}
 
-    def test_an_error_counts_unless_the_page_uses_what_the_browser_has_not(self):
-        plain, gl = "<canvas></canvas><script>start()</script>", "<canvas></canvas><script>c.getContext('webgl').createShader(1)</script>"
+    def test_an_error_counts_unless_the_page_used_what_the_browser_has_not(self):
         null = self.threw("Uncaught TypeError: Cannot read properties of null (reading 'createShader')")
-        self.assertEqual(self.judge(plain, **self.threw("Uncaught ReferenceError: start is not defined")), (False, ["script"], []))
-        self.assertEqual(self.judge(gl, **null), (None, [], ["WebGL"]))
-        self.assertEqual(self.judge(gl), (True, [], []))
-        self.assertEqual(self.judge(gl, "HeadlessChrome/156", **null), (False, ["script"], []))
-        self.assertEqual(self.judge(gl, **self.threw("Uncaught SyntaxError: Unexpected token ')'", True)), (False, ["script"], []))
-        self.assertEqual(self.judge("<script>ac.createAnalyser()</script>", **self.threw("Uncaught TypeError: ac.createAnalyser is not a function")), (None, [], ["Web Audio"]))
+        self.assertEqual((self.judge(**null), self.looks), ((False, ["script"], []), 2))
+        self.assertEqual(self.judge("getContext webgl", **null), (None, [], ["WebGL"]))
+        self.assertEqual(self.judge("AudioContext createAnalyser", " print", **null), (None, [], ["Web Audio", "print"]))
+        self.assertEqual((self.judge("getContext webgl"), self.looks), ((True, [], []), 1))
+        self.assertEqual((self.judge("getContext webgl", program="HeadlessChrome/156", **null), self.looks), ((False, ["script"], []), 1))
+        self.assertEqual((self.judge("getContext webgl", **self.threw("Uncaught SyntaxError: Unexpected token ')'", True)), self.looks), ((False, ["script"], []), 1))
+        self.assertEqual(self.judge(None, **null), (True, [], []))
 
-    def test_everyday_words_count_only_when_the_error_names_them(self):
-        page = "<script>const x = list.find(a => a.x); print(x)</script>"
-        self.assertEqual(self.judge(page, **self.threw("Uncaught TypeError: Cannot read properties of undefined (reading 'x')"))[0], False)
-        self.assertEqual(self.judge(page, **self.threw("Uncaught ReferenceError: print is not defined"))[0], None)
-
-    def test_a_page_that_hangs_or_is_empty_by_a_measure_that_is_not_real(self):
-        self.assertEqual(self.judge("<script>while (true);</script>", hangs=True), (False, ["endless"], []))
-        self.assertEqual(self.judge("<script>while (b.scrollWidth > b.clientWidth) n--</script>", hangs=True), (None, [], ["page layout"]))
-        self.assertEqual(self.judge("<script>1</script>", empty=True), (False, ["empty"], []))
-        self.assertEqual(self.judge("<script>new Worker(u).onmessage = show</script>", empty=True), (None, [], ["background scripts (Worker)"]))
+    def test_measures_that_are_not_real(self):
+        wide = "Element clientWidth"
+        self.assertEqual((self.judge(hangs=True), self.judge(wide, hangs=True)), ((False, ["endless"], []), (None, [], ["page layout"])))
+        self.assertEqual((self.judge(empty=True), self.judge(wide, empty=True)), ((False, ["empty"], []), (None, [], ["page layout"])))
+        self.assertEqual(self.judge(" Worker", empty=True), (None, [], ["background scripts (Worker)"]))
+        self.assertEqual(self.judge(wide, **self.threw("Uncaught TypeError: Cannot read properties of undefined (reading 'c')"))[0], False)
+        self.assertEqual(self.judge(wide, **self.threw("Uncaught RangeError: Invalid array length"))[0], None)
 
     def test_an_address_outside_is_certain(self):
-        self.assertEqual(self.judge("<canvas></canvas><script>c.getContext('webgl').x.y; fetch('a.json')</script>", asks=["a.json", "/a.json"], **self.threw("Uncaught TypeError: x is null")), (False, ["outside"], []))
+        self.assertEqual(self.judge("getContext webgl", asks=["a.json", "/a.json"], **self.threw("Uncaught TypeError: x is null")), (False, ["outside"], []))
+        self.assertEqual(self.judge(asks=["https://fonts.googleapis.com/css2?family=Inter", "%23n"]), (True, [], []))
 
     def test_the_list(self):
-        light = {"globals": ["Element", "Canvas"], "members": {"Element": ["animate", "closest"], "Canvas": ["fill"]}}
-        full = {"globals": ["Element", "Canvas", "GPU"], "members": {"Element": ["animate", "closest", "pseudo", "a-b"], "Canvas": ["fill", "closest", "reset"], "GPU": ["x"]}}
-        self.assertEqual(difference(light, full), {"globals": ["GPU"], "members": {"pseudo": "Element", "reset": "Canvas"}, "elsewhere": {"closest": "Canvas"}})
-        self.assertGreater(len(Gaps().globals), 300)
+        light = {"globals": ["Node", "Element", "Canvas", "find"], "members": {"Node": ["closest"], "Element": ["animate", "closest"], "Canvas": ["animate", "closest", "fill"]}, "parents": {"Node": "", "Element": "Node", "Canvas": "Element"}}
+        full = {"globals": ["Node", "Element", "Canvas", "GPU", "moveTo", "find"],
+                "members": {"Node": ["closest", "root"], "Element": ["animate", "closest", "pseudo", "a-b", "root"], "Canvas": ["animate", "fill", "closest", "reset", "pseudo", "root"], "GPU": ["x"]}}
+        self.assertEqual(difference(light, full), {"": ["GPU", "moveTo"], "Canvas": ["reset"], "Element": ["pseudo"], "Node": ["root"]})
+        self.assertGreater(len(Gaps().missing[""]), 300)
 
     def test_the_setting(self):
         self.assertEqual(mini_python('{"venv": "/v", "browser": "/b/lightpanda"}')["browser"], "/b/lightpanda")
@@ -149,6 +183,7 @@ class Browser(unittest.TestCase):
         self.assertEqual([n for n, g in got.items() if not g["browser"]], [])
         self.assertEqual({n: g["errors"] for n, g in got.items() if n.startswith("good") and g["sound"] is False}, {})
         self.assertEqual({n: g for n, g in got.items() if n.startswith("bad") and g["sound"] is not False}, {})
+        self.assertEqual((got["bad-tetris.html"]["errors"][0]["text"], got["bad-tetris.html"]["gaps"]), ("Uncaught TypeError: Cannot read properties of undefined (reading 'color')", []))
         self.assertEqual((got["bad-snake.html"]["errors"][0]["line"], json.dumps(got["good-fetchguard.html"]["notes"])), (13, '["console: 1 items"]'))
 
     def test_a_browser_that_does_not_run(self):

@@ -23,7 +23,9 @@ _HTML = re.compile(r"\s*(?:<!doctype\s+html|<\?xml|<!--|<[a-z][\w-]*[\s>/])", re
 _SVG = re.compile(r"\s*(?:<!doctype\s+svg|<\?xml|<!--|<svg[\s>/])", re.I)
 _FENCE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 _LENGTH = re.compile(r"\s*\+?(\d*\.?\d+(?:e[+-]?\d+)?)\s*(?:px|pt|pc|em|rem|ex|ch|mm|cm|in|q|vw|vh|vmin|vmax|%)?\s*$", re.I)
-_URL = re.compile(r"url\(\s*['\"]?\s*([^'\")\s]*)|@import\s+['\"]([^'\"]*)", re.I)
+_CSS = re.compile(r"""/\*.*?(?:\*/|\Z)|(?P<face>@font-face\b)|(?P<end>\})|(?:@import\s+(?:url\(\s*)?|url\(\s*)(?:"(?P<a>(?:\\.|[^"\\])*)(?:"|\\?\Z)|'(?P<b>(?:\\.|[^'\\])*)(?:'|\\?\Z)|(?P<c>[^'")\s;]*))|"(?:\\.|[^"\\])*(?:"|\\?\Z)|'(?:\\.|[^'\\])*(?:'|\\?\Z)""", re.S | re.I)      # a string is one piece: what looks like an address in it is none
+_FONT = re.compile(r"(?:https?:)?//(?:fonts\.(?:googleapis|gstatic|cdnfonts)\.com|fonts\.bunny\.net|use\.typekit\.net|p\.typekit\.net|api\.fontshare\.com)/|[^?#]*\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)", re.I)
+FONT = "asks for a font from the internet; without it another one is shown"
 DRAWN = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "image", "use", "foreignObject"}
 UNSEEN = {"defs", "symbol", "clipPath", "mask", "pattern", "marker", "linearGradient", "radialGradient", "filter", "metadata", "title", "desc"}
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -65,11 +67,23 @@ def file_of(answer: str, kind: str) -> tuple[str | None, bool]:
     return answer[m.start():ends[-1] if ends and ends[-1] > m.start() else None], True
 
 
-def asks_for(address: str) -> dict | None:
-    """The error of an address that is not in the file itself; None for one that is."""
+def addresses(css: str) -> list[tuple[str, bool]]:
+    """What a style sheet or one style asks for: [(address, whether it is for a font)]."""
+    out, face = [], False
+    for m in _CSS.finditer(css):
+        face = (face or m["face"] is not None) and m["end"] is None
+        if address := m["a"] or m["b"] or m["c"]:
+            out.append((address, face))
+    return out
+
+
+def asks_for(address: str, font: bool = False) -> dict | None:
+    """The error of an address that is not in the file itself; None for one that is. A font (kind "font") is no fault: the page does without it."""
     address = address.strip()
-    if not address or re.match(r"#|data:|blob:|about:|javascript:", address, re.I):
+    if not address or re.match(r"#|%23|data:|blob:|about:|javascript:", address, re.I):
         return None
+    if font or _FONT.match(address):
+        return error("font", FONT)
     return error("outside", f"The page asks for {address if re.match(r'(?:[a-z][a-z0-9+.-]*:)?//', address, re.I) else address.lstrip('./') or address}, which is not in the file")
 
 
@@ -79,10 +93,10 @@ class _Page(HTMLParser):
 
     def __init__(self):
         super().__init__(convert_charrefs=False)
-        self.svg, self.last, self.inert, self.asked = 0, None, 0, []
+        self.svg, self.last, self.inert, self.asked, self.css = 0, None, 0, [], ""
 
     def ask(self, *addresses):
-        self.asked += [(a, self.getpos()[0]) for a in addresses if a]
+        self.asked += [(a, self.getpos()[0], False) for a in addresses if a]
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
@@ -98,7 +112,7 @@ class _Page(HTMLParser):
         if tag in ("img", "script", "iframe", "audio", "video", "source", "embed", "track", "input"):
             self.ask(has.get("src"), has.get("poster"), *(x.split()[0] for x in re.split(r",\s+", has.get("srcset", "")) if x.strip()))
         elif tag == "link" and self.RELS.intersection(has.get("rel", "").lower().split()):
-            self.ask(has.get("href"))
+            self.asked.append((has.get("href", ""), self.getpos()[0], has.get("as", "").lower() == "font"))
         elif tag == "object":
             self.ask(has.get("data"))
         elif tag in ("image", "use", "feimage"):
@@ -106,15 +120,18 @@ class _Page(HTMLParser):
         self.styles(has.get("style", ""))
 
     def handle_endtag(self, tag):
+        if tag == "style":
+            self.styles(self.css, self.last and self.last[1])
+            self.css = ""
         self.svg -= tag == "svg" and self.svg > 0
         self.inert -= tag in ("template", "noscript") and self.inert > 0
 
     def handle_data(self, data):
         if self.last is not None and self.cdata_elem == "style":
-            self.styles(data)
+            self.css += data
 
-    def styles(self, css):
-        self.ask(*(m[1] or m[2] for m in _URL.finditer(re.sub(r"/\*.*?\*/", "", css, flags=re.S))))
+    def styles(self, css, line=None):
+        self.asked += [(a, line or self.getpos()[0], font) for a, font in addresses(css)]
 
 
 def html_errors(text: str, lines: list[str]) -> list[dict]:
@@ -126,7 +143,7 @@ def html_errors(text: str, lines: list[str]) -> list[dict]:
         return [error("cut", "The file ends inside a comment" if p.rawdata.startswith("<!--") else "The file ends inside a tag", p.getpos()[0], lines)]
     if p.svg:
         return [error("cut", "An <svg> is never closed")]
-    return _once([{**e, **{k: v for k, v in error("", "", line, lines).items() if k in ("line", "source")}} for a, line in p.asked if (e := asks_for(a))])
+    return _once([{**e, **{k: v for k, v in error("", "", line, lines).items() if k in ("line", "source")}} for a, line, font in p.asked if (e := asks_for(a, font))])
 
 
 def _once(errors: list[dict]) -> list[dict]:
@@ -141,7 +158,7 @@ class _Hostile(Exception):
 def svg_errors(text: str, lines: list[str]) -> list[dict]:
     """The XML is a stranger's: no entity is declared or opened and nothing is fetched."""
     parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
-    path, errors, drawn, root = [], [], [0], []
+    path, errors, drawn, root, css = [], [], [0], [], []
 
     def add(kind, why):
         errors.append(error(kind, why, parser.CurrentLineNumber, lines, parser.CurrentColumnNumber))
@@ -149,9 +166,9 @@ def svg_errors(text: str, lines: list[str]) -> list[dict]:
     def refused(*_):
         raise _Hostile("It declares an entity, which an SVG here may not")
 
-    def outside(where, value):
-        if value and not re.match(r"\s*(?:#|data:)", value, re.I):
-            add("outside", f"{where} asks for {value.strip()}, which is not in the file")
+    def outside(where, value, font=False):
+        if e := asks_for(value, font):
+            add(e["kind"], FONT if e["kind"] == "font" else f"{where} asks for {value.strip()}, which is not in the file")
 
     def begins(name, attrs):
         space, _, tag = name.rpartition(" ")
@@ -165,14 +182,19 @@ def svg_errors(text: str, lines: list[str]) -> list[dict]:
             key = key.rpartition(" ")[2]
             if key in ("href", "src") and tag != "a":
                 outside(f"<{tag}>", value)
-            for m in _URL.finditer(value) if "url(" in value.lower() else ():
-                outside(f"<{tag}> {key}", m[1])
+            for address, _ in addresses(value) if "url(" in value.lower() else ():
+                outside(f"<{tag}> {key}", address)
 
     def said(data):
         if path and path[-1] == "style":
-            for m in _URL.finditer(data):
-                outside("<style>", m[1] or m[2])
-    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = begins, lambda name: path.pop(), said
+            css.append(data)
+
+    def ends(_):
+        if path.pop() == "style":
+            for address, font in addresses("".join(css)):
+                outside("<style>", address, font)
+            css.clear()
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = begins, ends, said
     parser.EntityDeclHandler = parser.UnparsedEntityDeclHandler = parser.ExternalEntityRefHandler = refused
     parser.buffer_text = True
     try:
@@ -216,7 +238,8 @@ class Checker:
     def __call__(self, answer: str, kind: str, finish: str | None = "stop", stop=None) -> dict:
         """{"sound": True, False or None (not fully checked), "browser", "errors", "gaps", "notes"} of an answer. `stop`: an event that ends the look in the browser."""
         text, closed = file_of(answer, kind)
-        end = lambda errors, browser=False, gaps=(), notes=(): {"sound": False if errors else None if gaps else True, "browser": browser, "errors": errors[:ERRORS], "gaps": list(gaps), "notes": list(notes)}      # noqa: E731
+        fonts = []
+        end = lambda errors, browser=False, gaps=(), notes=(): {"sound": False if errors else None if gaps else True, "browser": browser, "errors": errors[:ERRORS], "gaps": list(gaps), "notes": [*fonts, *notes]}      # noqa: E731
         if finish == "length":
             return end([error("cut", "The answer was cut at the limit of its length")])
         if text is None:
@@ -225,22 +248,29 @@ class Checker:
             return end([], notes=["larger than what is checked"])
         lines = text.split("\n")
         errors = (svg_errors if kind == "svg" else html_errors)(text, lines)
+        fonts += [FONT] if any(e["kind"] == "font" for e in errors) else []
+        errors = [e for e in errors if e["kind"] != "font"]
         if not closed and not errors and not re.search(r"</(?:html|svg|body)\s*>\s*$", text, re.I):
             errors = [error("cut", "The code block is never closed and the file has no end")]
         if any(e["kind"] != "outside" for e in errors) or (seen := self.run(text, kind, stop)) is None:
             return end(errors)
-        found, gaps = self.judge(seen, text, lines)
+        fonts[:] = [FONT] if fonts or any((e := asks_for(a)) and e["kind"] == "font" for a in seen["asks"]) else []
+        touched = []
+        if seen["program"].lower().startswith("lightpanda") and (seen["hangs"] or seen["empty"] or any(not e["compile"] for e in seen["errors"])):
+            if (again := self.run(text, kind, stop, self.gaps.script())) is None:       # a second look: what does the page use that this browser has not?
+                return end(errors)
+            touched = again["touched"]
+        found, gaps = self.judge(seen, touched, lines)
         errors = _once(errors + found)
         return end(errors, True, () if errors else gaps, [f"console: {seen['notes']} items"] if seen["notes"] else [])
 
-    def judge(self, seen: dict, text: str, lines: list[str]) -> tuple[list[dict], list[str]]:
-        """(the errors that are certain, what the page uses that this browser has not, when that may be the reason of another one)"""
-        light = seen["program"].lower().startswith("lightpanda")
-        used = lambda said="", layout=False: self.gaps.used(text, said, layout) if light else []      # noqa: E731
-        certain, gaps = [e for a in seen["asks"] if (e := asks_for(a))], []
+    def judge(self, seen: dict, touched: list[str], lines: list[str]) -> tuple[list[dict], list[str]]:
+        """(the errors that are certain, what the page `touched` that this browser has not, when that may be the reason of another one)"""
+        used = lambda layout: self.gaps.words(touched, layout)      # noqa: E731
+        certain, gaps = [e for a in seen["asks"] if (e := asks_for(a)) and e["kind"] != "font"], []
         for e in seen["errors"]:
             # a call that a number refused (DOMException, RangeError) may have got that number from the layout
-            if not e["compile"] and (excuse := used(e["text"], not re.search(r"\b(?:ReferenceError|TypeError): (?!Failed to)", e["text"]))):
+            if not e["compile"] and (excuse := used(not re.search(r"\b(?:ReferenceError|TypeError): (?!Failed to)", e["text"]))):
                 gaps += excuse
             else:
                 certain.append(error("script", e["text"], e["line"], lines, e["column"]))
@@ -256,8 +286,8 @@ class Checker:
                 certain.append(error("empty", "The page is empty: there is nothing to be seen in it"))
         return certain, sorted(set(gaps))
 
-    def run(self, text: str, kind: str, stop=None) -> dict | None:
-        """What in_browser.py says; None: it could not look."""
+    def run(self, text: str, kind: str, stop=None, watch: str | None = None) -> dict | None:
+        """What in_browser.py says, with the script `watch` before the page's own; None: it could not look."""
         if not self.venv or not os.access(self.browser, os.X_OK):
             return None
         from serve.sandbox import BrowserSandbox
@@ -268,7 +298,7 @@ class Checker:
         if self.sandbox.problem():
             return None
         page = base64.b64encode(zlib.compress(text.encode("utf-8", "replace"))).decode()
-        code = f"PAGE, KIND, PROGRAM = {page!r}, {kind!r}, {self.sandbox.there + '/' + os.path.basename(program)!r}\n" + (Path(__file__).parent / "in_browser.py").read_text()
+        code = f"PAGE, KIND, PROGRAM, WATCH = {page!r}, {kind!r}, {self.sandbox.there + '/' + os.path.basename(program)!r}, {watch!r}\n" + (Path(__file__).parent / "in_browser.py").read_text()
         got = self.sandbox.run(code, stop=stop)
         try:
             said = json.loads(got["stdout"])

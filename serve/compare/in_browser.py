@@ -1,6 +1,7 @@
-# Runs inside the jail (serve/sandbox.py BrowserSandbox) with PAGE, KIND and PROGRAM set in front of it by check.py. It serves the page on the jail's own loopback, opens it in a headless
+# Runs inside the jail (serve/sandbox.py BrowserSandbox) with PAGE, KIND, PROGRAM and WATCH set in front of it by check.py. It serves the page on the jail's own loopback, opens it in a headless
 # browser that speaks CDP (Lightpanda, or chrome-headless-shell), waits and prints what happened:
 #   {"program", "errors": [{"text", "line", "column", "compile": a script that cannot be read at all}], "asks": [addresses that are not the page], "empty", "hangs", "notes": how many console errors}
+# WATCH (gaps.py, else None) is a script for the page to begin with; then "touched" has what it said of the page, and the rest is not the page's own doing.
 # KIND "probe": {"program", "offers": what the browser has}, for gaps.py. An exit other than 0 is a fault of the check, not of the page.
 import base64
 import glob
@@ -22,6 +23,7 @@ URL = f"http://127.0.0.1:{PORT}/page." + KIND        # noqa: F821
 START_S, LOAD_S, REST_S = 20.0, 10.0, 3.0            # for the browser to start, for the page to load, to watch it then
 HANGS_CPU_S = 6.0                                    # so much work without an answer: the page hangs. The browser's CPU time, not the clock: this machine may be busy
 DIALOGS = 50
+MARK = "basalt-touched "                             # gaps.py's
 SEEN = """(() => {
   const asks = [...document.querySelectorAll("img[src],script[src],iframe[src],audio[src],video[src],source[src],embed[src],track[src],link[rel~=stylesheet][href]")].filter(e => !e.closest("noscript")).map(e => e.getAttribute("src") || e.getAttribute("href") || "").filter(Boolean).slice(0, 50);
   let seen = null;
@@ -47,9 +49,9 @@ SEEN = """(() => {
   return JSON.stringify({ asks, seen });
 })()"""
 OFFERS = """(() => {
-  const o = { globals: Object.getOwnPropertyNames(window).filter(k => !/^(on|webkit|chrome|__)/.test(k)), members: {} };
-  const add = (name, p) => { const all = new Set(); for (; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) if (!/^on|^webkit|^constructor$/.test(k)) all.add(k); o.members[name] = [...all] };
-  for (const k of o.globals) { let p; try { p = window[k] && window[k].prototype } catch {} if (p && /^[A-Z]/.test(k)) add(k, p) }
+  const chain = p => { const all = new Set(); for (; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) if (!/^(on|chrome$|__)|^constructor$/.test(k)) all.add(k); return [...all] };
+  const o = { globals: chain(window), members: {}, parents: {} };
+  for (const k of o.globals) { let p; try { p = window[k] && window[k].prototype } catch {} if (p && /^[A-Z]/.test(k)) { o.members[k] = chain(p); o.parents[k] = (Object.getPrototypeOf(window[k]) || {}).name || "" } }
   for (const [k, x] of [["Math", Math], ["CSS", window.CSS]]) if (x) o.members[k] = Object.getOwnPropertyNames(x);
   return JSON.stringify(o);
 })()"""
@@ -150,7 +152,7 @@ def frames():
                 yield whole
 
 
-errors, notes, count, session, begun, answers, state = [], 0, 0, None, b"", {}, {"loaded": False, "dialogs": 0}
+errors, notes, count, session, begun, answers, touched, state = [], 0, 0, None, b"", {}, [], {"loaded": False, "dialogs": 0}
 
 
 def send(method, own=True, **params):
@@ -195,6 +197,8 @@ def heard(m):
             errors.append({"text": text[:600], "line": at[0], "column": at[1], "compile": said.startswith("SyntaxError:") and not frames_ and "\n    at " not in whole and "Failed to execute" not in said})
     elif method == "Runtime.consoleAPICalled" and p.get("type") == "error":
         notes += 1
+    elif method == "Runtime.consoleAPICalled" and WATCH and str(said := (p.get("args") or [{}])[0].get("value")).startswith(MARK):        # noqa: F821
+        touched.append(said[len(MARK):])
     elif method == "Page.javascriptDialogOpening":
         state["dialogs"] += 1
         if state["dialogs"] > DIALOGS:
@@ -247,6 +251,8 @@ try:
     for domain in ("Network", "Inspector"):
         ask(domain + ".enable", must=False)
     try:
+        if WATCH:        # noqa: F821
+            ask("Page.addScriptToEvaluateOnNewDocument", source=WATCH)        # noqa: F821
         ask("Page.navigate", url=URL)
         ask("Runtime.evaluate", expression="1")
         if KIND == "probe":        # noqa: F821
@@ -264,6 +270,6 @@ except (Gone, OSError, KeyError, ValueError) as exc:
     sys.exit(3)
 own, base = {URL, "about:blank"}, URL[:URL.index("/", 8) + 1]
 asks = [a[len(base):] if a.startswith(base) else a for a in out["asks"] + [a for a in asked if a.split("#")[0].split("?")[0] not in own and a != base + "favicon.ico"]]
-print(json.dumps({**out, "program": program, "errors": errors, "notes": notes, "asks": asks[:100]}))
+print(json.dumps({**out, "program": program, "errors": errors, "notes": notes, "touched": touched, "asks": asks[:100]}))
 sys.stdout.flush()
 browser.kill()

@@ -6,7 +6,7 @@ Comparisons: two to six aliases answer one prompt, on the server and one compari
 - `store.py`: `comparisons.sqlite` (mode 0600) and the folder `comparison-files/<id>/<k>`, both in the training pages' folder (`--train`), so outside a release. Everything stays until it is deleted; the files go with their comparison.
 - `center.py`: `Center`, the queue on one thread and each answer under way on a thread of its own. An answer is a chat request to the server's own port, marked as a background call (`serve/background.py`, `Call.share`): with `share` it runs beside requests and gives its slot up when one waits, with `pause` it stands still for every request. Its text is saved every two seconds while it comes. `events` compares what a watcher has with what there is, so there is no list of events to keep.
 - `check.py`: whether an HTML or SVG answer is sound, and what the alias is told when it is not. The text is always looked at (`html_errors`, `svg_errors`; the XML opens no entity and loads nothing). When the server has a browser, `in_browser.py` runs with it inside the sandbox (`BrowserSandbox` in `serve/sandbox.py`: no network, own user, 2 CPUs behind everything else, 1.5 GiB, 60 s, one at a time) and is ended after the check.
-- `gaps.py`, `gaps.json`: what the browser has not. An error on a page that uses such a thing is not held against the answer: it is "not fully checked".
+- `gaps.py`, `gaps.json`: what the browser has not. After an error that is not certain the page is opened a second time with a script that notes what it really touches of these things. If it touches one, the error is not held against the answer: it is "not fully checked". A name that only stands in the source, or in a function that does not run, excuses nothing.
 
 The browser is the program at `/opt/basalt-browser/lightpanda` (`tools/sandbox/browser.sh` puts it there), or at the path in `mini-tools-python`'s `browser`. It is looked for at each check, without a restart. Anything that speaks CDP will do: `chrome-headless-shell` has no gaps, needs `/etc/fonts` and about three times the disk. Without a browser, or when it fails, only the text is looked at and the answer says so.
 
@@ -111,12 +111,12 @@ An answer that gave its slot up counts each token once, one that was asked anew 
 ### CHECK (html and svg)
 
     {"sound": false,               // true | false | null: not fully checked, see `gaps`
-     "gaps": [],                    // e.g. ["WebGL", "Web Audio"], words for people: an error came that may be the checker's own, as the page uses these and it has them not. [] else
+     "gaps": [],                    // e.g. ["WebGL", "Web Audio"], words for people: an error came that may be the checker's own, as the page used these while it ran and it has them not. [] else
      "browser": true,               // it was run in a browser; false: only the text was looked at ("Not checked in a browser")
      "errors": [{"kind": "script", "text": "Uncaught TypeError: x is null", "line": 41, "source": "x.addEventListener('click', go)"}],   // at most 10; line and source null when there is none
-     "notes": ["console: 3 items"]}                                                                                                      // what the page itself logged as an error; no fault
+     "notes": ["console: 3 items"]}                                                                                                      // no faults, words for people: what the page itself logged as an error, and "asks for a font from the internet; without it another one is shown"
 
-kind: "none" (no HTML or SVG in the answer) | "cut" (stopped at the limit, or its end is missing) | "form" (not well-formed, nothing to draw, not allowed in an SVG) | "script" (an error or a rejected promise) | "outside" (it asks for something from outside) | "empty" (nothing to be seen) | "endless" (it did not come to rest).
+kind: "none" (no HTML or SVG in the answer) | "cut" (stopped at the limit, or its end is missing) | "form" (not well-formed, nothing to draw, not allowed in an SVG) | "script" (an error or a rejected promise) | "outside" (it asks for something from outside; a font is only a note, as the page works without it) | "empty" (nothing to be seen) | "endless" (it did not come to rest).
 Words in `text` and `source` come from the model's page: show them as text only.
 What is taken as the file: the longest closed ``` block that begins like HTML (kind svg: like SVG); else an open one to the end of the answer; else from the first `<!doctype html`, `<html` or `<svg` to the last `</html>` or `</svg>`.
 How an answer ends: `done` with `check.sound` null = not fully checked (`gaps` says why), at the first try or after a retry; it is not mended and not failed. `done` with try 1 = sound at once; `done` with try 3 = sound after 2 retries; `failed` why "faulty" = still faulty after try - 1 retries, its last try is shown as it is, `error` is the sentence.
