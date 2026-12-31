@@ -88,19 +88,21 @@ export function Files({ files, reading = 0, onRemove, className }: { files: Atta
   )
 }
 
+type Take = (files: File[]) => void
+const toChat: Take = (files) => void chat().attach(files)
 /** The button that picks files. */
-export function Attach() {
+export function Attach({ take = toChat }: { take?: Take }) {
   const pick = useRef<HTMLInputElement>(null)
   return (
     <>
       <IconButton label={"Attach files\nPictures, PDF, Word, Excel, PowerPoint, text and code. You can also drop or paste them."} aria-label="Attach files" size="sm" onClick={() => pick.current?.click()}><IconPaperclip /></IconButton>
-      <input ref={pick} type="file" multiple hidden aria-hidden="true" tabIndex={-1} onChange={(e) => { void chat().attach([...(e.target.files ?? [])]); e.target.value = "" }} />
+      <input ref={pick} type="file" multiple hidden aria-hidden="true" tabIndex={-1} onChange={(e) => { take([...(e.target.files ?? [])]); e.target.value = "" }} />
     </>
   )
 }
 
 /** Takes files that are dropped anywhere on the box around it. */
-export function DropHere() {
+export function DropHere({ take = toChat }: { take?: Take }) {
   const at = useRef<HTMLDivElement>(null), [over, setOver] = useState(false)
   useEffect(() => {
     const box = at.current!.parentElement!
@@ -110,11 +112,11 @@ export function DropHere() {
       ["dragenter", (e) => { if (files(e)) { e.preventDefault(); depth++; setOver(true) } }],
       ["dragover", (e) => { if (files(e)) e.preventDefault() }],
       ["dragleave", (e) => { if (files(e) && --depth <= 0) { depth = 0; setOver(false) } }],
-      ["drop", (e) => { if (!files(e)) return; e.preventDefault(); depth = 0; setOver(false); void chat().attach([...e.dataTransfer!.files]) }],
+      ["drop", (e) => { if (!files(e)) return; e.preventDefault(); depth = 0; setOver(false); take([...e.dataTransfer!.files]) }],
     ]
     for (const [k, f] of on) box.addEventListener(k, f as EventListener)
     return () => { for (const [k, f] of on) box.removeEventListener(k, f as EventListener) }
-  }, [])
+  }, [take])
   return (
     <div ref={at} aria-hidden={!over} className={cn("pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-md border-2 border-dashed border-ember bg-bg/85 transition-opacity", over ? "opacity-100" : "opacity-0")}>
       <p className="flex items-center gap-2.5 text-lg font-medium"><IconPaperclip aria-hidden="true" className="size-5 text-ember" />Drop to attach</p>

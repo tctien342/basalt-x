@@ -9,10 +9,10 @@ export type Shape = "wide" | "tall" | "full"
 
 /** An output as an image; `lines`: how many it has, when it is a text. */
 export interface Shown { image: CanvasImageSource; w: number; h: number; lines?: number }
-export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string }
+export interface Out { shown: Shown | null; /** Why there is nothing to show. */ why: string; /** Its size in its own units, for the blueprint. */ size: string; /** What it put out; null when it is not known. */ tokens: { all: number; thought: number; cut: boolean } | null }
 /** An alias with the answers that are shown. `gave`: how many it gave. */
-export interface Plate { name: string; /** Empty while names are hidden. */ colour: string; avatar?: CanvasImageSource; level: string; figures: string[]; outs: Out[]; gave: number }
-export interface Poster { seed: number; prompt: string; kind: Kind; about: string; model: string; at: number; plates: Plate[] }
+export interface Plate { name: string; /** Empty while names are hidden. */ colour: string; avatar?: CanvasImageSource; level: string; /** Its figures over all its answers, the longest way to say them first. */ figures: string[]; outs: Out[]; gave: number }
+export interface Poster { seed: number; prompt: string; kind: Kind; about: string; model: string; at: number; plates: Plate[]; /** Tokens of the longest answer, for all bars; 0 when no figures are shown. */ scale: number }
 
 export interface Place { /** The slab. */ slab: Box; /** The answers in it. */ outs: Box[] }
 export interface Plan { w: number; h: number; head: Box; size: number; lines: string[]; places: Place[]; foot: number; margin: number; /** Where words stand on the ground itself: it is calm there. */ calm: Box[] }
@@ -52,15 +52,17 @@ function headline(x: Ctx, prompt: string, box: { w: number; h: number }, most: n
 }
 
 export const CAPTION = 58, PAD = 12
+/** Under each answer: its bar and its tokens. */
+export const COUNT = 26
 /** How large an answer has to be, so that one can still tell what it is; `want`: how high one should be for its width. */
 const LEAST: Record<Kind, number> = { text: 285, html: 330, svg: 190 }
 export interface Grid { /** Slabs beside each other. */ cols: number; /** Answers beside each other in a slab. */ across: number }
 /** The arrangement in which the answers are as large as can be, and how large that is. */
-export function gridOf(n: number, times: number, shape: Shape, want: number, room: Box, gap: number): Grid & { much: number } {
+export function gridOf(n: number, times: number, shape: Shape, want: number, room: Box, gap: number, count = 0): Grid & { much: number } {
   if (shape === "full") return { cols: n < 4 ? n : Math.ceil(n / 2), across: 1, much: Infinity }
   const best = { cols: 1, across: 1, much: 0 }
   for (let cols = 1; cols <= n; cols++) for (const across of new Set([1, times])) {
-    const rows = Math.ceil(n / cols), down = times / across, w = ((room.w - gap * (cols - 1)) / cols - 2 * PAD - PAD * (across - 1)) / across, h = ((room.h - gap * (rows - 1)) / rows - CAPTION - PAD * down) / down
+    const rows = Math.ceil(n / cols), down = times / across, w = ((room.w - gap * (cols - 1)) / cols - 2 * PAD - PAD * (across - 1)) / across, h = ((room.h - gap * (rows - 1)) / rows - CAPTION - (PAD + count) * down) / down
     if (h < 90 || w < 150) continue
     const much = Math.min(w, h / want) * (1 - (rows * cols - n) * 0.06)            // an empty place at the end costs
     if (much > best.much) Object.assign(best, { cols, across, much })
@@ -72,23 +74,23 @@ export function gridOf(n: number, times: number, shape: Shape, want: number, roo
  * Where everything stands. `counts`: how many answers of each alias are shown. `high`: how high one is at a width, in the picture's own pixels; 0 for one that has nothing to show.
  * A picture in which the answers would be too small to tell apart gets taller than its shape.
  */
-export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind">, counts: number[], shape: Shape, want: number, high: (i: number, k: number, width: number) => Promise<number>): Promise<Plan> {
-  const n = counts.length, times = Math.max(...counts), W = shape === "tall" ? 1200 : 1600, margin = shape === "tall" ? 60 : 64, gap = shape === "tall" ? 34 : 36, foots = 44
+export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind" | "scale">, counts: number[], shape: Shape, want: number, high: (i: number, k: number, width: number) => Promise<number>): Promise<Plan> {
+  const n = counts.length, times = Math.max(...counts), W = shape === "tall" ? 1200 : 1600, margin = shape === "tall" ? 60 : 64, gap = shape === "tall" ? 34 : 36, foots = 44, count = p.scale ? COUNT : 0
   const beside = shape === "wide" && times === 1 && (n >= 4 || (n === 2 && want > 0.7))
   let H = shape === "wide" ? 900 : 1500
   const headW = beside ? 372 : W - 2 * margin, headH = beside ? H - 2 * margin - foots - 90 : shape === "tall" ? 230 : 150
   const line = headline(x, p.prompt, { w: beside ? headW : Math.min(headW, 1240), h: headH }, beside ? 50 : shape === "tall" ? 62 : 58, beside ? 25 : 28, beside ? 14 : shape === "tall" ? 5 : 3)
   const head: Box = { x: margin, y: margin, w: headW, h: 34 + line.lines.length * line.size * 1.14 }
   const roomAt = (): Box => (beside ? { x: margin + headW + 52, y: margin, w: W - 2 * margin - headW - 52, h: H - 2 * margin - foots } : { x: margin, y: head.y + head.h + 34, w: W - 2 * margin, h: H - margin - foots - 26 - (head.y + head.h + 34) })
-  let room = roomAt(), grid = gridOf(n, times, shape, want, room, gap)
-  while (grid.much < LEAST[p.kind] && H < W * 3) { H += 50; room = roomAt(); grid = gridOf(n, times, shape, want, room, gap) }
+  let room = roomAt(), grid = gridOf(n, times, shape, want, room, gap, count)
+  while (grid.much < LEAST[p.kind] && H < W * 3) { H += 50; room = roomAt(); grid = gridOf(n, times, shape, want, room, gap, count) }
   const { cols, across } = grid, rows = Math.ceil(n / cols), down = Math.ceil(times / across), places: Place[] = []
-  const inner = (room.w - gap * (cols - 1)) / cols - 2 * PAD, w = (inner - PAD * (across - 1)) / across, tall = ((room.h - gap * (rows - 1)) / rows - CAPTION - PAD * down) / down
+  const inner = (room.w - gap * (cols - 1)) / cols - 2 * PAD, w = (inner - PAD * (across - 1)) / across, tall = ((room.h - gap * (rows - 1)) / rows - CAPTION - (PAD + count) * down) / down
   let y = room.y
   for (let r = 0; r < rows; r++) {
     const row = Array.from({ length: Math.min(cols, n - r * cols) }, (_, i) => r * cols + i)
     const told = await Promise.all(row.map((i) => Promise.all(Array.from({ length: counts[i] }, (_, k) => high(i, k, w))))), most = Math.max(...told.flat()) || w * 0.6
-    const h = shape === "full" ? Math.max(most, 60) : Math.min(tall, Math.max(most, p.kind === "svg" ? 80 : 160)), slabH = down * (h + PAD) + CAPTION
+    const h = shape === "full" ? Math.max(most, 60) : Math.min(tall, Math.max(most, p.kind === "svg" ? 80 : 160)), slabH = down * (h + PAD + count) + CAPTION
     // a drawing is as wide as it is, and has no empty fields beside it; a row that is not full stands in the middle
     const wide = told.map((all) => all.map((v) => (p.kind === "svg" ? Math.min(w, Math.max(170, (w * h) / (v || most))) : w)))
     const slabs = wide.map((all) => (across > 1 ? all.reduce((a, v) => a + v + PAD, -PAD) : Math.max(...all)) + 2 * PAD), sum = slabs.reduce((a, v) => a + v, gap * (row.length - 1))
@@ -96,7 +98,7 @@ export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind">, counts: n
     row.forEach((_, i) => {
       const slab: Box = { x: at, y, w: slabs[i], h: slabH }
       let left = at + PAD
-      places.push({ slab, outs: wide[i].map((v, k) => { const box = across > 1 ? { x: left, y: y + PAD, w: v, h } : { x: at + (slabs[i] - v) / 2, y: y + PAD + k * (h + PAD), w: v, h }; left += v + PAD; return box }) })
+      places.push({ slab, outs: wide[i].map((v, k) => { const box = across > 1 ? { x: left, y: y + PAD, w: v, h } : { x: at + (slabs[i] - v) / 2, y: y + PAD + k * (h + PAD + count), w: v, h }; left += v + PAD; return box }) })
       at += slabs[i] + gap
     })
     y += slabH + gap
@@ -105,7 +107,7 @@ export async function plan(x: Ctx, p: Pick<Poster, "prompt" | "kind">, counts: n
   // what is left over stands above and below in equal parts
   if (shape !== "full") { const spare = Math.max(0, room.y + room.h - end), by = spare / (beside ? 2 : 2.6); for (const q of places) { q.slab.y += by; for (const o of q.outs) o.y += by } if (!beside) head.y += by * 0.6 }
   font(x, p.prompt, line.size, 600, -0.022)
-  const said: Box = { ...head, w: Math.max(150, ...line.lines.map((t) => x.measureText(t).width)) }, calm = [said, { x: margin, y: all - margin - 20, w: 120, h: 16 }, { x: W - margin - 250, y: all - margin - 20, w: 250, h: 16 }]
+  const said: Box = { ...head, w: Math.max(150, ...line.lines.map((t) => x.measureText(t).width)) }, calm = [said, { x: margin, y: all - margin - 20, w: 120, h: 16 }, { x: W - margin - 250, y: all - margin - 20, w: 250, h: 16 }, ...(count ? [{ x: W / 2 - 170, y: all - margin - 20, w: 340, h: 16 }] : [])]
   return { w: W, h: all, head, size: line.size, lines: line.lines, places, foot: all - margin, margin, calm }
 }
 
@@ -219,6 +221,18 @@ function answer(x: Ctx, d: Poster, look: Look, o: Box, q: Out) {
   if (look === "stone") { x.strokeStyle = "rgb(30 26 23 / 0.2)"; x.lineWidth = 1; x.strokeRect(o.x - 0.5, o.y - 0.5, o.w + 1, o.h + 1) }
 }
 
+const int = (n: number) => Math.round(n).toLocaleString("en-US")
+/** The bar of an answer on the scale of all, split into thinking and answer, and the numbers under it: as many words as there is room for. */
+function counted(x: Ctx, d: Poster, c: Paint, o: Box, { tokens: t }: Out) {
+  const y = o.y + o.h + 7, k = o.w / d.scale
+  x.fillStyle = tint(c.slabQuiet, 0.22); x.fillRect(o.x, y, o.w, 4)
+  if (t) { x.fillStyle = c.accent; x.fillRect(o.x, y, t.thought * k, 4); x.fillStyle = c.slabInk; x.fillRect(o.x + t.thought * k, y, (t.all - t.thought) * k, 4) }
+  font(x, "0", 12.5, 500)
+  const cut = t?.cut ? ", cut" : "", all = t ? [`${int(t.all)} tokens${t.cut ? ", cut at its limit" : ""}: ${int(t.thought)} thinking, ${int(t.all - t.thought)} answer`, `${int(t.all)}${cut}: ${int(t.thought)} thinking, ${int(t.all - t.thought)} answer`, `${int(t.all)}${cut}: ${int(t.thought)} + ${int(t.all - t.thought)}`] : ["tokens not known"]
+  const said = all.find((s) => x.measureText(s).width <= o.w) ?? all[all.length - 1]
+  x.fillStyle = c.slabQuiet; x.fillText(said, o.x, y + 17)
+}
+
 function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   const { slab: s, outs } = p.places[i], c = PAINT[look], q = d.plates[i], hue = q.colour || c.accent
   if (look === "ember") {
@@ -248,6 +262,7 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   outs.forEach((o, k) => {
     answer(x, d, look, o, q.outs[k])
     // texts under each other have no edge of their own on a dark slab
+    if (d.scale) counted(x, d, c, o, q.outs[k])
     if (k && d.kind === "text" && look !== "stone") { x.fillStyle = tint(c.slabQuiet, 0.4); if (o.y > outs[0].y) x.fillRect(o.x, o.y - PAD / 2 - 0.5, o.w, 1); else x.fillRect(o.x - PAD / 2 - 0.5, o.y, 1, o.h) }
   })
 
@@ -257,10 +272,10 @@ function slab(x: Ctx, d: Poster, p: Plan, look: Look, i: number) {
   x.textBaseline = "middle"
   if (q.avatar) x.drawImage(q.avatar, left - 40, mid - 15, 30, 30)
   font(x, q.name, 18.5, 600, -0.01)
-  // the name comes first; of the figures as many as there is room for
-  const own = x.measureText(q.name).width, figures = [...q.figures]
-  let said = ""
-  for (font(x, "0", 13.5, 400); figures.length; figures.pop()) { said = figures.join("   "); if (left + own + 14 + x.measureText(said).width <= right) break; said = "" }
+  // the name comes first, then the longest way to say the figures that there is room for
+  const own = x.measureText(q.name).width
+  font(x, "0", 13.5, 400)
+  const said = q.figures.find((f) => left + own + 14 + x.measureText(f).width <= right)
   if (said) { x.fillStyle = c.slabQuiet; x.textAlign = "right"; x.fillText(said, right, mid); x.textAlign = "left"; room -= x.measureText(said).width + 14 }
   font(x, q.name, 18.5, 600, -0.01); x.fillStyle = c.slabInk
   const name = short(x, q.name, room - left); x.fillText(name, left, mid)
@@ -285,6 +300,14 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, look: Look, 
 
   // signed like a print
   const y = p.foot
+  if (d.scale) {
+    font(x, "0", 14, 400)
+    let at = p.w / 2 - 150
+    for (const [said, hue] of [["Output tokens:", ""], ["thinking", c.accent], ["answer", c.ink], ["one scale for all", ""]]) {
+      if (hue) { x.fillStyle = hue; x.fillRect(at, y - 10, 14, 4); at += 20 }
+      x.fillStyle = c.quiet; x.fillText(said, at, y - 3); at += x.measureText(said).width + 14
+    }
+  }
   const tone = MARK_TONES[look === "stone" ? "light" : "dark"], k = 26 / MARK_BOX
   MARK_AT.forEach((top, r) => MARK_AT.forEach((left, col) => {
     x.fillStyle = r === 1 && col === 1 ? tone.middle : r !== 1 && col !== 1 ? tone.corners[r ? (col ? 2 : 3) : col ? 1 : 0] : tone.empty

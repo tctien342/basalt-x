@@ -240,6 +240,15 @@ export const url = {
   /** Past runs of the benchmark (serve/benchmarks.py). */
   benchmarks: (id?: number) => (id === undefined ? "/v1/benchmarks" : `/v1/benchmarks/${id}/delete`),
 
+  /** The comparisons that the server runs and keeps (serve/comparisons.py). */
+  comparisons: {
+    list: (query: { limit?: number; before?: string; q?: string } = {}) => withQuery("/v1/comparisons", query),
+    queue: (verb?: "pause" | "resume" | "skip") => `/v1/comparisons/queue${verb ? `/${verb}` : ""}`,
+    file: (id: string, k: number) => `/v1/comparisons/${encodeURIComponent(id)}/files/${k}`,
+    one: (id: string, verb?: "events" | "pause" | "resume" | "stop" | "move" | "set" | "delete") => `/v1/comparisons/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`,
+    answer: (id: string, n: number, verb: "stop" | "again") => `/v1/comparisons/${encodeURIComponent(id)}/answers/${n}/${verb}`,
+  },
+
   chat: {
     completions: () => "/v1/chat/completions",
     /** A message for a reply that runs. */

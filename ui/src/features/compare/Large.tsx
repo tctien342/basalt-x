@@ -5,9 +5,10 @@ import { cn } from "cn"
 import { Dialog } from "radix-ui"
 
 import { IconButton } from "@/components/ui/button"
+import { int } from "@/lib/format"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-view"
-import { codeOf, isOver, letter, sideAt, timesOf, type Run } from "./domain"
+import { codeOf, isOver, letter, sideAt, type Run } from "./domain"
 import { Doing, Name, type Who } from "./Column"
 import { Output, type View } from "./Output"
 import { ViewChoice, WidthChoice } from "./choices"
@@ -17,7 +18,7 @@ export interface At { place: number; round: number }
 const ZOOMS = [1, 1.5, 2, 3, 4, 6, 8]
 
 export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClose }: { run: Run; whos: Who[]; at: At; onAt(at: At): void; view: View; onView(v: View): void; width: Width; onWidth(w: Width): void; onClose(): void }) {
-  const [been, setBeen] = useState<At[]>([at]), [zoom, setZoom] = useState(0), n = run.order.length, times = timesOf(run), side = run.sides[sideAt(run, at.place, at.round)]
+  const [been, setBeen] = useState<At[]>([at]), [zoom, setZoom] = useState(0), n = run.order.length, times = run.times, side = run.sides[sideAt(run, at.place, at.round)]
   const go = (x: number, y: number) => {
     const next = { place: (at.place + x + n) % n, round: (at.round + y + times) % times }
     setBeen((b) => (b.some((a) => a.place === next.place && a.round === next.round) ? b : [...b, next]))
@@ -38,6 +39,7 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
           <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5">
             <Dialog.Title asChild><h2 className="flex min-w-0 items-center"><Name who={whos[at.place]} /></h2></Dialog.Title>
             <Doing side={side} hidden={run.hidden} />
+            {run.hidden || side.figures.tokens === undefined ? null : <span className="num text-sm text-fg-2 max-md:hidden">{int(side.figures.tokens)} tokens{side.figures.thought ? <span className="text-fg-3">, {int(side.figures.thought)} of them thinking</span> : null}{side.figures.prompt === undefined ? null : <span className="text-fg-3">, prompt {int(side.figures.prompt)}</span>}{side.cut ? <span className="text-warn">, cut at the limit</span> : null}</span>}
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={onView} />}
               {run.kind === "html" && view === "shown" ? <WidthChoice value={width} onChange={onWidth} /> : null}

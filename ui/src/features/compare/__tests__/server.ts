@@ -1,44 +1,17 @@
-// A made-up client for the tests: each alias's reply is written by hand, piece by piece.
-import type { ChatCompletionRequest, SseEvent } from "@/api/types"
-import type { Kept } from "../kept"
-import type { Run } from "../domain"
+// The page's client on the made-up server of dev/compare-server.ts, as the tests use it.
+import { createApi } from "@/api/client"
+import { comparisons } from "../../../../dev/compare-server"
 
 export const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms))
-
-export interface Line { body: ChatCompletionRequest; stopped: boolean; /** One event of the stream. */ send(event: object): void; say(text: string): void; think(text: string): void; end(more?: object): void; /** The connection breaks. */ cut(): void }
-export function server(ids = ["m-base", "m-coder", "m-writer", "m-agent", "m-uncen", "m-teacher"]) {
-  const lines: Line[] = []
-  let refuse: Error | null = null
-  const stream = async (body: ChatCompletionRequest, signal?: AbortSignal) => {
-    if (refuse) throw refuse
-    const waiting: (SseEvent | Error | null)[] = []
-    let wake = () => {}
-    const put = (e: SseEvent | Error | null) => { waiting.push(e); wake() }
-    const send = (event: object) => put({ data: JSON.stringify(event) })
-    const line: Line = {
-      body, stopped: false, send, say: (content) => send({ choices: [{ delta: { content } }] }), think: (t) => send({ choices: [{ delta: { reasoning_content: t } }] }), cut: () => put(null),
-      end(more = {}) { send({ choices: [{ delta: {}, finish_reason: "stop" }] }); send({ choices: [], usage: { completion_tokens: 40, completion_tokens_details: { reasoning_tokens: 10 } }, timings: { predicted_per_second: 50 }, ...more }); put(null) },
-    }
-    signal?.addEventListener("abort", () => { line.stopped = true; put(new DOMException("stopped", "AbortError")) })
-    lines.push(line)
-    return {
-      response: new Response(), close() {},
-      async *read() {
-        for (;;) {
-          while (!waiting.length) await new Promise<void>((r) => { wake = r })
-          const e = waiting.shift()!
-          if (e === null) return
-          if (e instanceof Error) throw e
-          yield e
-        }
-      },
-    }
-  }
-  const client = { chat: { stream, completions: async () => ({}) }, models: async () => ({ data: ids.map((id) => ({ id, reasoning: { supported_efforts: ["high", "none"], default_effort: "high" } })) }), lora: { aliases: async () => ({ aliases: [{ name: "m-coder", about: "For code" }] }) } }
-  return { client: client as never, lines, of: (model: string) => lines.filter((l) => l.body.model === model).at(-1)!, refuse(e: Error | null) { refuse = e } }
-}
-
-export function memory(rows: Run[] = [], full = false): Kept & { rows: Map<string, Run> } {
-  const all = new Map(rows.map((r) => [r.id, r]))
-  return { rows: all, list: async () => [...all.values()], put: async (r) => { if (full) throw new DOMException("full", "QuotaExceededError"); all.set(r.id, structuredClone(r)) }, remove: async (id) => { all.delete(id) } }
+export const MODELS = ["m-base", "m-coder", "m-writer", "m-agent", "m-uncen", "m-teacher"]
+export function server(models = MODELS, slots?: number) {
+  const s = comparisons({ models, slots }), json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } })
+  const fetchImpl = (async (input: string, init: RequestInit) => {
+    const mine = await s.handle(input, init)
+    if (mine) return mine
+    if (input === "/v1/models") return json({ data: models.map((id) => ({ id, reasoning: { supported_efforts: ["high", "none"], default_effort: "high" } })) })
+    if (input === "/v1/lora/aliases") return json({ aliases: [{ name: "m-coder", about: "For code" }] })
+    return new Response("{}", { status: 404 })
+  }) as typeof fetch
+  return { ...s, client: createApi({ fetchImpl, getKey: () => "" }) }
 }

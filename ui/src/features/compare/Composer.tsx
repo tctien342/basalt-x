@@ -1,42 +1,63 @@
 // What is asked, and whom: the prompt, the kind, the aliases with their thinking, and how it is run.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
-import { IconAdjustmentsHorizontal, IconPencil, IconPlayerPlayFilled, IconPlayerStopFilled, IconPlus, IconX } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconPencil, IconPaperclip, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlayerStopFilled, IconPlaylistAdd, IconPlus, IconReload, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { useEngine } from "@/app/engine"
 import { Avatar } from "@/components/avatar"
 import { Button } from "@/components/ui/button"
 import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
-import { baseOf, effortsOf, modelLooks, type Model } from "@/features/chat/store"
+import { toast } from "@/components/ui/toast"
+import { baseOf, effortsOf, type Model, modelLooks } from "@/features/chat/store"
+import { Attach, DropHere, Files } from "@/features/chat/files"
 import { Pop } from "@/features/chat/send-while"
+import type { Attachment } from "@/features/chat/attach"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
-import { FEWEST, KINDS, levelName, MOST, NOTES, timesOf, TIMES, type Kind, type Run } from "./domain"
+import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, TIMES, type Kind, type Run } from "./domain"
 import { KIND_ICON } from "./choices"
-import { compare, useCompare } from "./store"
+import { compare, FILES_MOST, tried, useCompare } from "./store"
+import type { WhenBusy } from "./wire"
 
 const PLACEHOLDER: Record<Kind, string> = { text: "Ask all of them the same", html: "Describe a page to build", svg: "Describe a picture to draw" }
 
-/** Over the results: one line that says what was asked, so that they have the room. A press on it brings the field back. */
-export function Strip({ run, onOpen }: { run: Run; onOpen(): void }) {
-  const busy = useCompare((s) => s.busy), models = useCompare((s) => s.models), looks = modelLooks(models ?? []), Icon = KIND_ICON[run.kind]
+/** Over the results: one line that says what was asked, so that they have the room. A press on it brings the form back. */
+export function Strip({ run, onOpen, onRepeat }: { run: Run; onOpen(): void; onRepeat(): void }) {
+  const looks = modelLooks(useCompare((s) => s.models) ?? []), Icon = KIND_ICON[run.kind], open = isOpen(run.state), held = run.state === "paused" && run.why === "hand"
   return (
-    <div className="arrive flex shrink-0 items-center gap-2 hud hud-solid pr-1.5">
+    <div className="arrive flex shrink-0 items-center gap-1.5 hud hud-solid pr-1.5">
       <button type="button" onClick={onOpen} aria-label={`Change the prompt: ${run.prompt}`} className="flex h-12 min-w-0 flex-1 items-center gap-2.5 pl-3.5 text-left hover:bg-hover">
         <Icon aria-hidden="true" className="size-4 shrink-0 text-fg-3" />
         <span className="min-w-0 flex-1 truncate text-lg">{run.prompt}</span>
-        {run.hidden ? null : <span className="flex shrink-0 -space-x-1.5 pr-1 max-sm:hidden">{run.sides.slice(0, run.order.length).map((s, i) => <Avatar key={i} look={lookOf(looks, s.model)} size={22} />)}</span>}
-        {timesOf(run) > 1 ? <span className="num shrink-0 pr-1 text-sm text-fg-3">{timesOf(run)}x</span> : null}
+        {run.hidden ? null : <span className="flex shrink-0 -space-x-1.5 pr-1 max-sm:hidden">{run.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={22} />)}</span>}
+        {run.times > 1 ? <span className="num shrink-0 pr-1 text-sm text-fg-3">{run.times}x</span> : null}
       </button>
-      {busy ? <Button size="sm" onClick={() => compare.stop()}><IconPlayerStopFilled />Stop all</Button> : <Button size="sm" onClick={onOpen}><IconPencil />Change</Button>}
+      {run.files.length ? <With run={run} /> : null}
+      {open ? (
+        <>
+          {run.state === "queued" ? null : <Button size="sm" title={held ? undefined : "The queue stands still too"} onClick={() => tried(compare.act(run.id, held ? "resume" : "pause"))}>{held ? <><IconPlayerPlayFilled />Resume</> : <><IconPlayerPauseFilled /><span className="max-sm:sr-only">Pause</span></>}</Button>}
+          <Button size="sm" onClick={() => tried(compare.act(run.id, "stop"))}><IconPlayerStopFilled /><span className="max-sm:sr-only">{run.state === "queued" ? "Take out" : "Stop all"}</span></Button>
+        </>
+      ) : (
+        <>
+          <Button size="sm" variant="ghost" onClick={onRepeat}><IconReload /><span className="max-sm:sr-only">Run again</span></Button>
+          <Button size="sm" onClick={onOpen}><IconPencil />Change</Button>
+        </>
+      )}
     </div>
   )
 }
+/** The files that went with the prompt; read when one asks for them. */
+function With({ run }: { run: Run }) {
+  const [files, setFiles] = useState<Attachment[] | null>(null), [open, setOpen] = useState(false), n = run.files.length
+  const show = (o: boolean) => { setOpen(o); if (o && !files) tried(compare.filesOf(run).then(setFiles)) }
+  return <Pop open={open} onOpenChange={show} className="w-84 p-3.5" trigger={<Button size="sm" variant="ghost"><IconPaperclip /><span className="num">{n}</span><span className="max-sm:sr-only">{n === 1 ? "file" : "files"}</span></Button>}><Files files={files ?? []} reading={files ? 0 : n} className="[&_img]:max-h-40" /></Pop>
+}
 
-/** `small`: results stand below. `onRun`: a run began. */
-export function Composer({ small, onRun }: { small: boolean; onRun(): void }) {
-  const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), busy = useCompare((s) => !!s.busy), ready = useCompare((s) => s.picks.length >= FEWEST && !!s.models?.length), noModels = useCompare((s) => s.noModels)
+/** `small`: results stand below. `onRun`: one was started, with its id. */
+export function Composer({ small, onRun }: { small: boolean; onRun(id: string): void }) {
+  const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), files = useCompare((s) => s.files), reading = useCompare((s) => s.reading), starting = useCompare((s) => s.starting), queued = useCompare((s) => !!s.queue && (!!s.queue.running || !!s.queue.waiting.length)), noModels = useCompare((s) => s.noModels)
+  const ready = useCompare((s) => s.picks.length >= FEWEST && !!s.models?.length && !!s.prompt.trim() && !s.reading && !s.starting)
   const box = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const el = box.current!
@@ -44,32 +65,38 @@ export function Composer({ small, onRun }: { small: boolean; onRun(): void }) {
     el.style.height = `${el.scrollHeight}px`
   }, [prompt, small])
   useEffect(() => { if (matchMedia("(pointer: fine)").matches) box.current!.focus({ preventScroll: true }) }, [])
-  const { frame } = useEngine(), model = frame?.engine.model ?? undefined
-  const submit = (e?: FormEvent) => { e?.preventDefault(); if (compare.run(model)) onRun() }
+  const submit = (e?: FormEvent) => { e?.preventDefault(); if (ready) tried(compare.start().then((id) => { if (id) onRun(id) })) }
+  const enqueue = () => tried(compare.enqueue().then((place) => { if (place !== null) toast(place ? `Added to the queue, place ${place}` : "It runs now") }))
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
     e.preventDefault()
     submit()
   }
   return (
-    <form onSubmit={submit} className="arrive hud hud-solid shrink-0 transition-colors has-[textarea:focus-visible]:border-ember">
+    <form onSubmit={submit} className="arrive relative hud hud-solid shrink-0 transition-colors has-[textarea:focus-visible]:border-ember">
       <textarea ref={box} aria-label="Prompt" rows={small ? 2 : 3} value={prompt} placeholder={PLACEHOLDER[kind]} onChange={(e) => compare.write(e.target.value)} onKeyDown={keys}
+        onPaste={(e) => { const got = [...e.clipboardData.files]; if (got.length && !e.clipboardData.types.includes("text/plain")) { e.preventDefault(); void compare.attach(got) } }}
         className={cn("block w-full resize-none overflow-y-auto bg-transparent px-3.5 pt-3 pb-1.5 text-lg outline-none [overflow-wrap:anywhere] placeholder:text-fg-3", "max-h-[30dvh]")} />
+      <Files files={files} reading={reading} onRemove={(i) => compare.detach(i)} className="px-3.5 pt-2.5 pb-2" />
       {kind === "text" ? null : <Note kind={kind} />}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-2 px-2.5 pt-1 pb-2.5">
         <Segmented<Kind> label="Kind of output" value={kind} onChange={(k) => compare.choose({ kind: k })} options={KINDS} />
         <Picks />
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          {files.length < FILES_MOST ? <Attach take={take} /> : null}
           <More />
           <Times />
-          {busy ? <Button onClick={() => compare.stop()}><IconPlayerStopFilled />Stop all</Button>
-            : <Button type="submit" variant="primary" disabled={!prompt.trim() || !ready}><IconPlayerPlayFilled />Run</Button>}
+          {queued ? <Button disabled={!ready} onClick={enqueue}><IconPlaylistAdd />Add to queue</Button> : null}
+          <Button type="submit" variant="primary" disabled={!ready} aria-busy={starting}><IconPlayerPlayFilled />Run</Button>
         </div>
       </div>
       {noModels ? <p role="alert" className="border-t border-line px-3.5 py-2 text-sm text-err">The list of aliases did not come: {noModels} <button type="button" className="font-medium underline underline-offset-3" onClick={() => void compare.open()}>Ask again</button></p> : null}
+      <DropHere take={take} />
     </form>
   )
 }
+
+const take = (files: File[]) => void compare.attach(files)
 
 /** More than one answer shows whether a good one was luck. */
 function Times() {
@@ -147,16 +174,28 @@ function Level({ model, value, name, onChange }: { model: Model | undefined; val
   )
 }
 
+/** What the comparison does for the chats and agents that use the engine meanwhile. */
+export function Gives({ value, onChange }: { value: WhenBusy; onChange(v: WhenBusy): void }) {
+  return (
+    <div>
+      <p className="mb-1.5 text-sm font-medium text-fg-2">When a request comes in</p>
+      <Segmented<WhenBusy> label="When a request comes in" value={value} onChange={onChange} options={[{ value: "share", label: "Share the engine" }, { value: "pause", label: "Pause" }]} />
+      <p className="mt-1.5 text-sm text-pretty text-fg-3">{value === "share" ? "It goes on beside the request, and gives up a place when the request needs one." : "All of it stands still until the request is done, so the request has the whole engine."}</p>
+    </div>
+  )
+}
+
 function More() {
-  const oneByOne = useCompare((s) => s.oneByOne), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), said = [oneByOne && "one by one", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
+  const oneByOne = useCompare((s) => s.oneByOne), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), whenBusy = useCompare((s) => s.whenBusy), said = [oneByOne && "one by one", whenBusy === "pause" && "pauses for requests", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
   const num = (v: string, low: number, high: number) => (v.trim() && Number.isFinite(Number(v)) ? Math.min(high, Math.max(low, Number(v))) : null)
   return (
     <Pop className="grid w-84 gap-4 p-3.5" trigger={<Button variant="ghost" aria-label={`More${said ? `: ${said}` : ""}`} className={cn(said && "text-fg")}><IconAdjustmentsHorizontal /><span className="max-sm:hidden">{said ? said.charAt(0).toUpperCase() + said.slice(1) : "More"}</span></Button>}>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Order</p>
         <Segmented label="Order" value={oneByOne ? "one" : "all"} onChange={(v) => compare.choose({ oneByOne: v === "one" })} options={[{ value: "all", label: "All at once" }, { value: "one", label: "One after another" }]} />
-        <p className="mt-1.5 text-sm text-pretty text-fg-3">Speeds are only fair one after another: side by side they share the engine.</p>
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">One after another leaves more of the engine to others.</p>
       </div>
+      <Gives value={whenBusy} onChange={(v) => compare.choose({ whenBusy: v })} />
       <div className="grid grid-cols-2 gap-3">
         <Field label="Temperature">{(c) => <Input {...c} key={temperature} type="number" min={0} max={2} step={0.1} placeholder="Usual" defaultValue={temperature ?? ""} className="num" onBlur={(e) => compare.choose({ temperature: num(e.target.value, 0, 2) })} />}</Field>
         <Field label="Seed">{(c) => <Input {...c} key={seed} type="number" step={1} placeholder="Random" defaultValue={seed ?? ""} className="num" onBlur={(e) => { const v = num(e.target.value, 0, Number.MAX_SAFE_INTEGER); compare.choose({ seed: v === null ? null : Math.round(v) }) }} />}</Field>

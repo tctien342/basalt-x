@@ -20,7 +20,7 @@ test("two to six aliases, one to three answers, every kind and shape: all inside
   for (const prompt of ["A cat.", long]) for (const kind of ["text", "html", "svg"] as const) for (const shape of ["wide", "tall", "full"] as Shape[]) for (let n = 2; n <= 6; n++) for (const times of [1, 2, 3]) for (const ratio of [0.5, 0.75, 2.4]) {
     // one of them has nothing to show, and one answer was left out
     const counts = Array.from({ length: n }, (_, i) => (i === 0 && times > 1 ? times - 1 : times)), say = `${kind} ${shape} ${n}x${times} ${ratio}`
-    const p: Plan = await plan(x, { prompt, kind }, counts, shape, kind === "html" ? 0.64 : kind === "svg" ? ratio : 0.9, async (i, _, w) => (i === 1 ? 0 : w * ratio)), faults: string[] = []
+    const p: Plan = await plan(x, { prompt, kind, scale: 900 }, counts, shape, kind === "html" ? 0.64 : kind === "svg" ? ratio : 0.9, async (i, _, w) => (i === 1 ? 0 : w * ratio)), faults: string[] = []
     const outs = p.places.flatMap((q) => q.outs)
     if (p.places.map((q) => q.outs.length).join() !== counts.join()) faults.push("not all of them")
     p.places.forEach(({ slab: s, outs: own }, i) => {
@@ -37,6 +37,6 @@ test("two to six aliases, one to three answers, every kind and shape: all inside
   }
 })
 test("eighteen texts make the picture taller than its shape; in the whole shape aliases stand beside each other", async () => {
-  expect((await plan(x, { prompt: "A cat.", kind: "text" }, [3, 3, 3, 3, 3, 3], "wide", 0.9, async (_, __, w) => w * 2)).h).toBeGreaterThan(900)
+  expect((await plan(x, { prompt: "A cat.", kind: "text", scale: 900 }, [3, 3, 3, 3, 3, 3], "wide", 0.9, async (_, __, w) => w * 2)).h).toBeGreaterThan(900)
   expect([2, 3, 4, 5, 6].map((n) => gridOf(n, 3, "full", 1, { x: 0, y: 0, w: 1400, h: 600 }, 30).cols)).toEqual([2, 3, 2, 3, 3])
 })

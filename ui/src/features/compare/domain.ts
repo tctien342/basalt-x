@@ -1,7 +1,9 @@
 // What a comparison is made of, and how the code is found in a reply. No React.
 import type { Model } from "@/features/chat/store"
+import type { Kind } from "./kinds"
+import type { By, RunState, WhenBusy, Why } from "./wire"
 
-export type Kind = "text" | "html" | "svg"
+export { NOTES, type Kind } from "./kinds"
 export const KINDS: { value: Kind; label: string }[] = [{ value: "text", label: "Text" }, { value: "html", label: "HTML" }, { value: "svg", label: "SVG" }]
 
 /** `effort` "": as the alias has it. */
@@ -10,38 +12,32 @@ export const FEWEST = 2, MOST = 6
 /** How often each alias answers the same prompt. */
 export const TIMES = [1, 2, 3]
 
-/** `queued`: this page has not asked yet; `waits`: the engine has not begun. */
-export type State = "queued" | "waits" | "reads" | "thinks" | "writes" | "done" | "stopped" | "failed"
+export type State = "waits" | "reads" | "thinks" | "writes" | "paused" | "done" | "stopped" | "failed"
 export const isOver = (s: State): boolean => s === "done" || s === "stopped" || s === "failed"
 
-export interface Figures {
-  tokens?: number; /** Tokens a second while it wrote. */ speed?: number; /** Seconds until the first word of the answer. */ first?: number
-  /** Tokens of thinking. */ thought?: number; /** Seconds from the question to the end. */ time?: number
-}
-export interface Side extends Pick { state: State; text: string; thinking: string; figures: Figures; /** Why it failed, or was cut off. */ why?: string; /** Of the prompt, 0..1. */ read?: number; /** When it was asked, ms. */ asked?: number; /** Counts its beginnings, so that a page is drawn anew. */ go: number }
+/** Tokens, counted by the engine; what is not known is left out. Time and speed are not here on purpose: they tell of the server and the moment, not of the alias. */
+export interface Figures { /** All it put out. */ tokens?: number; thought?: number; answer?: number; prompt?: number }
+export interface Side { /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Figures; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still. */ held?: "hand" | "request"; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew. */ go: number }
+/** A file that goes with the prompt, by its number. */
+export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
-  id: string; /** Seconds. */ at: number; kind: Kind; prompt: string; /** What went behind the prompt. */ note: string
-  oneByOne: boolean; temperature: number | null; seed: number | null; /** The model that was served, for the signature of its picture. */ model?: string
+  id: string; title: string; state: RunState; why: Why; /** In the queue; null when it does not wait. */ place: number | null; by: By; /** Seconds. */ at: number; kind: Kind; prompt: string; /** What went behind the prompt. */ note: string; files: Kept[]
+  /** How often each alias was asked. */ times: number; oneByOne: boolean; temperature: number | null; seed: number | null; whenBusy: WhenBusy; /** The model that was served, for the signature of its picture. */ model?: string
+  /** The aliases as they were asked, with the avatar they had. */ columns: (Pick & { avatar?: string })[]
   /** Round after round: the first answer of every alias, then the second ones. */ sides: Side[]
   /** The columns from left to right, by the place of their alias in a round. */ order: number[]; hidden: boolean
 }
-/** How often each alias was asked, and where in `sides` the answer of a column in a round stands. */
-export const timesOf = (run: Run): number => run.sides.length / run.order.length
-export const sideAt = (run: Run, place: number, round: number): number => round * run.order.length + run.order[place]
+/** It goes on by itself, now or when its turn comes. */
+export const isOpen = (s: RunState): boolean => s === "queued" || s === "running" || s === "paused"
+/** Where in `sides` the answer of a column in a round stands. */
+export const sideAt = (run: globalThis.Pick<Run, "order">, place: number, round: number): number => round * run.order.length + run.order[place]
+/** The longest answer of all: every bar of a comparison is drawn on this scale. */
+export const scaleOf = (run: globalThis.Pick<Run, "sides">): number => Math.max(1, ...run.sides.map((s) => s.figures.tokens ?? 0))
 /** The middle of some figures and how far they lie apart; null when there is none. */
 export function spread(all: (number | undefined)[]): { mean: number; low: number; high: number } | null {
   const v = all.filter((x) => x !== undefined)
   return v.length ? { mean: v.reduce((a, b) => a + b) / v.length, low: Math.min(...v), high: Math.max(...v) } : null
 }
-
-/** Goes behind the prompt, shown on the page and changed there. */
-export const NOTES: Record<Kind, string> = {
-  text: "",
-  html: "Answer with one complete, self-contained HTML file: its CSS and JavaScript inside, nothing loaded from the internet. Give only the code.",
-  svg: "Answer with one self-contained SVG with a viewBox, nothing loaded from the internet. Give only the code.",
-}
-/** What is asked: the prompt and what goes with it. */
-export const asked = (run: { prompt: string; note: string }): string => [run.prompt.trim(), run.note.trim()].filter(Boolean).join("\n\n")
 
 export const EXAMPLES: Record<Kind, { title: string; about: string; prompt: string }[]> = {
   text: [

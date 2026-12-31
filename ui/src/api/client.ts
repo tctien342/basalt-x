@@ -264,6 +264,23 @@ export interface Api {
     save(run: Record<string, unknown>): Promise<unknown>
     remove(id: number): Promise<unknown>
   }
+  /** Comparisons, run and kept by the server; the shapes are in features/compare/wire.ts. */
+  comparisons: {
+    list(query?: { limit?: number; before?: string; q?: string }): Promise<unknown>
+    start(asked: object): Promise<unknown>
+    /** What happens to one, live: a snapshot first, then what is new. 404 when it is not there. */
+    events(id: string, signal: AbortSignal): Promise<ChatStream>
+    /** 409 when it cannot be done now. */
+    act(id: string, verb: "pause" | "resume" | "stop"): Promise<unknown>
+    /** What runs and what waits; with `verb` all of it. */
+    queue(verb?: "pause" | "resume" | "skip"): Promise<unknown>
+    move(id: string, to: "first" | "up" | "down" | "last"): Promise<unknown>
+    /** One of the files that go with its prompt. */
+    file(id: string, k: number): Promise<Blob>
+    set(id: string, body: { title?: string; when_busy?: string }): Promise<unknown>
+    remove(id: string): Promise<unknown>
+    answer(id: string, n: number, verb: "stop" | "again"): Promise<unknown>
+  }
   helper: {
     /** GET /v1/helper; 404 from an older server. */
     state(): Promise<unknown>
@@ -526,6 +543,20 @@ export function createApi(options: ApiClientOptions = {}): Api {
     return data as T
   }
 
+  async function events(path: string, signal?: AbortSignal): Promise<ChatStream> {
+    const response = await send(path, { signal, accept: "text/event-stream" })
+    if (!response.ok) {
+      let data: unknown = null
+      try {
+        data = await response.json()
+      } catch {
+        /* no JSON body */
+      }
+      throw new ApiError(response.status, errorMessage(data, response.status), data)
+    }
+    return sseStream(response)
+  }
+
   const get = <T>(path: string) => request<T>(path)
   /** POST with the vanilla convention: no body given still sends `{}` (control routes read a body). */
   const post = <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: body ?? {} })
@@ -577,27 +608,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
     monitorMore: (id, output, reasoning, steps) => get<MonitorRequestRecord | null>(url.monitor({ id, output, reasoning, steps })),
     sessions: (query) => get<SessionsResponse>(url.sessions(query)),
     session: (id, query) => get<{ session: Session; turns: SessionTurn[]; more: boolean }>(url.session(id, query)),
-    logsStream: async (query, signal) => {
-      const headers: Record<string, string> = { Accept: "text/event-stream" }
-      const key = getKey()
-      if (key) headers.Authorization = `Bearer ${key}`
-      const response = await doFetch(base + url.logsStream(query), {
-        method: "GET",
-        cache: "no-store",
-        headers,
-        signal,
-      })
-      if (!response.ok) {
-        let data: unknown = null
-        try {
-          data = await response.json()
-        } catch {
-          /* no JSON body */
-        }
-        throw new ApiError(response.status, errorMessage(data, response.status))
-      }
-      return sseStream(response)
-    },
+    logsStream: (query, signal) => events(url.logsStream(query), signal),
 
     notes: { ...notesIn(""), in: notesIn },
 
@@ -694,6 +705,22 @@ export function createApi(options: ApiClientOptions = {}): Api {
       list: () => get(url.benchmarks()),
       save: (run) => post(url.benchmarks(), run),
       remove: (id) => post(url.benchmarks(id), {}),
+    },
+    comparisons: {
+      list: (query) => get(url.comparisons.list(query)),
+      start: (asked) => post(url.comparisons.list(), asked),
+      events: (id, signal) => events(url.comparisons.one(id, "events"), signal),
+      act: (id, verb) => post(url.comparisons.one(id, verb), {}),
+      queue: (verb) => (verb ? post(url.comparisons.queue(verb), {}) : get(url.comparisons.queue())),
+      move: (id, to) => post(url.comparisons.one(id, "move"), { to }),
+      file: async (id, k) => {
+        const response = await send(url.comparisons.file(id, k), {})
+        if (!response.ok) throw new ApiError(response.status, "The file did not come.")
+        return response.blob()
+      },
+      set: (id, body) => post(url.comparisons.one(id, "set"), body),
+      remove: (id) => post(url.comparisons.one(id, "delete"), {}),
+      answer: (id, n, verb) => post(url.comparisons.answer(id, n, verb), {}),
     },
 
     webSearch: {
