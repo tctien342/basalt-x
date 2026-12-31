@@ -63,7 +63,7 @@ const router = createHashRouter([{
     { path: "templates/:id?", element: PAGES.templates.element },
     { path: "chat/:id?", element: PAGES.chat.element },
     { path: "engine/:section?", element: PAGES.engine.element },
-    { path: "compare", element: PAGES.compare.element },
+    { path: "compare/:id?", element: PAGES.compare.element },
     { path: "cache", element: PAGES.cache.element },
     { path: "*", element: <Unknown /> },
   ] }],
