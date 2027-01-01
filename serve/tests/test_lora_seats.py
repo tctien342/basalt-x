@@ -364,6 +364,17 @@ class StartSet(unittest.TestCase):
             self.assertEqual(got, ["x", "--lora-r-cap", "16", "--loop-lora", "p", "--lora", f"a2={files['a2']}",
                                    "--lora", f"a3={files['a3']}", "--lora-pin", "a3"])
 
+    def test_the_start_set_leaves_room_for_three_passes(self):
+        """The passes are chosen later, for the start line: with two passes now (two hidden adapters) four bits stay free."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "a.lora")
+            path.write_bytes(lora.lora_bytes([lora.Module("q_proj", 0, 1.0, np.zeros((8, 1), np.float32), np.zeros((1, 8), np.float32))]))
+            files = {f"a{i}": str(path) for i in range(28)}
+            words = [w for n, p in files.items() for w in ("--lora", f"{n}={p}")]
+            got = lora_seats.trim_start([*words, "--loop-lora", "pass1=p", "--loop-lora", "coda=c"], files, [])
+            self.assertEqual(got.count("--lora"), lora_seats.SEATS - 4)
+            self.assertEqual(lora_seats.trim_start(words, files, []), words)      # no loop: all 28 fit
+
 
 class StartZero(unittest.TestCase):
     def test_a_start_without_a_head_or_a_layer_module_gets_the_zero_file(self):
