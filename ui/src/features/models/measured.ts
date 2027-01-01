@@ -10,8 +10,8 @@ export type Optimisation = "list" | "list-code" | "list-code-reads-all" | "auto"
 const PRIOR_RUN = "Performance in the same run: about 31% faster with four, KL divergence 0.015. A small run on a test build (n49-prior): two sets of four chats, each twice, and seven texts with one chat, English and code."
 export const MEASURED: Record<Optimisation, string | null> = {
   list: null,             // every list but Coding, and every number of experts but 128 to 512
-  "list-code": "no sure gain in speed found while writing. Code stays close (about 97% of the next words are the full model's), Vietnamese breaks (about half).",
-  "list-code-reads-all": "the list alone keeps only about half of the full model's next words in Vietnamese. With this switch not measured.",
+  "list-code": "no sure gain in speed found while writing. Code stays close (about 97% of the next words are the full model's). Languages other than English suffer much.",
+  "list-code-reads-all": "not measured with this switch. The list alone: no sure gain in speed while writing, and languages other than English suffer much.",
   auto: "no gain in speed found, with one chat or with four. About 97% of the next words are the full model's.",
   needed: "no gain in speed found at 16. About 98% of the next words are the full model's.",
   fast: "about 7% faster with one chat. With four about 10%, in two rounds only, so not sure. About 96% of the next words are the full model's.",
@@ -26,6 +26,28 @@ export const MEASURED: Record<Optimisation, string | null> = {
   looped: null,
 }
 
+/** The same in a few words, for a choice before it is made. null: not measured. */
+export const SHORT: Record<Optimisation, string | null> = {
+  list: null,
+  "list-code": "No gain in speed found",
+  "list-code-reads-all": null,
+  auto: "No gain in speed found",
+  needed: "No gain in speed found",
+  fast: "+7% with one chat, +10% with four",
+  faster: "+20% with one chat, +40 to 65% with four",
+  "copies-drafts": "No gain found with one chat, four not measured",
+  "copies-all": "No gain in speed found",
+  "copies-prompt": "13% less time for prompts of 150 tokens, no gain found from 400 on",
+  performance: "+8% with one chat, +25 to 45% with four",
+  "prior-light": "No gain found with one chat, +11% with four",
+  "prior-medium": "No gain found with one chat, +26% with four",
+  "prior-strong": "No gain found with one chat, +33% with four",
+  looped: null,
+}
+/** What a choice does, behind what it was measured to give. */
+export const withShort = (what: Optimisation, pack: string | undefined, about: string, lines = SHORT): string =>
+  `${ofPack(pack) ? lines[what] ?? "Speed not measured" : "Speed not measured on this pack"}. ${about}`
+
 /** Whether these figures are of the pack in use; undefined while it is not known. */
 export const ofPack = (pack?: string) => !pack || pack === RUN.pack
 
@@ -37,19 +59,19 @@ export function measuredLine(what: Optimisation, pack?: string, lines = MEASURED
 }
 
 /** "Experts for each word", each against ten experts in turn with it. In the order of `COUNT_COLUMNS`; null: not measured. */
-export const COUNT_COLUMNS = ["Code", "Prose", "Vietnamese", "4 chats", "word"]
+export const COUNT_COLUMNS = ["Code", "Prose", "4 chats", "word"]
 export const COUNT_FIGURES: Record<"ten" | "needed" | "fast" | "faster", (string | null)[]> = {
-  ten: ["0%", "0%", "0%", "0%", "99%"],
-  needed: ["±0%", "±0%", "±0%", null, "98%"],
-  fast: ["+10%", "±0%", "+10%", "+10%", "96%"],
-  faster: ["+25%", "+10%", "+10%", "+50%", "94%"],
+  ten: ["0%", "0%", "0%", "99%"],
+  needed: ["±0%", "±0%", null, "98%"],
+  fast: ["+10%", "±0%", "+10%", "96%"],
+  faster: ["+25%", "+10%", "+50%", "94%"],
 }
 export const COUNT_NOTES = [
   `${RUN.date}, ${RUN.pack} on this server, release ${RUN.engine}, everything else off. Speed is tokens a second against ten experts on the same given text, so every row wrote the same words.`,
-  "One chat: 3 texts of code, 2 of English prose, 2 in Vietnamese and 1 that thinks, each once. The speeds are rounded to 5 points, for a single one is good to no more. Over all texts: Fast about +7%, Faster about +20%, As needed no gain found.",
+  "One chat: 3 texts of code, 2 of English prose, 1 that thinks and 2 in another language, each once. The speeds are rounded to 5 points, for a single one is good to no more. Over all texts: Fast about +7%, Faster about +20%, As needed no gain found.",
   "Four chats: 2 rounds with Fast, 3 with Faster (about 40, 40 and 65%). The texts matter more than anything else there.",
   "Same next word: how often the likeliest next word is the full model's, over 8 texts of 200 tokens. The full model agrees with itself in 99%, so more cannot be seen.",
-  "KL divergence, the distance from the full model: As needed 0.004, Fast 0.016, Faster 0.054 (about 0.02 in code, 0.11 in prose, 0.05 in Vietnamese). A second run of the full model: 0.001.",
+  "KL divergence, the distance from the full model: As needed 0.004, Fast 0.016, Faster 0.054 (about 0.02 in code, 0.11 in prose). A second run of the full model: 0.001.",
   "Faster always counts a word's best expert and the others only if they weigh enough, more where no graphics card holds them. Performance beside it changes nothing.",
   "Prompts are always read with ten experts, and a looped reply uses ten. Max thinking uses its full number while it thinks; the choice counts from the answer on. It also counts in tool calls and JSON.",
 ]

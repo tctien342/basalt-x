@@ -2,13 +2,16 @@ import { cn } from "cn"
 
 import { Field, Switch } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
-import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack } from "./measured"
+import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack, withShort, type Optimisation } from "./measured"
 import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2, type Prior } from "./domain"
+
+/** Under which name a list or a pair of bounds was measured. */
+export const modeFigure = (id: string, readsAll = false): Optimisation => (id === "auto-128-512" ? "auto" : id !== "code" ? "list" : readsAll ? "list-code-reads-all" : "list-code")
 
 const STEPS = Array.from({ length: 13 }, (_, i) => 128 + 32 * i)
 
 /** Which experts an alias's router picks among: the whole model, a list the server has, or its own choice for each message. */
-export function ExpertMode({ modes, value, onChange, readsAll, onReadsAll }: { modes: ExpertModeRow[]; value: string; onChange(id: string): void; readsAll: boolean; onReadsAll(on: boolean): void }) {
+export function ExpertMode({ modes, pack, value, onChange, readsAll, onReadsAll }: { modes: ExpertModeRow[]; pack?: string; value: string; onChange(id: string): void; readsAll: boolean; onReadsAll(on: boolean): void }) {
   const now = modeRow(modes, value), total = now?.of ?? 0, bounds = keepBounds(value)
   const amount = (n: number) => ({ value: String(n), title: String(n), about: n === 512 ? "All of them" : `${Math.round(n / 5.12)}% of a layer` })
   return (
@@ -19,7 +22,7 @@ export function ExpertMode({ modes, value, onChange, readsAll, onReadsAll }: { m
         {(c) => (
           <Select {...c} className="w-full" value={now?.id ?? value} onChange={onChange} options={[
             { value: "full", title: "Full model", about: "All experts: knows the most." },
-            ...modes.map((m) => ({ value: m.id, title: m.name, about: m.about, group: m.id.startsWith("auto-") ? "Chosen for each message" : "Fixed lists" })),
+            ...modes.map((m) => ({ value: m.id, title: m.name, about: withShort(modeFigure(m.id), pack, m.about), group: m.id.startsWith("auto-") ? "Chosen for each message" : "Fixed lists" })),
             ...(!now && value !== "full" ? [{ value, title: `${value} (gone)`, about: "No longer on the server." }] : []),
           ]} />
         )}
@@ -53,12 +56,12 @@ type Kind = keyof typeof COUNT_FIGURES
 const COUNTS: { id: Kind; name: string; range: string; about: string }[] = [
   { id: "ten", name: "Always ten", range: "10", about: "The full model." },
   { id: "needed", name: "As needed", range: "7 to 16", about: "Closest to the full model, but no faster. A word that spreads over many may use more than ten." },
-  { id: "fast", name: "Fast", range: "2 to 10", about: "A little faster everywhere, for a small loss." },
-  { id: "faster", name: "Faster", range: "1 to 10", about: "For drafts of code. Not for prose, Vietnamese, facts or anything exact." },
+  { id: "fast", name: "Fast", range: "2 to 10", about: "A little faster in code and with several chats, for a small loss. In prose no gain was found." },
+  { id: "faster", name: "Faster", range: "1 to 10", about: "For drafts of code. Not for prose, facts or anything exact." },
 ]
 /** The columns in full, for a phone, where no heading stands above them. */
-const ALONE = ["Speed, code", "Speed, prose", "Speed, Vietnamese", "Speed, 4 chats", "Same next word"]
-const ROW = "@2xl:grid @2xl:grid-cols-[minmax(0,1fr)_3.75rem_3.75rem_4.75rem_3.75rem_4.75rem] @2xl:gap-x-2"
+const ALONE = ["Speed, code", "Speed, prose", "Speed, 4 chats", "Same next word"]
+const ROW = "@2xl:grid @2xl:grid-cols-[minmax(0,1fr)_3.75rem_3.75rem_3.75rem_4.75rem] @2xl:gap-x-2"
 
 /** One choice of four, each with what it was measured to give and to cost. */
 export function AdaptiveK({ value, pack, onChange }: { value: ExpertCount; /** The pack in use: figures of another are not shown. */ pack?: string; onChange(k: ExpertCount): void }) {
@@ -69,7 +72,7 @@ export function AdaptiveK({ value, pack, onChange }: { value: ExpertCount; /** T
       <legend className="mb-2 font-medium">Experts for each word</legend>
       <div className="num @container text-sm">
         <div aria-hidden="true" className={cn("hidden items-end border-b border-line px-2 pb-1.5 text-fg-3 *:text-right", ROW)}>
-          <span className="col-span-4 col-start-2 row-start-1 pb-1">Writing speed</span><span className="col-start-6 row-start-1 pb-1">Same next</span>
+          <span className="col-span-3 col-start-2 row-start-1 pb-1">Writing speed</span><span className="col-start-5 row-start-1 pb-1">Same next</span>
           <span className="col-start-1 row-start-2 text-left!">Experts in each layer</span>
           {COUNT_COLUMNS.map((c) => <span key={c} className="row-start-2">{c}</span>)}
         </div>
@@ -107,39 +110,39 @@ export function AdaptiveK({ value, pack, onChange }: { value: ExpertCount; /** T
 }
 
 /** Q2 for missed experts: which tokens may use the 2-bit copy of one that no card holds. `there`: the engine has the copies. */
-export function MissedExperts({ value, there, onChange }: { value: MissedQ2; there: boolean; onChange(v: MissedQ2): void }) {
+export function MissedExperts({ value, pack, there, onChange }: { value: MissedQ2; pack?: string; there: boolean; onChange(v: MissedQ2): void }) {
   return (
     <Field label="2-bit copies while writing" hint={there ? "For requests that do not say." : "The engine was started without 2-bit copies, so every expert is computed in full."}>
       {(c) => <Select {...c} className="w-full" disabled={!there} value={value} onChange={(v) => onChange(v as MissedQ2)} options={[
         { value: "off", title: "Off", about: "Every expert is computed as the model pack stores it." },
-        { value: "drafts", title: "Drafted tokens only", about: "Tokens the drafter guessed may use the 2-bit copy of an expert that weighs little. The token that is certain never does." },
-        { value: "all", title: "All tokens", about: "Every token may. The furthest from the full model." },
+        { value: "drafts", title: "Drafted tokens only", about: withShort("copies-drafts", pack, "Guessed tokens may use the 2-bit copy of an expert that weighs little. The certain token never does.") },
+        { value: "all", title: "All tokens", about: withShort("copies-all", pack, "Every token may. The furthest from the full model.") },
       ]} />}
     </Field>
   )
 }
 
 /** How far an expert on a card is preferred to one of nearly the same weight that the CPU would compute (`expert_prior`). */
-export function ExpertPrior({ value, onChange }: { value: Prior; onChange(v: Prior): void }) {
+export function ExpertPrior({ value, pack, onChange }: { value: Prior; pack?: string; onChange(v: Prior): void }) {
   return (
     <Field label="Prefer experts on the cards" hint="For requests that do not say.">
       {(c) => <Select {...c} className="w-full" value={value} onChange={(v) => onChange(v as Prior)} options={[
         { value: "off", title: "Off", about: "Every word gets the ten experts that weigh most, wherever they lie." },
-        { value: "light", title: "Light", about: "An expert on a card steps in for one that weighs up to 1.3 times as much." },
-        { value: "medium", title: "Medium", about: "For one that weighs up to 1.6 times as much." },
-        { value: "strong", title: "Strong", about: "For one that weighs up to 2.7 times as much. The furthest from the full model." },
+        { value: "light", title: "Light", about: withShort("prior-light", pack, "An expert on a card steps in for one that weighs up to 1.3 times as much.") },
+        { value: "medium", title: "Medium", about: withShort("prior-medium", pack, "For one that weighs up to 1.6 times as much.") },
+        { value: "strong", title: "Strong", about: withShort("prior-strong", pack, "For one that weighs up to 2.7 times as much. The furthest from the full model.") },
       ]} />}
     </Field>
   )
 }
 
 /** How new prompt parts under about 6,000 tokens are read. `there`: the engine has the 2-bit copies. */
-export function PromptMode({ performance, there, onChange }: { performance: boolean; there: boolean; onChange(performance: boolean): void }) {
+export function PromptMode({ performance, pack, there, onChange }: { performance: boolean; pack?: string; there: boolean; onChange(performance: boolean): void }) {
   return (
     <Field label="2-bit copies while reading a prompt" hint={there ? "For requests that do not say." : "The engine was started without 2-bit copies, so every prompt is read in full quality."}>
       {(c) => <Select {...c} className="w-full" disabled={!there} value={performance ? "performance" : "quality"} onChange={(v) => onChange(v === "performance")} options={[
         { value: "quality", title: "Off (quality)", about: "Every expert is computed as the model pack stores it." },
-        { value: "performance", title: "On (performance)", about: "New parts under about 6,000 tokens are read with the copies, longer ones without." },
+        { value: "performance", title: "On (performance)", about: withShort("copies-prompt", pack, "New parts under about 6,000 tokens are read with the copies, longer ones without.") },
       ]} />}
     </Field>
   )

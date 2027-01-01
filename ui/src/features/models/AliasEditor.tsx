@@ -31,7 +31,7 @@ import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./
 import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, PriorArt, QualityArt, SwitchArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { LoopGuard } from "./LoopGuard"
-import { measuredLine, type Optimisation } from "./measured"
+import { measuredLine, withShort, type Optimisation } from "./measured"
 import { CopyButton, StillTesting } from "./bits"
 import { ChatTemplate } from "./ChatTemplate"
 import { Closeness } from "./Closeness"
@@ -41,7 +41,7 @@ import {
   aliasLooks, changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, LOOP_GUARD, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, withDraft, type Adapter, type AliasesData, type AliasRow, type Draft, type LoopGuardMode, type MissedQ2, type Prior, type Section, type Skill,
 } from "./domain"
-import { AdaptiveK, ExpertMode, ExpertPrior, MissedExperts, PromptMode, countRange, expertCount } from "./ExpertMode"
+import { AdaptiveK, ExpertMode, ExpertPrior, MissedExperts, PromptMode, countRange, expertCount, modeFigure } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -304,14 +304,14 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   <Explained art={<ExpertsArt share={list ? list.kept / list.of : 1} auto={expert.startsWith("auto-") || readsAll} />}>
                     {expert.startsWith("auto-") ? "Your message is read with every expert. The ones it calls for then write the answer." : list && readsAll ? "Your message is read with every expert. Each word of the answer then picks among the lit ones only." : list ? "Each word picks its few experts among the lit ones only." : "Each word picks its few experts among all of them."} At max thinking it picks more, still among the same ones.
                   </Explained>
-                  <ExpertMode modes={data.expert_modes} value={expert} onChange={(id) => {
+                  <ExpertMode modes={data.expert_modes} pack={pack} value={expert} onChange={(id) => {
                 const { expert_mode: _, expert_reads: reads, ...rest } = draft.defaults
                 set({ defaults: id === "full" ? rest : { ...rest, expert_mode: id, ...(reads && !id.startsWith("auto-") ? { expert_reads: reads } : {}) } })
               }} readsAll={readsAll} onReadsAll={(on) => {
                 const { expert_reads: _, ...rest } = draft.defaults
                 set({ defaults: on ? { ...rest, expert_reads: "full" } : rest })
               }} />
-                  {measured(expert === "full" ? "" : expert === "auto-128-512" ? "auto" : expert !== "code" ? "list" : readsAll ? "list-code-reads-all" : "list-code")}
+                  {measured(expert === "full" ? "" : modeFigure(expert, readsAll))}
                 </div>
               ) : null}
               {data.expert_modes?.length ? (
@@ -329,9 +329,9 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               {data.expert_modes?.length ? (
                 <div className="grid gap-3">
                   <Explained art={<MissedArt use={data.missed_q2 ? missed : "off"} />}>
-                    The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is less work and slightly less exact. They act when several chats write at once, at max thinking too, but not in JSON and forced tool calls. Beside Faster they have next to nothing to do while writing. The copies have two switches, for writing here and for reading a prompt below: only with both off does the alias use none.
+                    The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is less work and slightly less exact. This only helps where the CPU holds the cards up, say a 5090 beside a slower CPU. On this machine writing was not found to be faster; only prompts of about 150 tokens were read in about 13% less time. They act when several chats write at once, at max thinking too, but not in JSON and forced tool calls. Beside Faster they have next to nothing to do while writing. The copies have two switches, for writing here and for reading a prompt below: only with both off does the alias use none.
                   </Explained>
-                  <MissedExperts value={missed} there={!!data.missed_q2} onChange={(v) => {
+                  <MissedExperts value={missed} pack={pack} there={!!data.missed_q2} onChange={(v) => {
                     const { missed_q2: _, ...rest } = draft.defaults
                     set({ defaults: v === "off" ? rest : { ...rest, missed_q2: v } })
                   }} />
@@ -343,7 +343,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   <Explained art={<MissedArt use={data.missed_q2 && draft.defaults.prompt_mode === "performance" ? "all" : "off"} />}>
                     The second switch of the 2-bit copies: they also serve while a short prompt is read. What is read less exactly stays in that conversation and moves every word after it.
                   </Explained>
-                  <PromptMode performance={draft.defaults.prompt_mode === "performance"} there={!!data.missed_q2} onChange={(on) => {
+                  <PromptMode performance={draft.defaults.prompt_mode === "performance"} pack={pack} there={!!data.missed_q2} onChange={(on) => {
                     const { prompt_mode: _, ...rest } = draft.defaults
                     set({ defaults: on ? { ...rest, prompt_mode: "performance" } : rest })
                   }} />
@@ -387,7 +387,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     }} options={[
                       { value: "", title: "As the engine is set", about: "Follows the Engine page, also when that changes." },
                       { value: "quality", title: "Quality", about: "Waits for every expert that a word picks." },
-                      { value: "performance", title: "Performance", about: "Leaves out experts that weigh little, sooner those that no card holds. Max thinking, tool calls and JSON stay in full quality." },
+                      { value: "performance", title: "Performance", about: withShort("performance", pack, "Leaves out experts that weigh little, sooner those that no card holds. Max thinking, tool calls and JSON stay in full quality.") },
                     ]} />
                   )}
                 </Field>
@@ -399,7 +399,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   <Explained art={<PriorArt swapped={{ off: 0, light: 1, medium: 2, strong: 4 }[prior]} />}>
                     {prior === "off" ? "A word's ten experts are the ones that weigh most. Those that no graphics card holds are computed by the CPU, and the reply waits for it." : "Where the CPU would compute an expert, one on a graphics card that weighs nearly as much answers instead. A word still hears ten."} Max thinking, tool calls, JSON and looped replies are written without it, and so are other chats while a looped one writes beside them. It goes with every other setting. Performance and Faster save partly the same work, though: in a simulation the two together were hardly faster than one, and what each changes in the reply can add up. On the cards that is not measured.
                   </Explained>
-                  <ExpertPrior value={prior} onChange={(v) => {
+                  <ExpertPrior value={prior} pack={pack} onChange={(v) => {
                     const { expert_prior: _, ...rest } = draft.defaults
                     set({ defaults: v === "off" ? rest : { ...rest, expert_prior: v } })
                   }} />
@@ -423,7 +423,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 ) : null}
                 <span className="text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list. A looped reply is slower with each pass. 3 passes also take more graphics memory from the experts, for the whole engine, from its next start. Quality: not measured.</> : "Only a live alias can have one."}</span>
               </div>
-              {measured(draft.status === "live" && draft.looped ? "looped" : "")}
+              {measured(draft.status === "live" ? "looped" : "")}
               </div>
             </div>
             {Object.keys(row?.defaults ?? {}).some((k) => !MODEL_DEFAULTS.includes(k)) ? (
