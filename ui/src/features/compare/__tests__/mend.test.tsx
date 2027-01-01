@@ -54,7 +54,7 @@ test("an answer as a file: named by title and alias, whole, also when a retry wr
 test("what is told: the check's faults, and an error seen here with the code round it, once", () => {
   const code = Array.from({ length: 20 }, (_, i) => `line${i + 1}()`).join("\n"), check = (errors: object[]): Check => ({ sound: !errors.length, browser: true, gaps: [], errors: errors as never, notes: [] })
   expect(reportOf(check([]), undefined, code)).toBe("")
-  expect(reportOf(check([{ kind: "script", text: "Uncaught TypeError: x is null", line: 4, source: "line4()" }, { kind: "empty", text: "Empty", line: null, source: null }]), { text: "Uncaught TypeError: x is null (line 4)", lines: [4] }, code)).toBe("Uncaught TypeError: x is null (line 4: line4())\n\nEmpty")
+  expect(reportOf(check([{ kind: "script", text: "Uncaught TypeError: x is null", line: 4, source: "line4()" }, { kind: "empty", text: "Empty", line: null, source: null, stack: [["f", 3], ["draw", 7], ["", 9]] }]), { text: "Uncaught TypeError: x is null (line 4)", lines: [4] }, code)).toBe("Uncaught TypeError: x is null (line 4: line4())\n\nEmpty\ncalled from draw, line 7\ncalled from line 9")
   expect(reportOf(null, { text: "Uncaught Error: no (line 3)", lines: [3, 12, 99] }, code)).toBe("When it runs in a browser: Uncaught Error: no (line 3)\n  1 | line1()\n  2 | line2()\n> 3 | line3()\n  4 | line4()\n  5 | line5()\ncalled from line 12: line12()")
   expect(reportOf(null, { text: "Script error.", lines: [] }, code)).toBe("When it runs in a browser: Script error.")
   expect(reportOf(null, { text: "e".repeat(9000), lines: [1] }, "x".repeat(9000)).length).toBeLessThan(SAID_MAX)

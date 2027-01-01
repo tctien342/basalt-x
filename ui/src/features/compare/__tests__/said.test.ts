@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 
 import type { Run, Side } from "../domain"
-import { saidOf } from "../poster/said"
+import { saidOf, type Picked } from "../poster/said"
 
 const side = (tokens: number | undefined, more: Partial<Side> = {}): Side => ({ n: 0, state: "done", text: "x", thinking: "", figures: tokens === undefined ? {} : { tokens, thought: 10, answer: tokens - 10 }, own: {}, check: null, earlier: [], speed: null, go: 0, by: null, patch: "", places: null, leftOut: null, ...more }) as Side
 const was = (defaults: Record<string, unknown>, adapters: { id: string; strength: number }[] = []) => ({ defaults, adapters })
-const run = (sides: Side[], columns: object[], more: Partial<Run> = {}): Run => ({ kind: "html", times: 1, way: "all", speeds: [], measured: null, temperature: null, hidden: false, order: columns.map((_, i) => i), columns: columns.map((c) => ({ model: "a", effort: "", ...c })), sides, ...more }) as Run
-const say = (r: Run) => saidOf(r, r.order.map(() => ({ hidden: r.hidden })), r.order.map((at) => Array.from({ length: r.times }, (_, k) => k * r.order.length + at)))
+const run = (sides: Side[], columns: object[], more: Partial<Run> = {}): Run => ({ kind: "html", prompt: "A cat.", note: "", files: [], times: 1, way: "all", speeds: [], measured: null, temperature: null, hidden: false, order: columns.map((_, i) => i), columns: columns.map((c) => ({ model: "a", effort: "", ...c })), sides, ...more }) as Run
+const of = (r: Run): Picked[] => r.order.map((at, place) => ({ run: r, who: { hidden: r.hidden }, place, ats: Array.from({ length: r.times }, (_, k) => k * r.order.length + at) }))
+const say = (...runs: Run[]) => saidOf(runs.flatMap(of))
 
 test("only what differs stands at a card, the rest is said once; what nobody chose is not said", () => {
   const two = say(run([side(100), side(90)], [{ was: was({ reasoning_effort: "high", temperature: 0.6 }) }, { was: was({ reasoning_effort: "high", temperature: 0.2 }, [{ id: "coder-lora", strength: 0.8 }]) }]))
@@ -23,5 +24,28 @@ test("the fewest tokens are marked only where it is a fact, and never for an ans
 })
 test("with hidden names nothing tells who it is", () => {
   const r = say(run([side(100), side(90)], [{ was: was({ temperature: 0.6 }) }, { was: was({ temperature: 0.2 }) }], { hidden: true, way: "measured", speeds: [null, null] }))
-  expect(r).toEqual({ same: [], measured: "", cards: [0, 1].map(() => ({ note: "", figures: [], outs: [{ tokens: null, verdict: null, line: [] }] })) })
+  expect(r).toEqual({ same: [], measured: "", scale: 0, cards: [0, 1].map(() => ({ note: "", apart: "", figures: [], outs: [{ tokens: null, verdict: null, line: [] }] })) })
+})
+const measured = (pack: string) => ({ cards: ["a card"], pack, release: "r1", mixed: false }), speed = (median: number) => ({ median, low: median, high: median, of: 1 })
+test("one alone is held against nothing: no fewest, no highest, all its settings at the card", () => {
+  const one = say(run([side(100)], [{ was: was({ reasoning_effort: "high", temperature: 0.6 }) }], { way: "measured", speeds: [speed(41)], measured: measured("iq4") }))
+  expect([one.same, one.cards[0].note, one.cards[0].figures.map((f) => [f.labels.at(-1), f.best]), one.scale]).toEqual([[], "High thinking, temperature 0.6", [["t/s", false], ["tokens", false]], 100])
+})
+test("another prompt is said at its card, and then no figure is held against another", () => {
+  const mixed = say(run([side(100), side(90)], [{}, {}]), run([side(20)], [{}], { prompt: "A dog\nthat  sleeps." }), run([side(30)], [{}], { note: "Be short." }))
+  expect(mixed.cards.map((c) => c.apart)).toEqual(["", "", "Other prompt: “A dog that sleeps.”", "Other instruction or files"])
+  expect([mixed.scale, mixed.cards.flatMap((c) => c.figures).some((f) => f.best)]).toEqual([0, false])
+  // the same one again is alike
+  const alike = say(run([side(100)], [{}]), run([side(90)], [{}]))
+  expect([alike.scale, alike.cards.map((c) => [c.apart, c.figures[0].best])]).toEqual([100, [["", false], ["", true]]])
+})
+test("speeds stand against each other only when measured on the same; one without says so", () => {
+  const on = (pack: string, v: number) => run([side(100)], [{}], { way: "measured", speeds: [speed(v)], measured: measured(pack) })
+  expect(say(on("iq4", 40), on("iq4", 50)).cards.map((c) => [c.apart, c.figures[0].best])).toEqual([["", false], ["", true]])
+  const other = say(on("iq4", 40), on("dq8", 50), run([side(90)], [{}]))
+  expect(other.cards.map((c) => [c.apart, c.figures[0].big, c.figures[0].labels[0], c.figures[0].best])).toEqual([["", "40.0", "t/s", false], ["Speed measured on dq8", "50.0", "t/s", false], ["", "–", "speed not measured", false]])
+})
+test("one with hidden names among others stays hidden, and no bar tells of it", () => {
+  const r = say(run([side(100)], [{ was: was({ temperature: 0.6 }) }]), run([side(5)], [{ was: was({ temperature: 0.2 }) }], { hidden: true }))
+  expect([r.scale, r.same, r.cards[1], r.cards[0].figures[0].best]).toEqual([0, [], { note: "", apart: "", figures: [], outs: [{ tokens: null, verdict: null, line: [] }] }, false])
 })

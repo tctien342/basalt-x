@@ -17,11 +17,11 @@ test("the same prompt always grows the same field, another one another; the colu
   for (const s of one) expect(area(inset(s.edge, 3))).toBeLessThan(area(s.edge))
   expect([away([5, 5], { x: 0, y: 0, w: 10, h: 10 }), away([13, 14], { x: 0, y: 0, w: 10, h: 10 })]).toEqual([0, 5])
 })
-const plates = (counts: number[], text: boolean): Plate[] => counts.map((n, i) => ({ name: `alias-${i}`, colour: "", note: "Low thinking, temperature 0.6", figures: [{ big: "2,090", labels: ["tokens: 26 thinking, 2,064 answer", "tokens"], best: false }], outs: Array.from({ length: n }, (): Out => ({ shown: null, why: "", size: "", tokens: null, verdict: text ? null : { said: "Sound at once", end: "once" }, line: n > 1 ? ["2,090 tokens"] : [] })) }))
+const plates = (counts: number[], text: boolean): Plate[] => counts.map((n, i) => ({ name: `alias-${i}`, colour: "", note: "Low thinking, temperature 0.6", apart: "", figures: [{ big: "2,090", labels: ["tokens: 26 thinking, 2,064 answer", "tokens"], best: false }], outs: Array.from({ length: n }, (): Out => ({ shown: null, why: "", size: "", tokens: null, verdict: text ? null : { said: "Sound at once", end: "once" }, line: n > 1 ? ["2,090 tokens"] : [] })) }))
 const of = (prompt: string, kind: Kind, counts: number[], measured = "") => ({ title: "", about: `HTML, ${counts.length} aliases`, prompt, same: ["high thinking"], measured, kind, scale: 900, plates: plates(counts, kind === "text"), model: "flash-next", at: 0 })
-test("two to six aliases, one to three answers, every kind and shape: all inside, none over another, over the label or over the signature; the prompt is small", async () => {
+test("one to six aliases, one to three answers, every kind and shape: all inside, none over another, over the label or over the signature; the prompt is small", async () => {
   const long = "Trang giới thiệu một quán cà phê nhỏ ở Đà Lạt, có thực đơn và giờ mở cửa. ".repeat(40)
-  for (const prompt of ["A cat.", long]) for (const kind of ["text", "html", "svg"] as const) for (const shape of ["wide", "tall", "full"] as Shape[]) for (let n = 2; n <= 6; n++) for (const times of [1, 2, 3]) for (const ratio of prompt === long ? [0.75] : [0.5, 0.75, 2.4]) {
+  for (const prompt of ["A cat.", long]) for (const kind of ["text", "html", "svg"] as const) for (const shape of ["wide", "tall", "full"] as Shape[]) for (let n = 1; n <= 6; n++) for (const times of [1, 2, 3]) for (const ratio of prompt === long ? [0.75] : [0.5, 0.75, 2.4]) {
     // one of them has nothing to show, and one answer was left out
     const counts = Array.from({ length: n }, (_, i) => (i === 0 && times > 1 ? times - 1 : times)), say = `${kind} ${shape} ${n}x${times} ${ratio} ${prompt.length}`
     const p: Plan = await plan(x, of(prompt, kind, counts, n % 2 ? "Speed measured alone at the engine" : ""), shape, kind === "html" ? 0.625 : kind === "svg" ? ratio : 0.9, async (i, _, w) => (i === 1 ? 0 : w * ratio)), faults: string[] = []

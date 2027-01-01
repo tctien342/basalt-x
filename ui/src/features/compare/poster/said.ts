@@ -3,12 +3,15 @@ import type { Who } from "../Column"
 import { int } from "@/lib/format"
 import { levelName, measuredOn, rateSaid, spread, verdictOf, type Run, type Side, type Verdict } from "../domain"
 
+/** An alias of a comparison with those of its answers that are in the picture, by their place in `sides`. */
+export interface Picked { run: Run; who: globalThis.Pick<Who, "hidden">; /** Of its column, from the left. */ place: number; ats: number[] }
 /** A figure at its fixed place in every card. `labels`: what it is, the longest way to say it first. `best`: a fact, no judgement. */
 export interface Figure { big: string; labels: string[]; best: boolean }
 /** An answer in figures: its bar, and one line where an alias has several. */
 export interface Told { tokens: { all: number; thought: number; answer: number; more: number } | null; verdict: Verdict | null; line: string[] }
-export interface Card { /** What it has and others have not. */ note: string; figures: Figure[]; outs: Told[] }
-export interface Said { /** The same for all of them. */ same: string[]; cards: Card[]; measured: string }
+export interface Card { /** What it has and others have not. */ note: string; /** Why its figures are not to be held against the others: another prompt, a speed measured on something else. */ apart: string; figures: Figure[]; outs: Told[] }
+/** `scale`: tokens of the longest answer, for all bars; 0 when there are none, and when they would compare what is not alike. */
+export interface Said { /** The same for all of them. */ same: string[]; cards: Card[]; measured: string; scale: number }
 
 type Column = Run["columns"][number]
 /** What an alias was set to when it was asked, in words. */
@@ -33,37 +36,46 @@ function only(all: (number | undefined)[]): number {
   const least = Math.min(...all as number[]), at = all.indexOf(least)
   return all.lastIndexOf(least) === at ? at : -1
 }
+/** All that was asked: answers to the same are alike. */
+const askedOf = (r: Run) => JSON.stringify([r.prompt.trim(), r.note.trim(), r.files.map((f) => [f.name, f.size])])
 
-/** `wants`: of each column, the answers that are shown, by their place in `sides`. */
-export function saidOf(run: Run, whos: Pick<Who, "hidden">[], wants: number[][]): Said {
-  const hidden = run.hidden || whos.some((w) => w.hidden), sides = wants.map((ats) => ats.map((at) => run.sides[at])), several = run.times > 1
-  const outs = sides.map((all) => all.map((s): Told => {
-    const t = hidden ? null : tokensOf(s), rate = hidden ? null : s.speed?.rate
-    return { tokens: t, verdict: run.kind === "text" ? null : verdictOf(s), line: [run.way !== "measured" || hidden ? "" : rate == null ? "no speed" : rateSaid(rate), t ? `${int(t.all)} tokens${s.cut ? ", cut" : ""}` : ""].filter(Boolean) }
+export function saidOf(cards: Picked[]): Said {
+  const lead = cards[0].run, hidden = cards.map((c) => c.run.hidden || c.who.hidden), shy = hidden.some(Boolean), open = cards.filter((_, i) => !hidden[i]), sides = cards.map((c) => c.ats.map((at) => c.run.sides[at]))
+  const strange = cards.map((c) => askedOf(c.run) !== askedOf(lead)), alike = !strange.some(Boolean), fair = cards.length > 1 && alike && !shy
+  const outs = cards.map(({ run }, i) => sides[i].map((s): Told => {
+    const t = hidden[i] ? null : tokensOf(s), rate = s.speed?.rate
+    return { tokens: t, verdict: run.kind === "text" ? null : verdictOf(s), line: [run.way !== "measured" || hidden[i] ? "" : rate == null ? "no speed" : rateSaid(rate), t ? `${int(t.all)} tokens${s.cut ? ", cut" : ""}` : ""].filter(Boolean) }
   }))
-  if (hidden) return { same: [], cards: outs.map((o) => ({ note: "", figures: [], outs: o })), measured: "" }
-
-  const set = run.order.map((at) => settings(run.columns[at], run.temperature)), keys = Object.keys(set[0] ?? {}), same = keys.filter((k) => set.every((s) => s[k] === set[0][k]))
-  const mean = sides.map((all) => { const known = all.map((s) => s.figures.tokens); return known.some((v) => v === undefined) ? undefined : spread(known) })
+  const set = open.map((c) => settings(c.run.columns[c.run.order[c.place]], c.run.temperature)), keys = Object.keys(set[0] ?? {}), same = cards.length > 1 && !shy ? keys.filter((k) => set.every((s) => s[k] === set[0][k])) : []
+  const mean = sides.map((all, i) => { const known = all.map((s) => s.figures.tokens); return hidden[i] || known.some((v) => v === undefined) ? undefined : spread(known) })
   // an answer that ended too early, or is no good, is no fair one to have the fewest
-  const least = only(mean.map((m) => m?.mean)), fewest = least >= 0 && sides[least].every((s) => s.state === "done" && !s.cut && !s.faulty) ? least : -1
-  const speeds = run.way === "measured" ? run.order.map((at) => run.speeds[at]) : null, fastest = speeds && !run.measured?.mixed ? only(speeds.map((v) => (v?.median == null ? undefined : -v.median))) : -1
-  const cards = sides.map((all, i): Card => {
-    const figures: Figure[] = [], v = speeds?.[i], m = mean[i], t = outs[i][0]?.tokens, cut = all.some((s) => s.cut) ? ", cut at its limit" : ""
-    if (speeds) figures.push(v?.median == null ? { big: "–", labels: ["no speed"], best: false } : {
-      big: v.median.toFixed(1), best: i === fastest,
-      labels: [...(several && v.low !== v.high ? [`t/s, median of ${v.of}, ${v.low?.toFixed(1)} to ${v.high?.toFixed(1)}`] : []), several ? "t/s, median" : "", "t/s"].filter(Boolean).map((l) => (i === fastest ? l.replace("t/s", "t/s, highest") : l)),
-    })
-    if (m) {
-      const what = i === fewest ? "fewest tokens" : "tokens"
-      figures.push({ big: int(m.mean), best: i === fewest, labels: all.length > 1
-        ? [...(m.low === m.high ? [] : [`${what} on average, ${int(m.low)} to ${int(m.high)}`]), `${what} on average`, what]
-        : [`${what}${cut}: ${t ? [`${int(t.thought)} thinking`, `${int(t.answer)} answer`, ...(t.more ? [`${int(t.more)} retries`] : [])].join(", ") : ""}`, `${what}${cut}`, `${what}${cut && ", cut"}`] })
-    } else if (run.sides.some((s) => s.figures.tokens !== undefined)) figures.push({ big: "–", labels: ["tokens not known", "tokens"], best: false })
-    return { note: first([...keys.filter((k) => !same.includes(k)).map((k) => set[i][k]).filter((t) => !USUAL.has(t)), all.length < run.times ? `${all.length} of ${run.times} answers` : ""].filter(Boolean).join(", ")), figures, outs: outs[i] }
-  })
+  const least = fair ? only(mean.map((m) => m?.mean)) : -1, fewest = least >= 0 && sides[least].every((s) => s.state === "done" && !s.cut && !s.faulty) ? least : -1
+  const speedOf = (c: Picked) => (c.run.way === "measured" ? c.run.speeds[c.run.order[c.place]] ?? null : undefined), speeds = cards.map((c, i) => (hidden[i] ? undefined : speedOf(c))), timed = speeds.some((v) => v !== undefined)
+  // speeds are alike only on the same cards, pack and release
+  const on = (c: Picked) => (c.run.measured ? measuredOn(c.run.measured) : ""), by = open.find((c) => c.run.way === "measured"), other = cards.map((c, i) => !!by && speeds[i] !== undefined && on(c) !== on(by))
+  const fastest = fair && timed && !other.some(Boolean) && !cards.some((c) => c.run.measured?.mixed) ? only(speeds.map((v) => (v?.median == null ? undefined : -v.median))) : -1
+  const counted = open.some((c) => c.run.sides.some((s) => s.figures.tokens !== undefined))
   return {
-    cards, same: same.map((k) => set[0]?.[k]).filter((t) => t && !USUAL.has(t)),
-    measured: speeds ? `Speed measured alone at the engine${run.measured ? `, on ${measuredOn(run.measured)}${run.measured.mixed ? "; this changed in between" : ""}` : ""}` : "",
+    cards: cards.map((c, i): Card => {
+      const all = sides[i], figures: Figure[] = [], v = speeds[i], m = mean[i], t = outs[i][0]?.tokens, cut = all.some((s) => s.cut) ? ", cut at its limit" : "", mine = set[open.indexOf(c)]
+      const apart = [strange[i] ? (c.run.prompt.trim() === lead.prompt.trim() ? "other instruction or files" : `other prompt: “${c.run.prompt.trim().replace(/\s+/g, " ").slice(0, 120)}”`) : "", other[i] ? `speed measured on ${c.run.measured && c.run.measured.pack !== by!.run.measured?.pack ? c.run.measured.pack : on(c) || "something else"}` : ""].filter(Boolean)
+      // where there are two things to say the long one comes last, as it may be cut
+      const told = { apart: first(apart.reverse().join(", ")), outs: outs[i] }
+      if (hidden[i]) return { note: "", figures, ...told }
+      if (timed) figures.push(v?.median == null ? { big: "–", labels: [v === undefined ? "speed not measured" : "no speed", "no speed"], best: false } : {
+        big: v.median.toFixed(1), best: i === fastest,
+        labels: [...(c.run.times > 1 && v.low !== v.high ? [`t/s, median of ${v.of}, ${v.low?.toFixed(1)} to ${v.high?.toFixed(1)}`] : []), c.run.times > 1 ? "t/s, median" : "", "t/s"].filter(Boolean).map((l) => (i === fastest ? l.replace("t/s", "t/s, highest") : l)),
+      })
+      if (m) {
+        const what = i === fewest ? "fewest tokens" : "tokens"
+        figures.push({ big: int(m.mean), best: i === fewest, labels: all.length > 1
+          ? [...(m.low === m.high ? [] : [`${what} on average, ${int(m.low)} to ${int(m.high)}`]), `${what} on average`, what]
+          : [`${what}${cut}: ${t ? [`${int(t.thought)} thinking`, `${int(t.answer)} answer`, ...(t.more ? [`${int(t.more)} retries`] : [])].join(", ") : ""}`, `${what}${cut}`, `${what}${cut && ", cut"}`] })
+      } else if (counted) figures.push({ big: "–", labels: ["tokens not known", "tokens"], best: false })
+      return { note: first([...keys.filter((k) => !same.includes(k)).map((k) => mine[k]).filter((t) => !USUAL.has(t)), all.length < c.run.times ? `${all.length} of ${c.run.times} answers` : ""].filter(Boolean).join(", ")), figures, ...told }
+    }),
+    same: same.map((k) => set[0][k]).filter((t) => t && !USUAL.has(t)),
+    measured: by ? `Speed measured alone at the engine${by.run.measured ? `, on ${on(by)}${by.run.measured.mixed ? "; this changed in between" : ""}` : ""}` : "",
+    scale: alike && !shy ? Math.max(0, ...outs.flat().map((o) => o.tokens?.all ?? 0)) : 0,
   }
 }

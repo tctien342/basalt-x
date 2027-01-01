@@ -9,8 +9,10 @@ import { Badge, Status, type Tone } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { copy, download } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-page"
-import { int } from "@/lib/format"
-import { atTry, codeOf, fileOf, interruptedSaid, isOver, letter, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, type Kind, type Side, type Speeds, type State } from "./domain"
+import { baseOf, modelLooks, type Model } from "@/features/chat/store"
+import { lookOf } from "@/lib/avatar"
+import { aliasName, int } from "@/lib/format"
+import { atTry, codeOf, fileOf, interruptedSaid, isOver, letter, levelName, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, type Kind, type Run, type Side, type Speeds, type State } from "./domain"
 import { Mend } from "./Mend"
 import { Output, type View } from "./Output"
 import type { Fault } from "./wire"
@@ -21,6 +23,12 @@ const SAID: Record<State, { word: string; tone: Tone; live?: boolean }> = {
 }
 /** Who a column is, as far as it may be said. */
 export interface Who { name: string; look?: string; level: string; /** The names are hidden: `name` is a letter and nothing else tells who it is. */ hidden: boolean; place: number }
+
+/** Who the columns are, from left to right. `from`: the letters begin behind so many others, where several comparisons stand together. */
+export function whosOf(run: Run, models: readonly Model[], from = 0): Who[] {
+  const looks = modelLooks(models), base = baseOf(models)
+  return run.order.map((at, place) => { const c = run.columns[at]; return run.hidden ? { name: letter(from + place), level: "", hidden: true, place } : { name: aliasName(c.model, base), look: c.avatar || lookOf(looks, c.model), level: c.effort ? levelName(c.effort) : "", hidden: false, place } })
+}
 
 /** What it does now. With the names hidden, reading and thinking are not told apart: an alias that never thinks would show itself. */
 export function Doing({ side, hidden, retries }: { side: Side; hidden: boolean; retries: number }) {

@@ -273,6 +273,8 @@ export interface Api {
   comparisons: {
     list(query?: { limit?: number; before?: string; q?: string }): Promise<unknown>
     start(asked: object): Promise<unknown>
+    /** One with all its answers. 404 when it is not there. */
+    one(id: string): Promise<unknown>
     /** What happens to one, live: a snapshot first, then what is new. 404 when it is not there. */
     events(id: string, signal: AbortSignal): Promise<ChatStream>
     /** 409 when it cannot be done now. */
@@ -729,6 +731,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
     comparisons: {
       list: (query) => get(url.comparisons.list(query)),
       start: (asked) => post(url.comparisons.list(), asked),
+      one: (id) => get(url.comparisons.one(id)),
       events: (id, signal) => events(url.comparisons.one(id, "events"), signal),
       act: (id, verb) => post(url.comparisons.one(id, verb), {}),
       queue: (verb) => (verb ? post(url.comparisons.queue(verb), {}) : get(url.comparisons.queue())),

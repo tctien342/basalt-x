@@ -43,11 +43,11 @@ export const PAD = 8
 const BETWEEN = 18
 /** From the edge of an answer to its words, on both sides; all that stands under a text keeps to the same edges. */
 export const INSET = 7
-/** Under each answer: its bar, and a line of its own where an alias has several; then whose it is, in so many rows. */
+/** Under each answer: its bar, and a line of its own where an alias has several; then whose it is, in so many rows, and what sets a card apart in one more. */
 export interface Under { bar: number; line: number; head: number; rows: number }
 const underOf = (p: Pick<Poster, "scale" | "plates">, u: number, slabW: number): Under => {
   const several = p.plates.some((q) => q.outs.length > 1), told = p.plates.some((q) => q.outs.some((o) => o.verdict || o.line.length)), found = !several && p.plates.some((q) => q.outs.some((o) => o.verdict)), note = p.plates.some((q) => q.note), figures = p.plates.some((q) => q.figures.length), rows = (found || note || figures ? 2 : 1) + (note && (found || figures) && slabW < 640 * u ? 1 : 0)
-  return { bar: p.scale ? 12 * u : 0, line: several && told ? 25 * u : 0, head: [0, 52, 74, 96][rows] * u, rows }
+  return { bar: p.scale ? 12 * u : 0, line: several && told ? 25 * u : 0, head: ([0, 52, 74, 96][rows] + (p.plates.some((q) => q.apart) ? 22 : 0)) * u, rows }
 }
 /** How large an answer has to be, so that one can still tell what it is. */
 const LEAST: Record<Kind, number> = { text: 285, html: 330, svg: 190 }
@@ -56,6 +56,8 @@ const SEEN = 0.86
 export interface Grid { /** Slabs beside each other. */ cols: number; /** Answers beside each other in a slab. */ across: number; /** How wide an answer is, if all of it is to be seen. */ much: number }
 /** The arrangement in which the answers are as large as can be. `want`: how high one is for its width. */
 export function gridOf(n: number, times: number, shape: Shape, want: number, room: { w: number; h: (free: boolean) => number }, gap: number, underAt: (slabW: number) => Under): Grid {
+  // one alone that is not wide has what was asked beside it, in the empty place, and not a field on each side
+  if (n === 1 && times === 1 && want > 0.8 && shape !== "tall") { const w = (room.w - gap) / 2, under = underAt(w); return { cols: 2, across: 1, much: shape === "full" ? Infinity : Math.min(w - 2 * PAD, (room.h(true) - under.head - PAD - under.bar - under.line) / want) } }
   if (shape === "full") return { cols: n < 4 ? n : Math.ceil(n / 2), across: 1, much: Infinity }
   const best = { cols: 1, across: 1, much: 0 }
   for (let cols = 1; cols <= n; cols++) for (const across of new Set([1, times])) {
@@ -297,6 +299,7 @@ function slab(x: Ctx, d: Poster, p: Plan, c: Style, i: number, way: Way) {
   }
   if (q.avatar) { const face = two ? FACE * u : 34 * u; x.drawImage(q.avatar, left, top + ((two ? 74 : 52) * u - face) / 2 - u, face, face); left += face + 10 * u }
   font(x, q.name, NAME * u, 600, -0.01); x.fillStyle = c.slabInk; x.fillText(short(x, q.name, right - left), left, line)
+  if (q.apart) { font(x, q.apart, 15.5 * u, 500); x.fillStyle = c.warn; x.fillText(short(x, q.apart, s.w - 2 * (PAD + inset)), s.x + PAD + inset, s.y + s.h - 13 * u) }
   if (!two) return
   if (three && q.note) { font(x, q.note, 15.5 * u, 400); x.fillStyle = c.slabQuiet; x.fillText(short(x, q.note, s.x + s.w - PAD - inset - left), left, second + 22 * u) }
   if (!three && q.note) { font(x, q.note, 15.5 * u, 400); const said = short(x, q.note, right - left - (one ? Math.min(foundWide(x, q.outs[0].verdict, u) + 14 * u, (right - left) * 0.6) : 0)); x.fillStyle = c.slabQuiet; x.fillText(said, left, second); left += x.measureText(said).width + 14 * u }

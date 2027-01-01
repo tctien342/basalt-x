@@ -222,6 +222,10 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     /** The history from its beginning, as far as it was read, or its next part. */
     rows,
     find(find: string) { set({ find }); return rows() },
+    /** A part of the history for somebody else than the list on the page, which stays as it is. */
+    past: (find: string, before?: string) => calls.list({ limit: PAGE, ...(find.trim() ? { q: find.trim() } : {}), ...(before ? { before } : {}) }) as Promise<{ comparisons: Row[]; next: string | null }>,
+    /** One of it, as this browser shows it; the one on the page stays. */
+    read: async (id: string): Promise<Run> => shown(toldOf(await calls.one(id) as Whole)),
     /** What was asked, with all its settings, in the form again. */
     reuse(run: Run) {
       const known = state.models ?? [], picks = run.columns.map(({ model, effort }) => ({ model, effort })).filter((p) => !known.length || known.some((m) => m.id === p.model))

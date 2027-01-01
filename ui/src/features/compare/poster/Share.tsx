@@ -1,9 +1,11 @@
-// "Share your comparison": the run as one picture, made here in the browser. Nothing is sent anywhere.
+// "Share your comparison": answers of it, and of others when they are wanted, as one picture, made here in the browser. Nothing is sent anywhere, and what is chosen is kept nowhere.
 import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { IconPlus, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { draw as avatarOf } from "@/components/avatar"
+import { Avatar, draw as avatarOf } from "@/components/avatar"
+import { Button } from "@/components/ui/button"
 import { languages } from "@/features/chat/highlight"
 import { WINDOWS, type Width } from "@/features/chat/live-page"
 import { Markdown } from "@/features/chat/markdown"
@@ -12,11 +14,13 @@ import { sans } from "@/features/picture/letters"
 import { paint } from "@/features/picture/paint"
 import { PictureDialog, type Making, type Shape } from "@/features/picture/PictureDialog"
 import { COLOURS, hash, partsOf } from "@/lib/avatar"
-import type { Who } from "../Column"
-import { codeOf, scaleOf, sideAt, withFile, type Run, type Side } from "../domain"
+import { whosOf, type Who } from "../Column"
+import { codeOf, MOST, sideAt, slug, withFile, type Run, type Side } from "../domain"
 import { picture as pictureOf } from "../pictures"
+import { useCompare } from "../store"
+import { Add } from "./Add"
 import { draw, INSET, plan, specOf, type Out, type Plate, type Poster, type Shown } from "./poster"
-import { saidOf } from "./said"
+import { saidOf, type Picked } from "./said"
 
 /** The letters of a text answer, times the page's own; on a picture for the phone larger. */
 const LETTERS: Record<Shape, number> = { wide: 1.3, tall: 1.75, full: 1.3 }
@@ -36,80 +40,117 @@ async function picture(run: Run, side: Side, width: Width, signal: AbortSignal):
 }
 const loaded = async (src: string) => { const i = new Image(); i.src = src; await i.decode(); return i }
 
-export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Who[]; width: Width; onClose(): void }) {
-  const run = useMemo(() => ({ ...given, sides: given.sides.map(withFile) }), [given])
-  const texts = useRef<HTMLDivElement>(null), got = useRef<Promise<Got>[] | null>(null)
-  const times = run.times, n = run.order.length, [drawn, setDrawn] = useState(0), [out, setOut] = useState<ReadonlySet<number>>(new Set())
+const whole = (run: Run): Run => ({ ...run, sides: run.sides.map(withFile) })
+/** An answer among all that are in the dialog. */
+const keyOf = (run: Run, at: number) => `${run.id}/${at}`
+const nameOf = (w: Who) => (w.hidden ? `Alias ${w.name}` : w.name)
+/** An alias with its answers that are in the picture. */
+interface Chosen extends Picked { who: Who }
+const isText = (run: Run, side: Side) => run.kind === "text" || (!!side.text.trim() && !codeOf(side.text, run.kind, false))
 
+export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Who[]; width: Width; onClose(): void }) {
+  const first = useMemo(() => whole(given), [given]), [more, setMore] = useState<Run[]>([]), [adds, setAdds] = useState(false), models = useCompare((s) => s.models)
+  const [picks, setPicks] = useState<ReadonlySet<string>>(() => new Set(given.sides.map((_, at) => keyOf(given, at))))
+  const texts = useRef<HTMLDivElement>(null), got = useRef(new Map<string, { text: string; picture: Promise<Got> }>()), life = useRef<AbortController | null>(null), [drawn, setDrawn] = useState<ReadonlySet<string>>(new Set())
+  // letters go on from one comparison to the next, so that no two of them are the same
+  const all = useMemo(() => {
+    let letters = first.hidden ? first.order.length : 0
+    return [{ run: first, whos }, ...more.map((run) => { const from = letters; if (run.hidden) letters += run.order.length; return { run, whos: whosOf(run, models ?? [], from) } })]
+  }, [first, whos, more, models])
+  const cards: Chosen[] = all.flatMap(({ run, whos }) => whos.map((who, place) => ({ run, who, place, ats: Array.from({ length: run.times }, (_, r) => sideAt(run, place, r)).filter((at) => picks.has(keyOf(run, at))) }))).filter((c) => c.ats.length)
+  const keys = cards.flatMap((c) => c.ats.map((at) => keyOf(c.run, at))), lead = cards[0].run, kind = first.kind, alone = cards.length === 1
+
+  // each is drawn once, when it is first wanted: another choice draws only what is new in it
   useEffect(() => {
-    const stop = new AbortController()
-    setDrawn(0)
-    got.current = run.sides.map((s) => picture(run, s, width, stop.signal).finally(() => { if (!stop.signal.aborted) setDrawn((n) => n + 1) }))
-    for (const p of got.current) p.catch(() => { /* closed before anybody asked for it */ })
-    return () => { stop.abort(new Error("closed")); got.current = null }
-  }, [run, width])
+    const stop = life.current = new AbortController(), had = got.current
+    return () => { stop.abort(new Error("closed")); had.clear(); setDrawn(new Set()) }
+  }, [width])
+  useEffect(() => {
+    const { signal } = life.current!
+    for (const c of cards) for (const at of c.ats) {
+      const key = keyOf(c.run, at), side = c.run.sides[at]
+      if (got.current.get(key)?.text === side.text) continue
+      const p = picture(c.run, side, width, signal).finally(() => { if (!signal.aborted) setDrawn((d) => new Set(d).add(key)) })
+      got.current.set(key, { text: side.text, picture: p }); p.catch(() => { /* closed before anybody asked for it */ })
+    }
+  }, [keys.join(" "), first, width])
 
   const make = async ({ shape, ground, canvas, signal }: Making) => {
-    const all = await Promise.all(got.current ?? [])
+    const shots = new Map(await Promise.all(keys.map(async (k) => [k, await got.current.get(k)!.picture] as const)))
     await Promise.all([...[400, 500, 600].map((w) => document.fonts.load(`${w} 40px Geist`)), languages()])
     await new Promise((r) => setTimeout(r, 60))          // the texts have their colours
     signal.throwIfAborted()
     let theme = document.documentElement.dataset.theme
-    const wants = run.order.map((_, i) => Array.from({ length: times }, (_, r) => sideAt(run, i, r)).filter((at) => !out.has(at))), letters = LETTERS[shape], edge = INSET / letters
-    const set = (at: number, w: number) => { const el = texts.current!.children[at] as HTMLElement; el.dataset.theme = theme; el.style.fontFamily = sans(run.sides[at].text); el.style.padding = `${edge}px`; el.style.width = `${w / letters}px`; return el }
-    const high = async (at: number, w: number) => { const g = all[at]; return g.text ? set(at, w).offsetHeight * letters : g.shown ? (g.shown.h / g.shown.w) * w : 0 }
-    const x = canvas.getContext("2d")!, ratio = run.kind === "svg" ? Math.max(...await Promise.all(wants.flat().map((at) => high(at, 1)))) || 1 : run.kind === "text" ? 0.9 : WINDOWS[width].h / WINDOWS[width].w
-    const said = saidOf(run, whos, wants), scale = run.hidden || !run.sides.some((s) => s.figures.tokens) ? 0 : scaleOf(run), seed = hash(run.prompt)
+    const letters = LETTERS[shape], edge = INSET / letters, shot = (c: Chosen, at: number) => shots.get(keyOf(c.run, at))!
+    const set = (c: Chosen, at: number, w: number) => { const el = texts.current!.querySelector<HTMLElement>(`[data-of="${keyOf(c.run, at)}"]`)!; el.dataset.theme = theme; el.style.fontFamily = sans(c.run.sides[at].text); el.style.padding = `${edge}px`; el.style.width = `${w / letters}px`; return el }
+    const high = async (c: Chosen, at: number, w: number) => { const g = shot(c, at); return g.text ? set(c, at, w).offsetHeight * letters : g.shown ? (g.shown.h / g.shown.w) * w : 0 }
+    const x = canvas.getContext("2d")!, ratio = kind === "svg" ? Math.max(...await Promise.all(cards.flatMap((c) => c.ats.map((at) => high(c, at, 1))))) || 1 : kind === "text" ? 0.9 : WINDOWS[width].h / WINDOWS[width].w
+    const said = saidOf(cards), seed = hash(lead.prompt)
     const plates = await Promise.all(said.cards.map(async (card, i): Promise<Plate> => {
-      const who = whos[i]
-      return { ...card, name: who.hidden ? `Alias ${who.name}` : who.name, colour: who.look ? COLOURS[partsOf(who.look)[1]] : "", avatar: who.look ? await avatarOf(who.look).then(loaded).catch(() => undefined) : undefined,
+      const c = cards[i], { who } = c
+      return { ...card, name: nameOf(who), colour: who.look ? COLOURS[partsOf(who.look)[1]] : "", avatar: who.look ? await avatarOf(who.look).then(loaded).catch(() => undefined) : undefined,
         outs: card.outs.map((told, k): Out => {
-          const at = wants[i][k], g = all[at], of = g.shown
-          return { ...told, shown: of, why: who.hidden && g.why === run.sides[at].why ? "It was not finished." : g.why, size: run.kind === "html" && of ? `${of.w} px` : run.kind === "svg" ? /viewBox\s*=\s*["']\s*\S+?[\s,]+\S+?[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(run.sides[at].text)?.slice(1).join(" × ") ?? "" : "" }
+          const side = c.run.sides[c.ats[k]], g = shot(c, c.ats[k]), of = g.shown
+          return { ...told, shown: of, why: who.hidden && g.why === side.why ? "It was not finished." : g.why, size: kind === "html" && of ? `${of.w} px` : kind === "svg" ? /viewBox\s*=\s*["']\s*\S+?[\s,]+\S+?[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(side.text)?.slice(1).join(" × ") ?? "" : "" }
         }) }
     }))
-    const about = `${{ text: "Text", html: "HTML", svg: "SVG" }[run.kind]}, ${n} aliases${times > 1 ? `, ${times} answers each` : ""}`
+    const runs = [...new Set(cards.map((c) => c.run))], times = Math.min(...runs.map((r) => r.times)), made = [...new Set(runs.map((r) => (r.model ?? "").split("/").at(-1)!))]
+    const about = [{ text: "Text", html: "HTML", svg: "SVG" }[kind], alone ? "" : `${cards.length} aliases`, alone ? (cards[0].ats.length > 1 ? `${cards[0].ats.length} answers` : "") : times > 1 && runs.every((r) => r.times === times) ? `${times} answers each` : "", runs.length > 1 ? `from ${runs.length} comparisons` : ""].filter(Boolean).join(", ")
     // a name that somebody gave it; without one the server has the beginning of the prompt there
-    const plain = (t: string) => t.replace(/[\s…]+/g, " ").trim(), title = plain(run.prompt).startsWith(plain(run.title)) ? "" : run.title
-    const d: Poster = { seed, title, about, prompt: run.prompt, kind: run.kind, same: said.same, measured: said.measured, model: (run.model ?? "").split("/").at(-1)!, at: run.at * 1000, plates, scale }
-    const p = await plan(x, d, shape, ratio, (i, k, w) => high(wants[i][k], w))
+    const plain = (t: string) => t.replace(/[\s…]+/g, " ").trim(), title = plain(lead.prompt).startsWith(plain(lead.title)) ? "" : lead.title
+    const d: Poster = { seed, title, about, prompt: lead.prompt, kind, same: said.same, measured: said.measured, model: made.length < 3 ? made.filter(Boolean).join(" and ") : "", at: Math.max(...runs.map((r) => r.at)) * 1000, plates, scale: said.scale }
+    const p = await plan(x, d, shape, ratio, (i, k, w) => high(cards[i], cards[i].ats[k], w))
     const size = Math.min(2, SIDE / p.h, Math.sqrt(AREA / (p.w * p.h))), spec = specOf(p, seed, plates.map((q) => q.colour), Math.min(size, Math.sqrt(GROUND / (p.w * p.h))))
     const { picture, style } = await paint(ground, spec, signal)
     theme = style.theme
     // the texts, in the letters and colours that they have there
-    for (const [i, q] of plates.entries()) for (const [k, o] of q.outs.entries()) if (all[wants[i][k]].text) {
-      const el = set(wants[i][k], p.places[i].outs[k].w), s = still(el), row = parseFloat(getComputedStyle(el).lineHeight) || 22
+    for (const [i, q] of plates.entries()) for (const [k, o] of q.outs.entries()) if (shot(cards[i], cards[i].ats[k]).text) {
+      const el = set(cards[i], cards[i].ats[k], p.places[i].outs[k].w), s = still(el), row = parseFloat(getComputedStyle(el).lineHeight) || 22
       o.shown = { image: await stillImage(s, true), w: s.w, h: s.h, lines: Math.round(s.h / row) }
     }
     signal.throwIfAborted()
     draw(canvas, d, p, picture, style, size)
   }
 
-  const file = `basalt-comparison-${run.prompt.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, "") || "picture"}.png`
+  const change = (run: Run, ats: number[]) => { const next = new Set(picks); for (const at of ats) if (!next.delete(keyOf(run, at))) next.add(keyOf(run, at)); setPicks(next) }
+  const full = cards.length >= MOST
   return (
     <>
-      <PictureDialog title="Share your comparison" alt={`The comparison as a picture: ${run.prompt}`} file={file} of={`${whos.map((w) => `${w.name}/${w.look}`).join(" ")} ${[...out].join(" ")}`} make={make} onClose={onClose}
-        shapes={[{ value: "wide", label: "Wide" }, { value: "tall", label: "Tall" }, { value: "full", label: run.kind === "text" ? "Whole text" : run.kind === "html" ? "Whole page" : "As tall as it needs" }]}
-        making={run.kind === "text" ? undefined : `${Math.min(drawn, run.sides.length)} of ${run.sides.length} answers drawn`} above={times > 1 ? (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm">
-            <span className="text-fg-3">Answers in it</span>
-            {whos.map((w, i) => (
-              <span key={i} role="group" aria-label={w.hidden ? `Alias ${w.name}` : w.name} className="flex items-center gap-1">
-                <span className="mr-1 text-fg-2">{w.hidden ? `Alias ${w.name}` : w.name}</span>
-                {Array.from({ length: times }, (_, r) => {
-                  const at = sideAt(run, i, r), on = !out.has(at), last = on && Array.from({ length: times }, (_, k) => sideAt(run, i, k)).filter((k) => !out.has(k)).length === 1
-                  return <button key={r} type="button" aria-pressed={on} disabled={last} title={last ? "One answer of each alias stays" : on ? "Leave it out" : "Take it in"} onClick={() => { const next = new Set(out); if (on) next.add(at); else next.delete(at); setOut(next) }}
-                    className={cn("num grid size-7 place-items-center rounded-md border", on ? "border-line-strong bg-raised font-semibold" : "border-line text-fg-3 line-through")}>{r + 1}</button>
-                })}
-              </span>
+      <PictureDialog title="Share your comparison" alt={`${alone ? "An answer" : "The comparison"} as a picture: ${lead.prompt}`} file={`basalt-${alone ? "answer" : "comparison"}-${slug(lead.prompt) || "picture"}.png`} of={`${cards.map((c) => `${c.who.name}/${c.who.look}`).join(" ")} ${keys.join(" ")}`} make={make} onClose={onClose}
+        shapes={[{ value: "wide", label: "Wide" }, { value: "tall", label: "Tall" }, { value: "full", label: kind === "text" ? "Whole text" : kind === "html" ? "Whole page" : "As tall as it needs" }]}
+        making={kind === "text" ? undefined : `${keys.filter((k) => drawn.has(k)).length} of ${keys.length} answers drawn`} above={(
+          <div className="flex max-h-32 shrink-0 flex-col gap-2 overflow-y-auto text-sm">
+            {all.map(({ run, whos }, k) => (
+              <div key={run.id} role="group" aria-label={k ? `From ${run.title}` : "Answers in it"} className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                <span className="max-w-60 truncate text-fg-3" title={k ? run.title : undefined}>{k ? run.title : "Answers in it"}</span>
+                {whos.map((who, place) => <Choice key={place} run={run} who={who} place={place} picks={picks} only={keys.length === 1} full={full} onChange={(ats) => change(run, ats)} />)}
+                {k ? <button type="button" aria-label={`Take out all of ${run.title}`} title="Take all of them out" disabled={cards.every((c) => c.run === run)} onClick={() => { setMore(more.filter((r) => r !== run)); setPicks(new Set([...picks].filter((p) => !p.startsWith(`${run.id}/`)))) }} className="grid size-7 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-40"><IconX className="size-4" /></button>
+                  : <Button size="sm" variant="ghost" onClick={() => setAdds(true)}><IconPlus />Add from another comparison</Button>}
+              </div>
             ))}
           </div>
-        ) : null} />
+        )} />
+      {adds ? <Add kind={kind} width={width} not={all.map((a) => a.run.id)} room={MOST - cards.length} onClose={() => setAdds(false)} onAdd={(run, ats) => { setMore([...more, whole(run)]); setPicks(new Set([...picks, ...ats.map((at) => keyOf(run, at))])); setAdds(false) }} /> : null}
       {/* The texts as they stand in the picture; seen by nobody here. Not in the dialog: it grows while it opens, and what is measured in it is too small then. */}
       {createPortal(
         <div ref={texts} aria-hidden="true" inert className="pointer-events-none fixed top-0 right-full">
-          {run.sides.map((s, at) => <div key={at} className="bg-transparent text-fg [&_button]:hidden! [&_div]:overflow-visible! [&_pre]:overflow-visible! [&_pre]:whitespace-pre-wrap! [&_code]:whitespace-pre-wrap!"><Markdown text={s.text} mend={false} /></div>)}
+          {cards.flatMap((c) => c.ats.filter((at) => isText(c.run, c.run.sides[at])).map((at) => <div key={keyOf(c.run, at)} data-of={keyOf(c.run, at)} className="bg-transparent text-fg [&_button]:hidden! [&_div]:overflow-visible! [&_pre]:overflow-visible! [&_pre]:whitespace-pre-wrap! [&_code]:whitespace-pre-wrap!"><Markdown text={c.run.sides[at].text} mend={false} /></div>))}
         </div>, document.body)}
     </>
+  )
+}
+
+/** An alias in the dialog: in the picture or not, and with several answers which of them. `only`: one answer is left in all. */
+function Choice({ run, who, place, picks, only, full, onChange }: { run: Run; who: Who; place: number; picks: ReadonlySet<string>; only: boolean; full: boolean; onChange(ats: number[]): void }) {
+  const ats = Array.from({ length: run.times }, (_, r) => sideAt(run, place, r)), ons = ats.map((at) => picks.has(keyOf(run, at))), some = ons.some(Boolean), name = nameOf(who)
+  const why = (on: boolean) => (on ? (only ? "One answer stays" : "Leave it out") : !some && full ? `There is room for ${MOST} aliases` : "Take it in"), off = (on: boolean) => (on ? only : !some && full)
+  const look = (on: boolean) => cn("h-7 rounded-md border transition-colors disabled:cursor-default", on ? "border-line-strong bg-raised font-medium" : "border-line text-fg-3 line-through enabled:hover:text-fg", !on && off(on) && "opacity-50")
+  const face = <>{who.look ? <Avatar look={who.look} size={18} /> : null}<span className="max-w-40 truncate">{name}</span></>
+  if (run.times === 1) return <button type="button" aria-pressed={some} disabled={off(some)} title={why(some)} onClick={() => onChange(ats)} className={cn(look(some), "flex items-center gap-1.5 px-2")}>{face}</button>
+  return (
+    <span role="group" aria-label={name} className="mr-1 flex items-center gap-1">
+      <span className={cn("mr-0.5 flex items-center gap-1.5", some ? "text-fg-2" : "text-fg-3")}>{face}</span>
+      {ats.map((at, r) => <button key={r} type="button" aria-label={`Answer ${r + 1}`} aria-pressed={ons[r]} disabled={off(ons[r])} title={why(ons[r])} onClick={() => onChange([at])} className={cn(look(ons[r]), "num w-7")}>{r + 1}</button>)}
+    </span>
   )
 }

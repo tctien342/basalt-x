@@ -88,7 +88,7 @@ export const SAID_MAX = 4000
 const line = (t: string, most = 160) => (t.length > most ? `${t.slice(0, most)}…` : t)
 /** What is known to be wrong with a page or drawing, as it is told to its alias: what the server's check found, and what went wrong in this browser with the code round it. "" when nothing is. */
 export function reportOf(check: Check | null, here: { text: string; lines: number[] } | undefined, code: string): string {
-  const out = (check?.errors ?? []).map((e) => `${e.text}${e.line === null ? "" : ` (line ${e.line}${e.source ? `: ${e.source}` : ""})`}`), bare = (t: string) => t.replace(/^Uncaught\s+|\s*\(line \d+\)$/g, "").trim()
+  const out = (check?.errors ?? []).map((e) => [`${e.text}${e.line === null ? "" : ` (line ${e.line}${e.source ? `: ${e.source}` : ""})`}`, ...(e.stack ?? []).slice(1, 5).map(([by, at]) => `called from ${by ? `${by}, ` : ""}line ${at}`)].join("\n")), bare = (t: string) => t.replace(/^Uncaught\s+|\s*\(line \d+\)$/g, "").trim()
   if (here && !check?.errors.some((e) => bare(e.text) === bare(here.text))) {
     const rows = code.trimStart().split("\n"), [at, ...calls] = here.lines.filter((n) => n <= rows.length)
     out.push([`When it runs in a browser: ${line(here.text.trim(), 500)}`,

@@ -11,15 +11,12 @@ import { tried } from "@/components/ui/failure"
 import { Switch } from "@/components/ui/fields"
 import { Empty, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
-import { baseOf, modelLooks } from "@/features/chat/store"
 import { Pop } from "@/features/chat/send-while"
 import type { Width } from "@/features/chat/live-page"
-import { lookOf } from "@/lib/avatar"
-import { aliasName } from "@/lib/format"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
-import { Column, Head, type Who } from "./Column"
+import { Column, Head, whosOf, type Who } from "./Column"
 import { Composer, Strip } from "./Composer"
-import { codeOf, EXAMPLES, isOpen, isOver, letter, levelName, measuredOn, scaleOf, sideAt, tallyOf, withFile, type Run } from "./domain"
+import { codeOf, EXAMPLES, isOpen, isOver, measuredOn, scaleOf, sideAt, tallyOf, withFile, type Run } from "./domain"
 import { Large, type At } from "./Large"
 import { createTogether, Together, type View } from "./Output"
 import { Line, Lists, QueueList } from "./Lists"
@@ -86,10 +83,7 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
   const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [large, setLarge] = useState<At | null>(null), [shares, setShares] = useState(false), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
   useNoGround()
   useEffect(() => { scrolls.turn(together) }, [scrolls, together])
-  const whos = useMemo<Who[]>(() => {
-    const looks = modelLooks(models ?? []), base = baseOf(models ?? [])
-    return run.order.map((at, place) => { const c = run.columns[at]; return run.hidden ? { name: letter(place), level: "", hidden: true, place } : { name: aliasName(c.model, base), look: c.avatar || lookOf(looks, c.model), level: c.effort ? levelName(c.effort) : "", hidden: false, place } })
-  }, [models, run.order, run.hidden, run.columns])
+  const whos = useMemo<Who[]>(() => whosOf(run, models ?? []), [models, run.order, run.hidden, run.columns])
   const over = run.sides.every((s) => isOver(s.state)), n = run.order.length, times = run.times, scale = scaleOf(run), [chosen, setRound] = useState<"all" | number>(() => (matchMedia("(max-width: 47.99rem)").matches ? 0 : "all")), round = times === 1 ? 0 : chosen
   // kept as they are while it goes on, so that only a column with news is drawn anew
   const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), mend: (place: number, round: number, said: string) => compare.mend(place, round, said), large: (place: number, round: number) => setLarge({ place, round }) }), [])

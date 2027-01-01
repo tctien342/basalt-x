@@ -28,7 +28,7 @@ export interface Queue { setting?: Setting; paused: boolean; running: Row | null
 /** Its answers that are over. */
 export const ended = (r: Row): number => r.counts.done + r.counts.failed + r.counts.stopped
 /** What was found wrong, as facts. Its words come from the model's page. */
-export interface Fault { kind: "none" | "cut" | "form" | "script" | "outside" | "empty" | "endless"; text: string; line: number | null; source: string | null }
+export interface Fault { kind: "none" | "cut" | "form" | "script" | "outside" | "empty" | "endless"; text: string; line: number | null; source: string | null; /** From where it was called, the innermost first. */ stack?: [string, number][] }
 /** `browser`: it was run in one; else only its text was looked at. */
 export interface Check { /** Null: nothing was found, but not all of it could be tried. */ sound: boolean | null; browser: boolean; /** What it uses that the checker cannot try, "WebGL"; no fault of the answer. */ gaps: string[]; errors: Fault[]; /** Seen, but no faults: "asks for a font from the internet; ..." */ notes: string[] }
 interface Counts { prompt_tokens: number | null; /** thinking and answer together. */ tokens: number | null; thinking_tokens: number | null; answer_tokens: number | null }
