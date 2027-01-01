@@ -171,6 +171,9 @@ class Measured(Scripted):
         c = self.over(ident)
         self.assertEqual((asked, [b["model"] for b in self.httpd.asked]), ([1, 2, 3], ["a", "a", "b"]))
         self.assertEqual([(a["try"], a["speed"]["rate"]) for a in c["answers"]], [(2, 100.0), (1, 50.0)])
+        texts.append(HTML.format("better"))
+        self.center.mend(ident, 0, "It is too dark.")           # by hand too: alone at the engine, and not measured
+        self.assertEqual([(a["try"], a["speed"]["rate"]) for a in self.over(ident)["answers"]], [(3, 100.0), (1, 50.0)])
         self.center.again(ident, 0)
         self.assertIsNone(self.center.get(ident)["answers"][0]["speed"])
 

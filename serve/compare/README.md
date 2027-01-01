@@ -8,6 +8,7 @@ Comparisons: two to six aliases answer one prompt, on the server and one compari
 - `center.py`: `Center`, the queue on one thread and each answer under way on a thread of its own. An answer is a chat request to the server's own port, marked as a background call (`serve/background.py`, `Call.share`): with `share` it runs beside requests and gives its slot up when one waits, with `pause` it stands still for every request. With the order `measured` it runs alone (below). Its text is saved every two seconds while it comes. `events` compares what a watcher has with what there is, so there is no list of events to keep.
 - `check.py`: whether an HTML or SVG answer is sound, and what the alias is told when it is not. The text is always looked at (`html_errors`, `svg_errors`; the XML opens no entity and loads nothing). When the server has a browser, `in_browser.py` runs with it inside the sandbox (`BrowserSandbox` in `serve/sandbox.py`: no network, own user, 2 CPUs behind everything else, 1.5 GiB, 60 s, one at a time) and is ended after the check.
 - `patch.py`: a retry is asked for changes only, blocks of SEARCH and REPLACE, and they are put into the file of the try before. White space at line ends and one common indent are forgiven, nothing else is guessed; a block that does not fit is left out and counted (`left_out`). When none fits, or the file is still faulty and something was left out, the whole file is asked for once more, in the same try.
+- `mend.py`: what a reader says is wrong with an answer, as plain text, and the words to the alias (`Center.mend`).
 - `gaps.py`, `gaps.json`: what the browser has not. After an error that is not certain the page is opened a second time with a script that notes what it really touches of these things. If it touches one, the error is not held against the answer: it is "not fully checked". A name that only stands in the source, or in a function that does not run, excuses nothing.
 
 `Center.followers` are called when the setting or the pause changes, and `Center.measures` says that speeds are being measured: the backgrounds keep to the same rules by them.
@@ -38,6 +39,7 @@ Times (`at`, `started`, `ended`) are seconds since 1970 (float), for order and h
     POST /v1/comparisons/<id>/set                             {"title": "…"} -> the whole comparison
     POST /v1/comparisons/<id>/delete                          {} -> {"id": "…", "deleted": true}; stops it first; its files go too
     POST /v1/comparisons/<id>/answers/<n>/stop | /again       {} -> the whole comparison (n = the answer's `n`)
+    POST /v1/comparisons/<id>/answers/<n>/mend                {"said": "…"} -> the whole comparison: one try more, asked for by hand (see "Mending by hand")
     GET  /v1/comparisons/queue                                QUEUE = {"paused": false, "setting": SETTING, "running": ROW|null, "waiting": [ROW in order]}
     POST /v1/comparisons/queue/pause | /resume | /skip        {} -> QUEUE
     GET  /v1/comparisons/setting                              SETTING; POST {"when_busy"?, "limit"?} -> SETTING: what all comparisons do while another request runs (below)
@@ -96,9 +98,11 @@ In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 4821
     {"n": 0, "column": 0, "repeat": 1, "seed": 42,
      "state": "writing",            // waiting | reading | writing | checking | paused | done | stopped | failed
      "why": null,                   // of paused: "hand" | "request"; of failed: "faulty" (it was checked and is not sound) | "engine" (it could not be asked); else null
-     "try": 1,                      // 1 = the first, 2 = the first retry, …; retries used = try - 1. `try` > 1 with waiting, reading or writing is "Mending, <try - 1> of <asked.retries>"
+     "try": 1,                      // 1 = the first, 2 = the first retry, …; retries used = try - 1. `try` > 1 with waiting, reading or writing is "Mending, <try - 1> of <retries, or asked.retries when that is null>"
      "check": null,                 // CHECK of this try, once it was checked; always null for text
      "earlier": [],                 // the tries before this one, the oldest first: [{"try", "seed", "by", "patch", "places", "thinking", "text", "finish", "figures", "check"}]
+     "said": null,                  // what a reader said was wrong, when this try was asked for by hand; the rows of `earlier` have it too
+     "retries": null,               // once it was mended by hand: how many retries this answer may have, in the place of asked.retries
      "by": null, "patch": "", "places": null,      // how it was mended: see "Mending by a patch"
      "total": null,                 // once done or faulty: {"tokens", "thinking_tokens", "answer_tokens"} of all tries together = what the alias spent. The first try's: `earlier[0].figures`, or `figures` when try is 1
      "thinking": "…", "text": "…",  // these, finish, figures and check are the present or last try's
@@ -141,6 +145,15 @@ A retry is asked for changes only and the server puts them into the file of the 
 - An alias that gives the whole file at once in place of changes: `by` "file", `patch` "". Its words came as `patch` until then, so an `answer` event with `cleared: true` and the same `try` comes, and after it everything once more as `text`.
 - Asked anew ("restart", "dropped", "skipped"), such a try begins again with the patch. Stopped while a patch is written, `text` is ""; the file of the try before is in the last row of `earlier`.
 - The rows of `earlier` have `by`, `patch` and `places` too.
+
+### Mending by hand
+
+`POST …/answers/<n>/mend` gives an html or svg answer that is over one try more, also when it was sound or has used all its retries, and after a restart. It goes on from the file that is there, as a retry does (a patch, else the whole file), and the
+tries before it stay in `earlier`. One call is one try: `retries` becomes `try` - 1, so it is not sent back once more when it is still faulty. An answer that was stopped while a retry had no file yet begins that retry again.
+
+- `said` (at most 4,000 characters, control characters are taken out) is all the alias is told of what is wrong; its lines are quoted as a report, as they may be words of the page. Empty or left out: the errors of `check` are told, and without any it is a 400.
+- 409, and nothing is changed: it is being written, it is a text, there is no file, its alias is not served, or another model is in use.
+- With the order `measured` it waits until the engine is free and runs alone as every other answer does; the speed stays that of the first try.
 
 The form of a patch, any number of these:
 

@@ -6,7 +6,7 @@ OpenAI and Anthropic protocol adapters format responses and report the requested
 
 `lora.py` is the LoRA library's API (`GET /v1/lora`, `POST /v1/lora/check`, `POST /v1/lora/<id>/update|load|unload|set|remove`, `POST /v1/lora/add`; `serve/engine/lora_library.py`, the console's LoRA tab; `GET /v1/lora/aliases` also says what an alias's `defaults.context` may be now, `context_choices`, the engine's loop guard now, `loop_guard`, and why an alias is `refused`; `set` with other `bits` answers 202 with the `convert` operation). The handler requires the API key and the console's own origin for the POSTs; 404 without a registry or for an unknown adapter, 409 while another operation runs or when the registry or the engine refuses (a `remove` also lists `aliases`), 503 without the engine or with no seat to free.
 
-`comparisons.py` is the comparisons' API (`/v1/comparisons`: list, start, queue, one with its live events and files, pause, move, stop, again, delete, the setting for all; `serve/compare/`), guarded as `/v1/benchmarks`. `events` and `file` are sent by the handler itself, everything else is JSON.
+`comparisons.py` is the comparisons' API (`/v1/comparisons`: list, start, queue, one with its live events and files, pause, move, stop, again, mend, delete, the setting for all; `serve/compare/`), guarded as `/v1/benchmarks`. `events` and `file` are sent by the handler itself, everything else is JSON.
 
 `grounds.py` is the API of the backgrounds of their shared picture (`/v1/grounds`: list, write one, change by words, save, back to a version, what the page saw, stop, delete; `serve/grounds/`), guarded the same.
 

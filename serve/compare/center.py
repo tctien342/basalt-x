@@ -12,6 +12,7 @@ from pathlib import Path
 
 from serve import ROOT
 from serve.compare import check as checks
+from serve.compare import mend as mends
 from serve.compare import patch as patches
 from serve.compare import spec as specs
 from serve.compare.ask import Refused, Trouble, stream
@@ -136,6 +137,8 @@ class Center:
         """How this try is asked for: as changes, unless there is no file that could take them."""
         if not a["earlier"]:
             return None
+        if a["earlier"][-1]["check"] is None:           # it was stopped, and somebody has it mended
+            return "patch" if a["earlier"][-1]["finish"] == "stop" else "file"
         return "file" if {"none", "cut", "empty"}.intersection(e["kind"] for e in a["earlier"][-1]["check"]["errors"]) else "patch"
 
     def _clear(self, live: Live, a: dict) -> None:
@@ -291,7 +294,7 @@ class Center:
             every = [(column, repeat) for repeat in range(1, spec["repeats"] + 1) for column in range(len(spec["aliases"]))]
             for column, repeat in sorted(every) if spec["order"] == "measured" else every:
                 answers.append({"n": len(answers), "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
-                                "by": None, "patch": "", "places": None, "left_out": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None})
+                                "by": None, "patch": "", "places": None, "left_out": None, "said": None, "retries": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None})
             made.append((head, answers, parts))
         try:
             with self.cv:
@@ -482,17 +485,46 @@ class Center:
             if a["state"] not in OVER:
                 raise Conflict("it is not over")
             first = live.head["asked"]["seed"]
-            a.update(earlier=[], anew=None, changed=[], started=None, state="waiting", seed=None if first is None else first + a["repeat"] - 1)
+            a.update(earlier=[], anew=None, changed=[], started=None, said=None, retries=None, state="waiting", seed=None if first is None else first + a["repeat"] - 1)
             a["try"] = 1
             live.failed.pop(n, None)
-            self._clear(live, a)
-            self._save(live, a)
-            if live not in self.queue:
-                live.head.update(state="queued", ended=None)
-                self.queue.insert(1 if self.running is not None else 0, live)
-                self._save(live)
-                self._order()
-            self.cv.notify_all()
+            self._once_more(live, a)
+
+    def _once_more(self, live: Live, a: dict) -> None:
+        """An answer that was over is written again: its comparison is next in the queue."""
+        self._clear(live, a)
+        self._save(live, a)
+        if live not in self.queue:
+            live.head.update(state="queued", ended=None)
+            self.queue.insert(1 if self.running is not None else 0, live)
+            self._save(live)
+            self._order()
+        self.cv.notify_all()
+
+    def mend(self, ident: str, n: int, said) -> None:
+        """One try more at an answer that is over, from the file that is there. `said`: what is wrong with it, all that the alias is told; "": what the check found."""
+        said = mends.cleaned(said)
+        with self.cv:
+            live = self._live(ident)
+            a = self._one(live, n)
+            model, text = live.head["columns"][a["column"]]["model"], a["text"].strip()
+            if a["state"] not in OVER:
+                raise Conflict("it is not over")
+            if live.head["kind"] == "text":
+                raise Conflict("only a page or a drawing can be mended")
+            if not text and not a["earlier"]:
+                raise Conflict("there is no file that could be mended; it can be run again")
+            if not self._mine(live):
+                raise Conflict(f"{live.head['base']} wrote it, and another model is in use now")
+            if why := self.served(model):
+                raise Conflict(f"{model}: {why}")
+            if not said and not ((a if text else a["earlier"][-1])["check"] or {}).get("errors"):
+                raise Invalid({"said": "say what is wrong: the check found nothing"})
+            if text:                                # else it was stopped before it had a file, and that try begins again
+                self._next_try(a)
+            a.update(said=said or None, retries=a["try"] - 1, anew=None, changed=[], state="waiting")
+            live.failed.pop(n, None)
+            self._once_more(live, a)
 
     def delete(self, ident: str) -> None:
         with self.cv:
@@ -614,18 +646,23 @@ class Center:
                 del live.runs[a["n"]]
             self.cv.notify_all()
 
+    @staticmethod
+    def _next_try(a: dict) -> None:
+        a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "by", "patch", "places", "left_out", "said", "thinking", "text", "finish", "figures", "check")}]
+        a["try"] += 1
+        a["seed"] = None if a["seed"] is None else a["seed"] + SEED_STEP
+        a["said"] = None
+
     def _judge(self, live: Live, a: dict, got: dict) -> None:
         if a["left_out"] and got["sound"] is False:       # what did not fit may be what was missing: the whole file, in the same try
             a.update(by="file", thinking=a["thinking"] and a["thinking"] + "\n\n", text="", places=None, left_out=None, finish=None, state="waiting")
             live.lives[a["n"]] += 1
             return self._save(live, a)
         a["check"] = got
-        retries = live.head["asked"]["retries"]
+        retries = live.head["asked"]["retries"] if a["retries"] is None else a["retries"]
         faulty = got["sound"] is False                 # None: not fully checked, which is nobody's fault
         if faulty and a["try"] <= retries:
-            a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "by", "patch", "places", "left_out", "thinking", "text", "finish", "figures", "check")}]
-            a["try"] += 1
-            a["seed"] = None if a["seed"] is None else a["seed"] + SEED_STEP
+            self._next_try(a)
             self._clear(live, a)
             a["state"] = "waiting"
         else:
@@ -656,7 +693,7 @@ class Center:
         messages = [{"role": "user", "content": [*parts, {"type": "text", "text": prompt}] if parts else prompt}]
         if a["earlier"]:
             last = a["earlier"][-1]
-            messages += [{"role": "assistant", "content": last["text"]}, {"role": "user", "content": checks.mending(last["check"], patches.HOW if a["by"] == "patch" else checks.WHOLE)}]
+            messages += [{"role": "assistant", "content": last["text"]}, {"role": "user", "content": mends.told(a["said"], last["check"], patches.HOW if a["by"] == "patch" else checks.WHOLE)}]
         effort = column["effort"] or defaults.get("reasoning_effort")
         return {"model": column["model"], "messages": messages, "stream": True, "stream_options": {"include_usage": True}, "tool_choice": "none", **sampling,
                 **({"seed": a["seed"]} if a["seed"] is not None else {}), **({"reasoning_effort": effort} if effort else {})}

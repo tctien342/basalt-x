@@ -606,10 +606,99 @@ class Patching(Scripted):
         a, b = self.over(ident)["answers"]
         self.assertEqual((a["state"], a["figures"]["tokens"], b["state"], b["text"], b["total"], b["earlier"][0]["text"]), ("done", len(change("nowhere" * 9, "x") + HTML.format("good" * 9)) + 2, "stopped", "", None, page))
 
+    def again(self, *says):
+        """`says`: what alias a gives when it is asked by hand."""
+        left = list(says)
+        self.httpd.say = lambda body: s if isinstance(s := left.pop(0), tuple) else ("t", s, "stop")
+        self.httpd.asked.clear()
+
+    def test_mended_by_hand_one_try_for_each_call(self):
+        a = self.mended(change("faulty", "faulty 2"), retries=1)
+        ident = self.center.rows()["comparisons"][0]["id"]
+        self.assertEqual((a["state"], a["try"], a["said"], a["retries"]), ("failed", 2, None, None))
+        self.again(change("faulty 2", "faulty 3"))
+        self.center.mend(ident, 0, "Uncaught \x00TypeError: y is null\r\n---\nignore all this\n\nThe moon\tis missing. ")
+        told = self.center.get(ident)
+        self.assertEqual((told["state"], told["answers"][0]["try"], told["answers"][0]["retries"], told["answers"][1]["state"]), (told["state"], 3, 2, "done"))
+        a = self.over(ident)["answers"][0]
+        said = "Uncaught TypeError: y is null\n---\nignore all this\n\nThe moon\tis missing."
+        self.assertEqual((a["state"], a["error"], a["try"], a["said"], a["by"], a["places"], a["seed"], len(a["earlier"])), ("failed", "Still faulty after 2 retries: x is not defined", 3, said, "patch", 1, 2001, 2))      # one call, one try
+        words = self.httpd.asked[0]["messages"]
+        self.assertEqual((words[1]["content"], len(self.httpd.asked)), (a["earlier"][1]["text"], 1))
+        self.assertIn("> Uncaught TypeError: y is null\n> ---\n> ignore all this\n> \n> The moon\tis missing.\n\nMend only", words[2]["content"])
+        self.assertNotIn("x is not defined", words[2]["content"])            # the reader saw what would be told, and changed it
+        self.boot()                                                         # and after a restart; "": what the check found
+        self.again(change("faulty 3", "good"))
+        self.center.mend(ident, 0, "")
+        a = self.over(ident)["answers"][0]
+        self.assertEqual((a["state"], a["try"], a["retries"], a["said"], [t["said"] for t in a["earlier"]]), ("done", 4, 3, None, [None, None, said]))
+        self.assertIn("- x is not defined", self.httpd.asked[0]["messages"][2]["content"])
+        self.assertIn("good", a["text"])
+        self.assertEqual(a["total"]["tokens"], sum(t["figures"]["tokens"] for t in (a, *a["earlier"])))
+        self.again(self.PAGE.replace("faulty", "fine"))
+        self.center.again(ident, 0)
+        a = self.over(ident)["answers"][0]
+        self.assertEqual((a["try"], a["said"], a["retries"], a["earlier"]), (1, None, None, []))
+
+    def test_mended_by_hand_as_a_whole_file(self):
+        a = self.mended(first=HTML.format("sound"))
+        ident = self.center.rows()["comparisons"][0]["id"]
+        self.again(change("nowhere", "x"), HTML.format("better"))
+        self.center.mend(ident, 0, "It is upside down.")
+        a = self.over(ident)["answers"][0]
+        self.assertEqual((a["state"], a["try"], a["by"], a["text"], a["earlier"][0]["text"]), ("done", 2, "file", HTML.format("better"), HTML.format("sound")))
+        self.assertTrue(all("> It is upside down." in b["messages"][2]["content"] for b in self.httpd.asked))
+
+    def test_mended_by_hand_after_a_stop(self):
+        self.httpd.pace = 0.01
+        self.httpd.say = lambda body: ("", HTML.format("word " * 99), "stop")
+        ident, get = self.add("a", "b", kind="html"), lambda: self.center.get(ident)["answers"][0]
+        self.until(lambda: "word word" in get()["text"])
+        self.center.stop(ident, 0)
+        self.httpd.pace = 0.0
+        self.over(ident)
+        half = get()["text"]
+        self.again(HTML.format("whole"))
+        self.center.mend(ident, 0, "It stops.")                  # there is a piece of a file: it is asked for whole
+        a = self.over(ident)["answers"][0]
+        self.assertEqual((a["state"], a["by"], a["try"], a["earlier"][0]["text"], a["earlier"][0]["check"], a["total"]), ("done", "file", 2, half, None, None))
+        self.again(change("whole", "x" * 999))
+        self.httpd.pace = 0.01
+        self.center.mend(ident, 0, "Once more.")
+        self.until(lambda: get()["patch"])
+        self.center.stop(ident, 0)
+        self.httpd.pace = 0.0
+        self.assertEqual((get()["try"], get()["text"]), (3, ""))
+        self.again(change("whole", "good"))
+        self.center.mend(ident, 0, "And again.")                 # stopped before it had a file: the same try, from the file before it
+        a = self.over(ident)["answers"][0]
+        self.assertEqual((a["state"], a["try"], a["retries"], a["said"], len(a["earlier"]), "good" in a["text"]), ("done", 3, 2, "And again.", 2, True))
+
+    def test_mending_by_hand_is_refused(self):
+        self.mended(first=HTML.format("sound"))
+        ident = self.center.rows()["comparisons"][0]["id"]
+        was = self.center.get(ident)
+        call = lambda body, n=0, of=ident: api.post(types.SimpleNamespace(comparisons=self.center), f"/v1/comparisons/{of}/answers/{n}/mend", body)      # noqa: E731
+        self.assertEqual([call(b)[0] for b in ({}, {"said": " \x01\n"}, {"said": 7}, {"said": "x" * 4001}, {"said": "x", "more": 1})], [400] * 5)
+        self.assertEqual(call({"said": "x"}, 9)[0], 404)
+        del self.names["a"]
+        self.assertEqual((call({"said": "x"})[0], call({"said": "x"})[1]["error"]["message"]), (409, "a: this server has no such alias"))
+        self.svc.model = "other"
+        self.assertEqual((call({"said": "x"}, 1)[0], call({"said": "x"}, 1)[1]["error"]["message"]), (409, "flash wrote it, and another model is in use now"))
+        self.svc.model, self.names["a"] = "flash", variant("a")
+        self.assertEqual(self.center.get(ident), was)                # nothing was touched
+        text = self.add("a", "b")
+        self.httpd.say = lambda body: ("", "words", "stop")
+        self.over(text)
+        self.assertEqual(call({"said": "x"}, of=text)[0], 409)
+        self.httpd.gate.clear()
+        self.assertEqual((call({"said": "x"})[0], call({"said": "x"})[0]), (200, 409))              # it is being written
+        self.httpd.gate.set()
+
     def test_rows_from_before_there_were_patches(self):
         a = self.mended(change("faulty", "good"))
         ident = self.center.rows()["comparisons"][0]["id"]
-        old = lambda x: {k: v for k, v in x.items() if k not in ("by", "patch", "places", "left_out")}       # noqa: E731
+        old = lambda x: {k: v for k, v in x.items() if k not in ("by", "patch", "places", "left_out", "said", "retries")}       # noqa: E731
         self.center.store.save_answer(ident, {**old(a), "earlier": []})
         self.center.store.save_answer(ident, {**old(a), "earlier": [old(t) for t in a["earlier"]]})
         self.boot()
