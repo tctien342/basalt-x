@@ -6,6 +6,8 @@
 export const RUN = { pack: "Flash-Next NVFP4-DQ8", engine: "1a", date: "1 Jan 2027" }
 
 export type Optimisation = "list" | "list-code" | "list-code-reads-all" | "auto" | "needed" | "fast" | "faster" | "copies-drafts" | "copies-all" | "copies-prompt" | "performance" | "prior-light" | "prior-medium" | "prior-strong" | "looped"
+/** The one run of "Prefer experts on the cards": a test build of that release with the setting in it, 1 Jan 2027. */
+const PRIOR_RUN = "Performance in the same run: about 31% faster with four, KL divergence 0.015. A small run on a test build (n49-prior): two sets of four chats, each twice, and seven texts with one chat, English and code."
 export const MEASURED: Record<Optimisation, string | null> = {
   list: null,             // every list but Coding, and every number of experts but 128 to 512
   "list-code": "no sure gain in speed found while writing. Code stays close (about 97% of the next words are the full model's), Vietnamese breaks (about half).",
@@ -18,9 +20,9 @@ export const MEASURED: Record<Optimisation, string | null> = {
   "copies-all": "no gain in speed found, with one chat or with four. A chat that runs alone uses none. About 99% of the next words are the full model's.",
   "copies-prompt": "a new prompt of about 150 tokens is read in about 13% less time. At 400 to 2,600 tokens no gain was found.",
   performance: "about 8% faster with one chat, about 25 to 45% with four. About 97% of the next words are the full model's. With several chats it is quicker and closer than Fast, with one about as quick.",
-  "prior-light": null,
-  "prior-medium": null,
-  "prior-strong": null,
+  "prior-light": `no gain in speed found with one chat, about 11% faster with four. About 98% of the next words are the full model's, KL divergence 0.006. ${PRIOR_RUN}`,
+  "prior-medium": `no gain in speed found with one chat, about 26% faster with four. About 96% of the next words are the full model's, KL divergence 0.010. ${PRIOR_RUN}`,
+  "prior-strong": `no gain in speed found with one chat, about 33% faster with four. About 95% of the next words are the full model's, KL divergence 0.021. ${PRIOR_RUN}`,
   looped: null,
 }
 

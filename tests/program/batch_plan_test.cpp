@@ -855,6 +855,17 @@ int run_batch_plan_test() {
         held.prior = 3;
         check(held.rows(false, false, false) == (2 | 3 << 2) && held.rows(true, false, false) == 0 && held.rows(false, true, false) == 0 && held.rows(false, false, true) == 0, "a route prior goes with the mode and rests where it does");
         check(held.written() == 2 && QualityRows{.prior = 1}.written() == 2 && QualityRows{}.written() == 0, "... and its cells are as far from the model as performance's");
+        bool whole = true;
+        for (int m = 0; m < 3; ++m)
+            for (int p = 0; p < 4; ++p)
+                for (const int adaptk : {0, 16, 42, 74}) {
+                    const QualityRows q{.mode = m, .prior = p};
+                    const int said = q.rows(false, false, false);
+                    whole = whole && (said & 3) == m && said >> 2 == p && q.written() >= m && (p == 0 ? q.written() == m : q.written() == 2);
+                    using S = basalt::core::SessionState;
+                    whole = whole && (S::left_out_of(adaptk, adaptk >= 64, m, false, true, true, false, true, false) & S::kLeftPrior) == 0;
+                }
+        check(whole, "a prior and a mode say both, in every mix, and neither hides the other");
         QualityRows none{2};
         none.read(open, 6);
         none.wrote(-1);

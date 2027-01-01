@@ -82,6 +82,33 @@ class Request(unittest.TestCase):
         svc.request_ctx.model = "q"
         self.assertNotIn("prior", wire({}))
 
+    def test_expert_prior_goes_with_every_other_setting(self):
+        from itertools import product
+
+        from serve.engine.process_batch import match_words
+        svc = self.service()
+        svc.engine.info.update(modes=1, missed_q2=1)
+        digests = {None: "", "ab": " experts=ab", "keep256:128:512": " expkeep=256:128:512"}                     # all experts, a list, Auto
+        kinds = {None: "", 16: " adaptk=16", "fast": " adaptk=42", "faster": " adaptk=74"}
+        for (digest, listed), (k, adapt), mode, copies, adapters in product(digests.items(), kinds.items(), (None, "performance"), ("off", "all"), ([], ["cyber"])):
+            others = {key: v for key, v in (("adaptive_k", k), ("quality_mode", mode), ("missed_q2", copies if copies != "off" else None)) if v is not None}
+            lines = {}
+            for prior in (None, "off", "light", "medium", "strong"):
+                defaults = {**others, **({"expert_prior": prior} if prior else {})}
+                svc.lora_plan = lora.parse_plan({"cyber": {"kind": "lora", "path": "c"}}, {"q": [], "q-x": {"adapters": adapters, "defaults": defaults}})
+                svc.request_ctx.model = "q-x"
+                sampling = {**svc.missed_q2(svc.with_defaults({}), {}), **({"_experts": digest} if digest else {})}
+                lines[prior] = svc.engine.sampling_keys(sampling)
+                self.assertTrue(match_words(sampling, " lora=1").startswith(" lora=1"))
+                self.assertEqual(" prior=" in match_words(sampling, ""), prior not in (None, "off"))
+                self.assertEqual(lora.variants(svc.lora_plan, svc.engine.info, {"cyber": True}, False)["q-x"].adapters, tuple(adapters))
+            plain = (" qmode=2" if mode else "") + listed + adapt + (" q2miss=2" if copies == "all" else "")
+            self.assertTrue(lines[None].endswith(plain) and "prior" not in lines[None], lines[None])              # as before there was a prior
+            self.assertEqual(lines["off"], lines[None])
+            for n, prior in enumerate(("light", "medium", "strong"), 1):
+                self.assertEqual(lines[prior].replace(f" prior={n}", ""), lines[None])
+                self.assertEqual(lines[prior].count(" prior="), 1)
+
     def test_expert_reads_is_the_requests_then_the_aliass(self):
         svc = self.service()
         svc.lora_plan = lora.parse_plan({}, {"q": [], "q-all": {"adapters": [], "defaults": {"expert_reads": "full"}}})

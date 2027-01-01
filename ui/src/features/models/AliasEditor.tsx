@@ -395,7 +395,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               {data.modes ? (
                 <div className="grid gap-3">
                   <Explained art={<PriorArt swapped={{ off: 0, light: 1, medium: 2, strong: 4 }[prior]} />}>
-                    {prior === "off" ? "A word's ten experts are the ones that weigh most. Those that no graphics card holds are computed by the CPU, and the reply waits for it." : "Where the CPU would compute an expert, one on a graphics card that weighs nearly as much answers instead. A word still hears ten."} It rests at max thinking, in tool calls and JSON and in a looped reply. Beside Faster it has next to nothing to do: Faster leaves those experts out already.
+                    {prior === "off" ? "A word's ten experts are the ones that weigh most. Those that no graphics card holds are computed by the CPU, and the reply waits for it." : "Where the CPU would compute an expert, one on a graphics card that weighs nearly as much answers instead. A word still hears ten."} Max thinking, tool calls, JSON and looped replies are written without it, and so are other chats while a looped one writes beside them. It goes with every other setting. Performance and Faster save partly the same work, though: in a simulation the two together were hardly faster than one, and what each changes in the reply can add up. On the cards that is not measured.
                   </Explained>
                   <ExpertPrior value={prior} onChange={(v) => {
                     const { expert_prior: _, ...rest } = draft.defaults

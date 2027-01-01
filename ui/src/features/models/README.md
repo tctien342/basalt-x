@@ -33,7 +33,7 @@ Marking an adapter live asks one question when it has a testing alias of its own
 
 The Model tab: `thinking_switch` (a switch, shown when `/v1/aliases` says `thinking_switch: true`; only `off` is stored), `expert_mode` (`ExpertMode.tsx`; the bounds of `auto-<least>-<most>` are two selects; below a fixed list a switch for `expert_reads: full`, which goes when another kind is picked), `adaptive_k` (`AdaptiveK`: always ten, as needed with a limit of 10 to 16, `fast`, `faster`, in a table with what was measured for each; a new measurement changes `COUNTS` and `COUNT_NOTES` together) and `missed_q2` (`MissedExperts`, disabled unless the server's list says `missed_q2`: the engine has the 2-bit copies) and `prompt_mode` (`PromptMode`, how short prompts are read; disabled likewise), each with its picture in `Art.tsx`. They live in the draft's `defaults` and are left out when off.
 
-`expert_prior` (`ExpertPrior` in `ExpertMode.tsx`, shown on an engine with quality modes): off, light, medium, strong; `off` is not stored. Its figures are in `measured.ts` like all others, null until they are measured.
+`expert_prior` (`ExpertPrior` in `ExpertMode.tsx`, shown on an engine with quality modes): off, light, medium, strong; `off` is not stored. Its figures are in `measured.ts` like all others, with the run they come from. No other setting locks or hides it.
 
 `loop_guard` (`LoopGuard.tsx`, Model tab): what happens to a reply that repeats itself, as the engine (not stored), `observe` or `off`. The engine's own mode comes as `loop_guard` of `/v1/lora/aliases`; when it is lower, the field says so, and without it there is no control.
 
