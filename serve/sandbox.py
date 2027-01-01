@@ -58,6 +58,16 @@ def _first_to_go():
         f.write("1000")
 
 
+def _second_threads():
+    """The CPUs this process may use that are not the first thread of their core; none where a core has one thread."""
+    out = set()
+    for cpu in os.sched_getaffinity(0):
+        with contextlib.suppress(OSError, ValueError), open(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") as f:
+            if int(re.match(r"\d+", f.read())[0]) != cpu:
+                out.add(cpu)
+    return out
+
+
 def _text(b):
     return bytes(b).decode("utf-8", errors="replace")
 
@@ -101,7 +111,7 @@ class Sandbox:
             return f"venv {self.venv} missing (run tools/sandbox/install.sh)"
         self.stand_in_null = not stat.S_ISCHR(os.stat("/dev/null").st_mode)
         scope = ["systemd-run", "--scope", "--quiet", "--collect", *(["-p", f"MemoryMax={self.mem_mib + self.tmp_mib}M"] if self.mem_mib else []),
-                 "-p", "MemorySwapMax=0", *(["-p", f"CPUQuota={100 * self.cpus:.0f}%"] if self.cpus else []), "-p", f"TasksMax={self.tasks}", *(["-p", "CPUWeight=1"] if self.background else []), "--"]
+                 "-p", "MemorySwapMax=0", *(["-p", f"CPUQuota={100 * self.cpus:.0f}%"] if self.cpus else []), "-p", f"TasksMax={self.tasks}", *(["-p", "CPUWeight=1"] if self.background else []), *self._ends(), "--"]
         self.confinement, self._prefix = "none", []
         if shutil.which("systemd-run"):
             try:
@@ -116,6 +126,10 @@ class Sandbox:
         if not r["ok"] or r["stdout"].strip() != "2":
             return "trial run failed: " + (r["error"] or r["stderr"] or "no output").strip()[:150]
         return None
+
+    def _ends(self):
+        """More options for the scope."""
+        return []
 
     @staticmethod
     def _host_env():
@@ -339,11 +353,24 @@ class NetSandbox(Sandbox):
 
 
 class BrowserSandbox(Sandbox):
-    """The jail with the browser of `folder` (serve/compare/check.py) in it and no network. Memory is the scope's alone, as in NetSandbox."""
+    """The jail with the browser of `folder` (serve/compare/check.py) in it and no network. Memory is the scope's alone, as in NetSandbox. It works only when a CPU has nothing else to
+    do, and on the second threads of the cores: the engine's expert pool keeps to the first ones. The scope ends by itself soon after `wall_s`, whatever became of the caller."""
     tasks, folder, there = 512, "", "/opt/browser"      # `there`: where the jail has it
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.second = _second_threads()
 
     def _more(self):
         python, env, more = super()._more()
         return python, env, [*more, "--ro-bind-try", "/etc/fonts", "/etc/fonts", "--ro-bind", self.folder, self.there]
 
-    _limits = NetSandbox._limits
+    def _ends(self):
+        return ["-p", f"RuntimeMaxSec={self.wall_s + 10:.0f}", "-p", "TimeoutStopSec=2"] if self.wall_s else []
+
+    def _limits(self):
+        NetSandbox._limits(self)
+        with contextlib.suppress(OSError, AttributeError):
+            os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+            if len(self.second) >= (self.cpus or 1):
+                os.sched_setaffinity(0, self.second)

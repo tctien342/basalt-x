@@ -13,16 +13,17 @@ from pathlib import Path
 
 from serve.compare.gaps import Gaps
 
-BROWSER = "/opt/basalt-browser/lightpanda"        # or chrome-headless-shell, which has no gaps: anything that speaks CDP
+BROWSERS = ("/opt/basalt-browser/chrome-headless-shell/chrome-headless-shell", "/opt/basalt-browser/lightpanda")       # the first one that is there
 ERRORS, TEXT_MAX, SOURCE_MAX = 10, 300, 200         # the words come from the model's page
 FILE_MAX = 1_000_000                                # characters; more is not looked at
 DEEP = 500                                          # elements inside one another
-WALL_S, MEM_MIB = 60, 1536
+WALL_S, MEM_MIB = 60, 1536                          # the memory of all its processes together
 
 _HTML = re.compile(r"\s*(?:<!doctype\s+html|<\?xml|<!--|<[a-z][\w-]*[\s>/])", re.I)
 _SVG = re.compile(r"\s*(?:<!doctype\s+svg|<\?xml|<!--|<svg[\s>/])", re.I)
 _FENCE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 _LENGTH = re.compile(r"\s*\+?(\d*\.?\d+(?:e[+-]?\d+)?)\s*(?:px|pt|pc|em|rem|ex|ch|mm|cm|in|q|vw|vh|vmin|vmax|%)?\s*$", re.I)
+_DEVICE = re.compile(r"NotFoundError: Requested device not found|NotAllowedError: Permission (?:denied|dismissed)")       # the jail has no camera, and nobody to ask for it
 _CSS = re.compile(r"""/\*.*?(?:\*/|\Z)|(?P<face>@font-face\b)|(?P<end>\})|(?:@import\s+(?:url\(\s*)?|url\(\s*)(?:"(?P<a>(?:\\.|[^"\\])*)(?:"|\\?\Z)|'(?P<b>(?:\\.|[^'\\])*)(?:'|\\?\Z)|(?P<c>[^'")\s;]*))|"(?:\\.|[^"\\])*(?:"|\\?\Z)|'(?:\\.|[^'\\])*(?:'|\\?\Z)""", re.S | re.I)      # a string is one piece: what looks like an address in it is none
 _FONT = re.compile(r"(?:https?:)?//(?:fonts\.(?:googleapis|gstatic|cdnfonts)\.com|fonts\.bunny\.net|use\.typekit\.net|p\.typekit\.net|api\.fontshare\.com)/|[^?#]*\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)", re.I)
 FONT = "asks for a font from the internet; without it another one is shown"
@@ -36,11 +37,12 @@ def _clean(text, most: int) -> str:
     return text if len(text) <= most else text[:most - 1] + "…"
 
 
-def error(kind: str, text: str, line: int | None = None, lines: list[str] | None = None, column: int = 0) -> dict:
-    """`column`: a file may be one long line; then `source` is what stands around it."""
+def error(kind: str, text: str, line: int | None = None, lines: list[str] | None = None, column: int = 0, stack=()) -> dict:
+    """`column`: a file may be one long line; then `source` is what stands around it. `stack`: [[function, line], ...] of a script, the innermost first; "stack" is there when something called it."""
     there = line is not None and lines is not None and 1 <= line <= len(lines)
     source = lines[line - 1] if there else ""
-    return {"kind": kind, "text": _clean(text, TEXT_MAX), "line": line if there else None, "source": _clean(source[max(0, column - SOURCE_MAX // 2) if len(source) > SOURCE_MAX else 0:], SOURCE_MAX) if there else None}
+    return {"kind": kind, "text": _clean(text, TEXT_MAX), "line": line if there else None, "source": _clean(source[max(0, column - SOURCE_MAX // 2) if len(source) > SOURCE_MAX else 0:], SOURCE_MAX) if there else None,
+            **({"stack": [[_clean(name, 60), at] for name, at in stack]} if len(stack) > 1 else {})}
 
 
 def file_of(answer: str, kind: str) -> tuple[str | None, bool]:
@@ -228,10 +230,17 @@ def svg_errors(text: str, lines: list[str]) -> list[dict]:
     return errors
 
 
-class Checker:
-    """`browser`: the program (BROWSER). It is looked for at each check, so that one that was put there later is used at once. `sandbox`: serve.sandbox.BrowserSandbox, made at the first need."""
+def remarks(seen: dict) -> list[str]:
+    """What is no fault for sure, for people."""
+    say = {"lost": "A WebGL context was lost while the page was looked at", "few": "Only its first 3D pictures were looked at: they take long without a graphics card", "plain": "Where a canvas stands there is one plain colour only"}
+    return [*([f"console: {seen['notes']} items"] if seen["notes"] else []), *(_clean(f"console.error: {text}" + (f" (line {line})" if line else ""), TEXT_MAX) for text, line in seen.get("said", ())),
+            *(_clean(say.get(r, r), TEXT_MAX) for r in seen.get("remarks", ()))]
 
-    def __init__(self, venv: str | None, browser: str = BROWSER):
+
+class Checker:
+    """`browser`: the program, else the first of BROWSERS. It is looked for at each check, so that one that was put there later is used at once. `sandbox`: serve.sandbox.BrowserSandbox, made at the first need."""
+
+    def __init__(self, venv: str | None, browser: str | None = None):
         self.venv, self.browser, self.sandbox = venv, browser, None
         self.gaps = Gaps()
 
@@ -262,24 +271,35 @@ class Checker:
             touched = again["touched"]
         found, gaps = self.judge(seen, touched, lines)
         errors = _once(errors + found)
-        return end(errors, True, () if errors else gaps, [f"console: {seen['notes']} items"] if seen["notes"] else [])
+        return end(errors, True, () if errors else gaps, remarks(seen))
 
     def judge(self, seen: dict, touched: list[str], lines: list[str]) -> tuple[list[dict], list[str]]:
         """(the errors that are certain, what the page `touched` that this browser has not, when that may be the reason of another one)"""
         used = lambda layout: self.gaps.words(touched, layout)      # noqa: E731
         certain, gaps = [e for a in seen["asks"] if (e := asks_for(a)) and e["kind"] != "font"], []
+        lacks = seen.get("lacks", [])                                            # of the shell, which says itself what it was asked for in vain
         for e in seen["errors"]:
+            if len(code := e.get("code", "").strip()) > 5 and len(at := [i for i, line in enumerate(lines, 1) if code in line]) == 1:      # a shader's line that stands in the page once
+                e = {**e, "line": at[0]}
+            if e.get("limit"):                                                   # of the software that draws here; a card may have room
+                gaps.append("WebGL")
+                continue
+            if not e["compile"] and (lacks or _DEVICE.search(e["text"])):
+                gaps += lacks or ["a camera or microphone"]
+                continue
             # a call that a number refused (DOMException, RangeError) may have got that number from the layout
             if not e["compile"] and (excuse := used(not re.search(r"\b(?:ReferenceError|TypeError): (?!Failed to)", e["text"]))):
                 gaps += excuse
             else:
-                certain.append(error("script", e["text"], e["line"], lines, e["column"]))
+                certain.append(error("script", e["text"], e["line"], lines, e["column"], e.get("stack", ())))
+        if seen.get("slow"):
+            gaps.append("3D drawing that is too slow without a graphics card" if seen["slow"] == "drawing" else "background scripts that take all the time")
         if seen["hangs"]:
             if excuse := used(layout=True):
                 gaps += excuse
             else:
-                certain.append(error("endless", "The page hangs: it works on and on and does not answer"))
-        elif seen["empty"] and not certain and not gaps:
+                certain.append(error("endless", "The page hangs: it works on and on and does not answer", *(where[0][1:] if (where := seen.get("where")) else (None,)), lines, 0, where or ()))
+        elif seen["empty"] and not seen.get("slow") and not certain and not gaps:
             if excuse := used(layout=True):
                 gaps += excuse
             else:
@@ -288,12 +308,13 @@ class Checker:
 
     def run(self, text: str, kind: str, stop=None, watch: str | None = None) -> dict | None:
         """What in_browser.py says, with the script `watch` before the page's own; None: it could not look."""
-        if not self.venv or not os.access(self.browser, os.X_OK):
+        found = next((b for b in ([self.browser] if self.browser else BROWSERS) if os.access(b, os.X_OK)), None)
+        if not self.venv or not found:
             return None
         from serve.sandbox import BrowserSandbox
         if self.sandbox is None:
             self.sandbox = BrowserSandbox(self.venv, cpu_s=float("inf"), wall_s=WALL_S, mem_mib=MEM_MIB, tmp_mib=256, concurrency=1, wait_s=float("inf"), stdout_cap=1 << 20, max_code=1 << 20, cpus=2, background=True)
-        program = os.path.realpath(self.browser)
+        program = os.path.realpath(found)
         self.sandbox.folder = os.path.dirname(program)
         if self.sandbox.problem():
             return None
@@ -315,7 +336,7 @@ def mending(check: dict, how: str = WHOLE) -> str:
     """What the alias is told, the same words for every alias."""
     rows = []
     for e in check["errors"]:
-        rows.append(f"- {e['text']}" + (f" (line {e['line']}: {e['source']})" if e["line"] else ""))
+        rows.append(f"- {e['text']}" + (f" (line {e['line']}: {e['source']})" if e["line"] else "") + ("; called from " + ", ".join(f"{name} (line {at})" if name else f"line {at}" for name, at in e["stack"][1:]) if e.get("stack") else ""))
     return MEND.format("\n".join(rows), how)
 
 
