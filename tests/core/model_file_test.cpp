@@ -292,6 +292,20 @@ int main() {
         check(hc_fp8_find("w", 4, 8) == nullptr, "failed hc_fp8_read clears previous table entries");
     }
 
+    std::printf("8b. another pack's block drafter\n");
+    {
+        const std::string own = write_model(d.path / "own.basalt", {{"meta", "{\"dflash2\":{\"v\":1},\"k\":2}"}, {"dflash2", "own"}});
+        const std::string other = write_model(d.path / "other.basalt", {{"meta", "{\"dflash2\":{\"v\":7}}"}, {"dflash2", "other!"}});
+        const std::string none = write_model(d.path / "none.basalt", {{"meta", "{}"}});
+        ModelFile m2;
+        std::string e;
+        check(m2.open(own, e) && m2.load_meta(e), "the model opens: " + e);
+        check(!m2.take_drafter(none, e) && m2.range("dflash2").bytes == 3, "a pack without a drafter is refused, the own one stays");
+        std::vector<uint8_t> got;
+        check(m2.take_drafter(other, e) && m2.read("dflash2", got, e) && std::string(got.begin(), got.end()) == "other!", "the other's section: " + e);
+        check(m2.meta().get("dflash2")->get("v")->num() == 7 && m2.meta().get("k")->num() == 2, "the other's record, the rest of the meta as it was");
+    }
+
     std::printf("9. a pack in parts\n");
     {
         const fs::path pd = d.path / "parts";

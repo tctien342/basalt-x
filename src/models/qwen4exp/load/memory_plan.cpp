@@ -371,6 +371,7 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
     std::string err;
     const auto refuse = [&k](const std::string& why) { k.reason = "qwen4exp: " + why; };
     if (!k.mf.open(path, err) || !k.mf.load_meta(err) || !k.mf.register_gguf_view(err)) return refuse(err);
+    if (!o.drafter_pack.empty() && !k.mf.take_drafter(o.drafter_pack, err)) return refuse("--drafter-pack: " + err);
     core::model_sources(k.mf, k.srcs);
     core::ModelGeometry& g = k.g;
     try {

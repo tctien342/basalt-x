@@ -36,6 +36,9 @@ void sort_small(int* v, int n, Less less) {
 // card: its windows then wait on host or peer expert work, so a row one slot adds delays every slot of the round. With
 // every expert resident, and in a lone slot's rounds, the threshold stays its own.
 constexpr float kPartialResidencyBatchScale = 1.4f;
+// The same for a block drafter's slots, over kBlockKeep (Session::own_window), a factor found with every expert resident.
+// Agnes on two cards and the CPU, four slots, 2027-01-02: see docs/models/agnes-31-pro.md.
+constexpr float kPartialResidencyBlockScale = 2.8f;
 }  // namespace
 
 bool Session::experts_all_resident() const {
@@ -453,6 +456,8 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
         int64_t ps[MR];
         int nd = 0;
         static const bool check = basalt::core::exp_flag("dflash2_batch_check", 0) != 0;
+        const float bscale = experts_all_resident() ? 1.0f : kPartialResidencyBlockScale;
+        for (int i = 0; i < count; ++i) ss[i]->batch_scale_ = bscale;
         basalt::kernels::CandidateDraw dr_cfg[MR];
         int checked_n = 0;
         for (int ci = 0; ci < count; ++ci) {
@@ -543,7 +548,6 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
         }
         return {};
     }
-    // Only MTP uses the residency adjustment. Block drafters keep their own window rule.
     const bool resident = experts_all_resident();
     const float bscale = resident ? 1.0f : kPartialResidencyBatchScale;
     for (int i = 0; i < count; ++i) ss[i]->batch_scale_ = bscale;

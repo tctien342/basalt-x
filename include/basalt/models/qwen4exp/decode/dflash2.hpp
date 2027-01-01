@@ -166,6 +166,8 @@ public:
     bool on() const { return w_ != nullptr; }
     const Dflash2Config& config() const { return c_; }
     int drafts() const { return c_.block - 1; }
+    /// The rows a head without the fast top-k scores in one pass: every batch slot's drafts.
+    static int head_rows(const Dflash2Config& c, int slots) { return std::min(std::max(slots, 1), pass_slots(c.block)) * (c.block - 1); }
 
     /// The taps: [tap_rows(lane)][targets][n_embd] device-accessible fp32, one set a lane: lane 0 the windows' (the serving
     /// thread's drafts; a window's rows), lane 1 the prompt reads' (kTapRows rows of a chunk; a read may run beside other

@@ -116,6 +116,9 @@ public:
     bool load_meta(std::string& err);
     const Json& meta() const { return meta_; }
 
+    /// After load_meta: `path`'s `dflash2` section and meta.dflash2 stand in place of this pack's own.
+    bool take_drafter(const std::string& path, std::string& err);
+
     /// After load_meta: makes `GgufFile(path())` serve meta.gguf_kv and the tensors of the `gguf` section (read from the
     /// part that holds it).
     bool register_gguf_view(std::string& err) const;

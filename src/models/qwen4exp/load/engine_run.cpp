@@ -41,6 +41,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         if (!model_file.open(o.model, merr) || !model_file.load_meta(merr) || !model_file.register_gguf_view(merr)) {
             return fatal_start_error("--model: " + merr);
         }
+        if (!o.drafter_pack.empty() && !model_file.take_drafter(o.drafter_pack, merr)) return fatal_start_error("--drafter-pack: " + merr);
         basalt::core::model_sources(model_file, srcs);
         // the source tensors (embedding, PLE table, native projections, head) are served through the GGUF view of the file
         o.native_shards = {o.model};

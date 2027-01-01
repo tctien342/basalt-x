@@ -456,6 +456,18 @@ bool ModelFile::load_meta(std::string& err) {
     return true;
 }
 
+bool ModelFile::take_drafter(const std::string& path, std::string& err) {
+    ModelFile from;
+    if (!from.open(path, err) || !from.load_meta(err)) return false;
+    const Section* s = from.find("dflash2");
+    const Json* record = from.meta().get("dflash2");
+    if (s == nullptr || s->bytes == 0 || record == nullptr) { err = path + " has no dflash2 section and record"; return false; }
+    std::erase_if(sections_, [](const Section& own) { return own.name == "dflash2"; });
+    sections_.push_back(*s);
+    meta_.members["dflash2"] = *record;
+    return true;
+}
+
 namespace {
 
 MetaValue meta_value(const Json& j) {
