@@ -13,6 +13,7 @@
 
 #include "basalt/core/ram_load.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 
 #include <algorithm>
@@ -81,11 +82,13 @@ public:
     int64_t experts() const { return all_; }
     size_t copy_bytes() const { return slot_bytes_; }
     /// The copy, or null.  Valid until the next `window`.
+    /// Where (layer, expert) is in the tables: in the row the layer uses (ExpertLayout::row).
+    size_t at(int64_t layer, int64_t expert) const { return (size_t) (basalt::kernels::cpu::expert_layout().row(layer) * n_expert_ + expert); }
     const uint8_t* find(int64_t layer, int64_t expert) const {
-        const int32_t s = map_[(size_t) (layer * n_expert_ + expert)];
+        const int32_t s = map_[at(layer, expert)];
         return s < 0 ? nullptr : base_ + (size_t) s * slot_bytes_;
     }
-    void want(int64_t layer, int64_t expert) { heat_[(size_t) (layer * n_expert_ + expert)] += unit_; asked_ = true; }
+    void want(int64_t layer, int64_t expert) { heat_[at(layer, expert)] += unit_; asked_ = true; }
     const basalt::kernels::cpu::NativeFmt& fmt(int64_t layer) const { return fmt_[(size_t) layer]; }
 
     Stats stats() const;   ///< any thread, no lock; `moving` is read first: false says the other figures are final
@@ -197,7 +200,7 @@ public:
     bool linked(const uint8_t* copy) const { return copy < q_.linked_.load(std::memory_order_acquire); }   ///< page-locked: a card may read it
     const basalt::kernels::cpu::NativeFmt& fmt(int64_t layer) const { return q_.fmt(layer); }
     /// An expert no card holds, and whether its copy served it.
-    void missed(int64_t layer, int64_t expert, bool used) { wants_.push_back((int32_t) (layer * q_.n_expert_ + expert)); used_ += used; }
+    void missed(int64_t layer, int64_t expert, bool used) { wants_.push_back((int32_t) q_.at(layer, expert)); used_ += used; }
     uint64_t missed() const { return wants_.size(); }
     uint64_t used() const { return used_; }
 

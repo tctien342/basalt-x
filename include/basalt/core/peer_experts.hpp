@@ -140,12 +140,14 @@ public:
     bool valid() const { return device_ >= 0; }
     int device() const { return device_; }
 
+    /// Where (layer, expert) is in the residency table: in the row the layer uses (ExpertLayout::row).
+    size_t at(int64_t layer, int64_t expert) const { return (size_t) (basalt::kernels::cpu::expert_layout().row(layer) * n_expert_ + expert); }
     /// Whether the peer holds (layer, expert) right now.
-    bool has(int64_t layer, int64_t expert) const { return res_[(size_t) (layer * n_expert_ + expert)] >= 0; }
+    bool has(int64_t layer, int64_t expert) const { return res_[at(layer, expert)] >= 0; }
 
     /// The device address of (layer, expert)'s blob on the peer, or null when it is not resident.
     const uint8_t* slot_ptr(int64_t layer, int64_t expert) {
-        const int32_t sl = res_[(size_t) (layer * n_expert_ + expert)];
+        const int32_t sl = res_[at(layer, expert)];
         return sl >= 0 ? cache_.device_slot(sl) : nullptr;
     }
     /// DEC_MOE: the residency table ([n_layers * n_expert] slot or -1) and a slot's device address.

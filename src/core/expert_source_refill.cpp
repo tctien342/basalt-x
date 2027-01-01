@@ -141,6 +141,7 @@ bool FileExpertSource::refill_complement(std::string& err) {
     for (size_t i = 0; i < complement_offsets_.size(); ++i) {
         if (complement_offsets_[i] == kNoComplement || complement_offsets_[i] >= complement_bytes_) continue;
         const int64_t layer = (int64_t) (i / (size_t) n_expert_), expert = (int64_t) (i % (size_t) n_expert_);
+        if (basalt::kernels::cpu::expert_layout().row(layer) != layer) continue;   // (read with its row)
         LoadItem it;
         it.off = file_off_ + blob_off_at(layer, expert);
         it.bytes = blob_bytes_at(layer, expert);

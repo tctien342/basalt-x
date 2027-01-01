@@ -32,7 +32,7 @@ void Prefill::Run::Chunk::Experts::Group::cpu_select() {
         std::vector<std::pair<int32_t, int32_t>> cand;   // (rows, expert)
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             const int32_t c = m.cnt[(size_t) e];
-            if (c == 0 || (m.cache && m.cache->slot_of(l, e) >= 0) || (!on_peer.empty() && on_peer[(size_t) e]) ||
+            if (c == 0 || (m.cache && m.slot_of(l, e) >= 0) || (!on_peer.empty() && on_peer[(size_t) e]) ||
                 (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e)))
                 continue;
             ++n_stream;
@@ -64,13 +64,13 @@ void Prefill::Run::Chunk::Experts::Group::split_misses_by_cost() {
     std::vector<MissedExpert> misses;
     for (int32_t e = 0; e < E; ++e) {
         const int32_t c = m.cnt[(size_t) e];
-        if (c == 0 || (!on_peer.empty() && on_peer[(size_t) e]) || (m.host_res && m.host_res[(size_t) (l * E + e)] >= 0) ||
+        if (c == 0 || (!on_peer.empty() && on_peer[(size_t) e]) || (m.host_res && m.host_res[m.at(l, e)] >= 0) ||
             (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e)) ||
             copied_ahead(e))
             continue;
         int fd = -1;
         uint64_t fo = 0;
-        const bool pinned = m.src->pinned(l, e), lent = m.cache && m.cache->slot_of(l, e) >= 0;
+        const bool pinned = m.src->pinned(l, e), lent = m.cache && m.slot_of(l, e) >= 0;
         const uint8_t* const copy = copy_of(e);
         const bool linked = copy != nullptr && chunk.link_takes(l, copy);   // (else the links bring the pack's expert)
         misses.push_back({c, e, copy != nullptr || (!lent && (pinned || !m.src->file_extent(l, e, fd, fo))), pinned || linked, copy != nullptr,

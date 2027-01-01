@@ -253,7 +253,7 @@ int token_path(Context& context) {
                              (double) released / (1024.0 * 1024.0 * 1024.0));
             int64_t pf = 0;
             for (size_t i = 0; i < host_res.size(); ++i)
-                if (host_res[i] == basalt::core::kNotResident) {
+                if (const int64_t l = (int64_t) i / g.n_expert; host_res[i] == basalt::core::kNotResident && basalt::kernels::cpu::expert_layout().row(l) == l) {
                     srcp->prefetch((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
                     ++pf;
                 }

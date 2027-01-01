@@ -566,8 +566,9 @@ bool FileExpertSource::copy_blob(int64_t layer, int64_t expert, uint8_t* dst) {
 }
 
 bool FileExpertSource::file_extent(int64_t layer, int64_t expert, int& fd, uint64_t& offset) const {
+    if (mapped_blob(layer, expert) == nullptr || fd_ < 0) return false;
+    layer = basalt::kernels::cpu::expert_layout().row(layer);
     const uint8_t* b = mapped_blob(layer, expert);
-    if (b == nullptr || fd_ < 0) return false;
     const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     // a blob held in RAM (the complement, or a staged exchange) is not read from the file
     if (complement_ready_ && (complement_offsets_[index] != kNoComplement || (!override_.empty() && override_[index] != nullptr)))
@@ -616,6 +617,7 @@ const uint8_t* FileExpertSource::host_at(uint64_t off, uint64_t bytes) const {
 
 const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
     if (base_ == nullptr || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return nullptr;
+    layer = basalt::kernels::cpu::expert_layout().row(layer);
     const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     const uint64_t bytes = blob_bytes_at(layer, expert);
     const uint8_t* result = nullptr;
@@ -689,13 +691,14 @@ void FileExpertSource::advise_cpu(int64_t layer, const int32_t* ids, int64_t n) 
     {
         std::lock_guard<std::mutex> g(w.mu);
         if (w.q.size() + (size_t) n > AdviseWorker::kMaxQueued) return;
-        for (int64_t i = 0; i < n; ++i) w.q.emplace_back((int32_t) layer, ids[i]);
+        for (int64_t i = 0; i < n; ++i) w.q.emplace_back((int32_t) basalt::kernels::cpu::expert_layout().row(layer), ids[i]);
     }
     w.cv.notify_one();
 }
 
 bool FileExpertSource::pinned(int64_t layer, int64_t expert) const {
     if (!complement_ready_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return false;
+    layer = basalt::kernels::cpu::expert_layout().row(layer);
     const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     if (index >= complement_offsets_.size() || complement_offsets_[index] == kNoComplement) return false;
     const uint64_t bytes = blob_bytes_at(layer, expert);
@@ -712,6 +715,7 @@ bool FileExpertSource::pinned(int64_t layer, int64_t expert) const {
 
 const char* FileExpertSource::blob_where(int64_t layer, int64_t expert) const {
     if (!complement_ready_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return "no RAM places";
+    layer = basalt::kernels::cpu::expert_layout().row(layer);
     const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     const uint64_t off = index < complement_offsets_.size() ? complement_offsets_[index] : kNoComplement;
     if (off == kNoComplement) {
@@ -732,6 +736,7 @@ const char* FileExpertSource::blob_where(int64_t layer, int64_t expert) const {
 
 const uint8_t* FileExpertSource::device_alias(int64_t layer, int64_t expert) const {
     if (!pinned(layer, expert)) return nullptr;
+    layer = basalt::kernels::cpu::expert_layout().row(layer);
     const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     const uint64_t off = complement_offsets_[index];
     if (off < complement_bytes_ && complement_device_ == nullptr) return nullptr;

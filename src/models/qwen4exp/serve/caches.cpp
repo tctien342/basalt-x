@@ -39,6 +39,7 @@ std::string Engine::reset_profile() {
     if (!swaps_land()) return "an expert swap failed";
 
     profile_loaded = shipped;
+    rank_rows(shipped, g.n_layers, g.n_expert);
     weigh_ranking(shipped, layer_demand_);
     if (o.peer_device >= 1 && o.peer_devices.size() == 1 && o.gpus.given.size() == 2) {
         size_t at = 0, fill = 0;

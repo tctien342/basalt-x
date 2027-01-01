@@ -40,10 +40,18 @@ void Engine::save_profile(const char* why) {
         basalt::log::warn("basalt serve", "the n-gram table's rows were not saved: %s", e.c_str());
     if (heat.empty()) return;
     if (!drive.d.heat_counts.empty()) fold_heat_counts(heat, drive.d.heat_counts);   // --exp heat_only
-    const std::vector<uint8_t> resident = profile_reset ? std::vector<uint8_t>{} :
+    std::vector<uint8_t> resident = profile_reset ? std::vector<uint8_t>{} :
         profile_residency(g.n_expert, host_res, pending, xq_stage, xq, xq_copy_ok,
                           loan_return_.state.entries, loan_return_.state.published);
-    const auto ranked = basalt::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
+    // the file ranks every layer's experts, those of a layer that uses another's row as that row's: it serves an engine that shares none too
+    std::vector<double> hot = heat;
+    if (const auto& lay = basalt::kernels::cpu::expert_layout(); lay.shared())
+        for (size_t i = 0; i < hot.size(); ++i) {
+            const size_t at = (size_t) (lay.row((int64_t) i / g.n_expert) * g.n_expert) + i % (size_t) g.n_expert;
+            hot[i] = heat[at];
+            if (i < resident.size()) resident[i] = resident[at];
+        }
+    const auto ranked = basalt::core::rank_learned_profile(g.n_layers, g.n_expert, resident, hot,
                                                            profile_loaded);
     if (basalt::core::write_expert_profile(o.expert_profile_save, o.model, g.n_layers, g.n_expert, ranked, e))
         basalt::log::info("basalt serve", "expert profile saved to %s (%s)", o.expert_profile_save.c_str(),

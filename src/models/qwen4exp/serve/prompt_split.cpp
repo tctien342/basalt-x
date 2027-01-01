@@ -149,8 +149,10 @@ bool PromptRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         // the stage's experts in the tier: its layers' that kept their slots
         const std::vector<int32_t>& r = st.tier->residency();
         std::fill(st.res.begin(), st.res.end(), basalt::core::kNotResident);
-        std::copy(r.begin() + (std::ptrdiff_t) (st.l0 * rt_.g.n_expert), r.begin() + (std::ptrdiff_t) (st.l1 * rt_.g.n_expert),
-                  st.res.begin() + (std::ptrdiff_t) (st.l0 * rt_.g.n_expert));
+        for (int64_t l = st.l0; l < st.l1; ++l) {
+            const std::ptrdiff_t at = (std::ptrdiff_t) (basalt::kernels::cpu::expert_layout().row(l) * rt_.g.n_expert);
+            std::copy_n(r.begin() + at, rt_.g.n_expert, st.res.begin() + at);
+        }
         if (cudaMemcpyAsync(w_at, st.image, (size_t) st.image_bytes, cudaMemcpyHostToDevice, st.stream) !=
             cudaSuccess) {
             e = std::string("prompt split: the weights' upload: ") + cudaGetErrorString(cudaGetLastError());

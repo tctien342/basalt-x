@@ -72,12 +72,17 @@ uint64_t complement_fingerprint(const std::string& path, uint64_t file_off, uint
 
 bool FileExpertSource::plan_cache_complement(
     LoadPlan& load_plan, const ExpertCache& cache, std::string& err, bool pin,
-    const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs, int64_t lend_from_slot,
+    const std::vector<std::pair<int32_t, int32_t>>& held_elsewhere, int64_t lend_from_slot,
     uint64_t headroom_bytes, uint64_t budget_bytes, const std::vector<std::pair<int32_t, int32_t>>* rank,
     bool allow_empty, bool peer_start, const std::vector<int64_t>* victim_quota,
     int64_t prompt_lend_from, int64_t prompt_lend_hi) {
     err.clear();
     complement_reserved_.clear();   // a failed plan's marks must not leak into a quota-free retry
+    // a layer that uses another's row (ExpertLayout::row) gets no places of its own
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    std::vector<std::pair<int32_t, int32_t>> additional_gpu_pairs = held_elsewhere;
+    for (int64_t l = 0; lay.shared() && l < n_layers_; ++l)
+        for (int64_t e = 0; lay.row(l) != l && e < n_expert_; ++e) additional_gpu_pairs.emplace_back((int32_t) l, (int32_t) e);
     const uint64_t ram_res = platform::ram_reserve();
     headroom_bytes = std::max(headroom_bytes, ram_res);   // never lock into the reserve
     const uint64_t extra_headroom = headroom_bytes - ram_res;
@@ -411,6 +416,11 @@ bool FileExpertSource::plan_cache_complement(
     // (pin_landed_complement), so the RAM it holds grows with the pass instead of being held for the whole of it.
     complement_shared_.close();
     RamAllocation allocation;
+    if (lay.shared() && pin && node_share_ > 0) {   // a copy that holds all the others holds these too: whoever reads it by its places finds them
+        std::vector<uint64_t> all = offsets;
+        for (size_t i = 0; i < all.size(); ++i) all[i] = offsets[(size_t) (lay.row((int64_t) i / n_expert_) * n_expert_) + i % (size_t) n_expert_];
+        if (std::find(all.begin(), all.end(), kNoComplement) == all.end()) offsets = std::move(all);
+    }
     // every expert here, on base pages by node: nothing will move in this copy, so a trainer may read it and the next engine use it
     const bool whole = pin && node_share_ > 0 && bytes > 0 && fd_ >= 0 &&
                        std::find(offsets.begin(), offsets.end(), kNoComplement) == offsets.end();
@@ -520,7 +530,8 @@ bool FileExpertSource::plan_cache_complement(
     std::vector<uint64_t> bounds;   // where a registration the driver refuses whole may be cut: blob starts
     if (register_arena && !allocation.allocation_pinned()) {
         std::vector<uint64_t> starts;
-        for (uint64_t off : offsets) if (off != kNoComplement) starts.push_back(off);
+        for (size_t i = 0; i < offsets.size(); ++i)
+            if (offsets[i] != kNoComplement && lay.row((int64_t) i / n_expert_) == (int64_t) i / n_expert_) starts.push_back(offsets[i]);
         uint64_t at = spare_at;
         for (const auto& [blob, count] : spare_sizes)
             for (int64_t i = 0; i < count; ++i, at += stride(blob)) starts.push_back(at);
@@ -536,7 +547,7 @@ bool FileExpertSource::plan_cache_complement(
         for (int64_t layer = 0; layer < n_layers_; ++layer)
             for (int64_t expert = 0; expert < n_expert_; ++expert) {
                 const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
-                if (offsets[index] == kNoComplement) continue;
+                if (offsets[index] == kNoComplement || lay.row(layer) != layer) continue;
                 LoadItem it;
                 it.file = load_file;
                 it.off = file_off_ + blob_off_at(layer, expert);
@@ -616,7 +627,7 @@ void FileExpertSource::place_rows(const std::vector<platform::MemoryNode>& nodes
         spans[1].back().bytes += f.tail;   // (the scales behind the last down rows)
     };
     for (size_t i = 0; i < complement_offsets_.size(); ++i)
-        if (complement_offsets_[i] != kNoComplement) add_blob(complement_offsets_[i], fmt[i / (size_t) n_expert_]);
+        if (complement_offsets_[i] != kNoComplement && basalt::kernels::cpu::expert_layout().row((int64_t) i / n_expert_) == (int64_t) i / n_expert_) add_blob(complement_offsets_[i], fmt[i / (size_t) n_expert_]);
     for (const auto& [offset, blob] : spare_free_)   // a free place takes the experts of the layers of its size
         add_blob(offset, fmt[(size_t) (std::find(layer_blob_bytes_.begin(), layer_blob_bytes_.end(), blob) -
                                        layer_blob_bytes_.begin())]);

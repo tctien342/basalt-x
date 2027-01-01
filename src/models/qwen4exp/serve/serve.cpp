@@ -8,6 +8,7 @@
 #include "basalt/model/session_check.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "../load/repeats.hpp"
 #include "../../../program/serve/session_engine.hpp"
 #include "session.hpp"
 
@@ -412,6 +413,7 @@ int Engine::serve() {
     loan_return_ready_ = true;
     if (const std::string rows = ngram_rows_file(); !rows.empty())   // read only while no reply runs and no 2-bit copies are read
         ple_table.fill_rows(rows, [this] { return q2_.stats().loading > 0; });
+    const RepeatsCheck same(model_file, g, !multi_gpu && !tp.active ? repeats_file(o.expert_profile_save) : "");   // for the next start, beside the replies
     const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);
     at_exit();
     return code;

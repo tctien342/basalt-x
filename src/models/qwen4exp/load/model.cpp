@@ -40,6 +40,7 @@ int model(Context& context) {
                 g.hc_bf16 = o.hc_bf16;
                 K = g.n_expert_used;
                 find_runs(model_gguf, g);
+                if (!*context.multi_gpu && !(context.tp != nullptr && context.tp->active)) share_repeats(*context.model_file, g, repeats_file(o.serve ? o.expert_profile_save : ""));
                 keys = basalt::model::rope_keys(model_gguf, "qwen4exp");
             } catch (const std::exception& e) {
                 basalt::log::error("basalt generate", "reading the model's expert shape from %s: %s",
@@ -152,6 +153,7 @@ int model(Context& context) {
             return fatal_start_error(err);
         }
         if (!o.expert_profile_save.empty()) profile_loaded = profile;   // before the weights: a saved one is weighed again at its start
+        basalt::models::qwen4exp::serve::rank_rows(profile, g.n_layers, g.n_expert);
         // --light-expert-cpu: the light layers' pairs rank lower, for every card's share below
         basalt::models::qwen4exp::serve::weigh_ranking(
             profile, basalt::models::qwen4exp::serve::light_layer_weights(basalt::kernels::cpu::expert_layout(), o.light_expert_cpu));

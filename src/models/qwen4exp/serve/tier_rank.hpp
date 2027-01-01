@@ -80,6 +80,26 @@ inline void weigh_ranking(std::vector<std::pair<int32_t, int32_t>>& ranked, std:
     for (size_t r = 0; r < ranked.size(); ++r) ranked[r] = keyed[r].second;
 }
 
+// A ranking for the tables of places (ExpertLayout::row): each row's expert once, where the first layer that uses it stands.
+inline void rank_rows(std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t layers, int64_t experts) {
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (!lay.shared()) return;
+    std::vector<uint8_t> seen((size_t) (layers * experts), 0);
+    std::erase_if(ranked, [&](auto& p) { p.first = (int32_t) lay.row(p.first); return std::exchange(seen[(size_t) (p.first * experts + p.second)], 1) != 0; });
+}
+
+// `counts` [layer][expert] as the tables of places want them: what a layer that uses another's row has is added to that row (ExpertLayout::row).
+template <class T>
+std::vector<T> by_row(std::vector<T> counts, int64_t n_expert) {
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    if (!lay.shared()) return counts;
+    for (size_t i = 0; i < counts.size(); ++i) {
+        const int64_t l = (int64_t) i / n_expert, r = lay.row(l);
+        if (r != l) counts[(size_t) (r * n_expert) + i % (size_t) n_expert] += std::exchange(counts[i], T{});
+    }
+    return counts;
+}
+
 // The routing counts [layer * experts + e] under the layer weights: `usage` itself without weights, else `out`.
 inline std::span<const float> weigh_usage(std::span<const float> usage, std::span<const float> w, int64_t experts,
                                           std::vector<float>& out) {

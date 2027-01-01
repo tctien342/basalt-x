@@ -42,6 +42,9 @@ namespace basalt::core {
 
 // ================================ THE ADAPTER ================================
 
+// Where the layer's experts begin in the tables of places and use counts.
+static size_t table_row(const ExpertDispatch& d) { return (size_t) (basalt::kernels::cpu::expert_layout().row(d.layers) * d.n_expert); }
+
 // Read-ahead for what the CPU tier may read from the file: every routed id that no GPU holds.
 static void advise_routed(ExpertDispatch& d, const int32_t* ids, int64_t n) {
     int32_t want[128];
@@ -49,7 +52,7 @@ static void advise_routed(ExpertDispatch& d, const int32_t* ids, int64_t n) {
     for (int64_t i = 0; i < n && m < 128; ++i) {
         const int32_t e = ids[i];
         if (e < 0 || e >= d.n_expert) continue;
-        if (d.host_res != nullptr && d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) continue;
+        if (d.host_res != nullptr && d.host_res[table_row(d) + (size_t) e] >= 0) continue;
         if (d.peer != nullptr && d.peer->has(d.layers, e)) continue;
         bool seen = false;
         for (int64_t j = 0; j < m && !seen; ++j) seen = want[j] == e;
@@ -98,7 +101,7 @@ static void pick_q2(ExpertDispatch& d, const int32_t* ids, const int32_t* kind, 
     Q2Experts& q = *d.q2;
     const auto& xl = basalt::kernels::cpu::expert_xl();
     if (d.layers <= d.q2_layer) q.window([&](int64_t l, int64_t e) {
-        return (d.host_res != nullptr && d.host_res[(size_t) (l * d.n_expert + e)] >= 0) || (d.peer != nullptr && d.peer->has(l, e));
+        return (d.host_res != nullptr && d.host_res[(size_t) (basalt::kernels::cpu::expert_layout().row(l) * d.n_expert + e)] >= 0) || (d.peer != nullptr && d.peer->has(l, e));
     });
     d.q2_layer = d.layers;
     if (!q.on()) return;
@@ -183,11 +186,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         for (int64_t i = 0; i < n_tok * k; ++i) {
             int32_t e = ids[i] < -1 ? basalt::kernels::route_left_out(ids[i]) : ids[i];   // one a lossy row left out counts too
             if (e >= 0 && wish != nullptr && d.plan->prior_rows[i / k] != 0 && wish[i] >= 0) e = wish[i];   // ... and what the router wanted, not what stands for it
-            if (e >= 0 && e < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] += d.usage_weight;
+            if (e >= 0 && e < d.n_expert) d.usage[table_row(d) + (size_t) e] += d.usage_weight;
         }
     if (!d.heat_counts.empty())   // --exp heat_only
         for (int64_t i = 0; i < n_tok * k; ++i)
-            if (ids[i] >= 0 && ids[i] < d.n_expert) d.heat_counts[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] += 1.0f;
+            if (ids[i] >= 0 && ids[i] < d.n_expert) d.heat_counts[table_row(d) + (size_t) ids[i]] += 1.0f;
     // ---- the GPU's share, decided and published FIRST so the GPU starts while the CPU works.  Distinct experts in
     // routing order; resident ones and the last pcie_num/256 of the missed ones go to the GPU.
     if (n <= kMaxWindowEntries) advise_routed(d, ids, n);
@@ -208,7 +211,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 const int32_t e = ids[i];
                 // a missing residency table reads as "nothing is resident", the else branch's reading
                 if (e >= 0 && e < d.n_expert &&
-                    (d.host_res == nullptr || d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] < 0) &&
+                    (d.host_res == nullptr || d.host_res[table_row(d) + (size_t) e] < 0) &&
                     !(d.peer != nullptr && d.peer->has(d.layers, e))) ++nmiss;
             }
         }
@@ -226,7 +229,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             for (int q = 0; q < nd; ++q) {
                 const int64_t i0 = distinct[q];
                 const int32_t e = ids[i0];
-                if (e < 0 || e >= d.n_expert || (d.host_res != nullptr && d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) ||
+                if (e < 0 || e >= d.n_expert || (d.host_res != nullptr && d.host_res[table_row(d) + (size_t) e] >= 0) ||
                     (d.peer != nullptr && d.peer->has(d.layers, e)))
                     continue;
                 int cnt = 0;
@@ -248,7 +251,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             int kd = -1;
             unsigned long long ptr = 0;
             if (e >= 0 && e < d.n_expert) {
-                const int32_t slot = d.host_res != nullptr ? d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] : -1;
+                const int32_t slot = d.host_res != nullptr ? d.host_res[table_row(d) + (size_t) e] : -1;
                 if (slot >= 0) {
                     kd = 0;
                     ptr = (unsigned long long) (d.cache_base + (d.cache_slot_off ? (size_t) d.cache_slot_off[slot]
@@ -313,7 +316,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         for (int64_t i = 0; i < n; ++i) {
             const int32_t e = ids[i];
             kind[i] = (e >= 0 && e < d.n_expert && d.host_res != nullptr &&
-                       d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) ? 0
+                       d.host_res[table_row(d) + (size_t) e] >= 0) ? 0
                     : (e >= 0 && e < d.n_expert && d.peer != nullptr && d.peer->has(d.layers, e)) ? 2 : -1;
         }
     }
@@ -524,7 +527,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             const int64_t e = ids[i];
             d.is_hit[(size_t) i] = 0;
             if (e < 0 || e >= d.n_expert) continue;   // out of range: the pool refuses it, with a message
-            int32_t slot = d.cache->slot_of(d.layers, e);
+            int32_t slot = d.cache->slot_of(basalt::kernels::cpu::expert_layout().row(d.layers), e);
             if (slot == kNotResident) {
                 const int32_t cand = d.cache->admit(d.layers, e);
                 if (cand == kNotResident) {

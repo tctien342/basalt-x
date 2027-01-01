@@ -36,6 +36,8 @@
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "tensor_budget.hpp"
+#include "repeats.hpp"
+#include "../serve/tier_rank.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "peer_deal.hpp"
@@ -386,6 +388,10 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
                                                    g.n_embd, g.n_ff))
             return refuse(err);
     }
+    if (!split && o.gpus.mode != program::GpuMode::Tensor) {   // (as model.cpp)
+        find_runs(GgufFile(path), g);
+        share_repeats(k.mf, g, repeats_file(o.serve ? o.expert_profile_save : ""));
+    }
     if (split) {
         const auto& lay = kernels::cpu::expert_layout();
         for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
@@ -415,6 +421,7 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
             core::read_expert_profile(core::FileRange(o.expert_profile_save), g.n_layers, g.n_expert, pairs, slots, save_err);
         if (!learned && !core::read_expert_profile(core::FileRange(profile), g.n_layers, g.n_expert, pairs, slots, err))
             return refuse(err);
+        serve::rank_rows(pairs, g.n_layers, g.n_expert);
         if (!split && ask.cards.size() == 2 && o.gpus.given.size() == 2) {
             size_t at = 0, fill = 0;
             engine_local::peer_hot_share_order(pairs, o.gpus.given[1], at, fill);
@@ -577,7 +584,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const auto& lay = kernels::cpu::expert_layout();
     const uint64_t slot = (lay.max_blob + 255) / 256 * 256;   // a profiled cache's stride (cache_size)
     uint64_t experts_bytes = 0;
-    for (int64_t l = 0; l < g.n_layers; ++l) experts_bytes += lay.layer_total_bytes(l);
+    for (int64_t l = 0; l < g.n_layers; ++l) experts_bytes += lay.row(l) == l ? lay.layer_total_bytes(l) : 0;
     const int64_t n_experts = g.n_layers * g.n_expert;
     const int64_t ranked = k.profile_blobs.empty() ? n_experts : (int64_t) k.profile_blobs.size();
     const int64_t cap = o.expert_cache > 0 ? std::min<int64_t>(o.expert_cache, ranked) : n_experts;

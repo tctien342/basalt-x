@@ -96,7 +96,7 @@ bool PeerExperts::plan(int64_t layer, const int32_t* ids, int64_t n_tok, int64_t
             }
             int32_t g = grp_stamp_[(size_t) e] == cur ? grp_of_[(size_t) e] : -1;
             if (g < 0) {
-                const int32_t slot = res_[(size_t) (layer * n_expert_ + e)];
+                const int32_t slot = res_[at(layer, e)];
                 if (slot < 0) {
                     err = "peer experts: an entry was planned for the peer but is not resident";
                     ok = false;

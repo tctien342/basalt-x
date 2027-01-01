@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -91,6 +92,7 @@ public:
         uint64_t offset = 0;
         uint64_t bytes = 0;
         std::string path;   ///< the part file that holds it; `offset` is inside that file
+        std::array<uint8_t, 32> sha256{};   ///< of its bytes, as the pack's writer noted it
     };
 
     /// Opens `path`, part 1 of the pack (the only part `--model` takes): checks the magic, the version, the size and

@@ -40,6 +40,9 @@ struct Prefill::Impl {
     core::ExpertSource* src = nullptr;
     const core::ExpertCache* cache = nullptr;
     const int32_t* host_res = nullptr;
+    /// Where (layer, expert) is in the tables of places (ExpertLayout::row).
+    size_t at(int64_t l, int64_t e) const { return (size_t) (basalt::kernels::cpu::expert_layout().row(l) * g->n_expert + e); }
+    int32_t slot_of(int64_t l, int64_t e) const { return cache->slot_of(basalt::kernels::cpu::expert_layout().row(l), e); }
     int64_t T = 0, T_max = 0;
     int64_t stream_from = 0;                 // stream_all_min() of the current layout: its chunks from this size on stream every expert
     bool borrowed = false;

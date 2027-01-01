@@ -167,9 +167,10 @@ bool Session::experts_step(int64_t pos, ExpertsNow& now) {
 int64_t Session::expect_experts(const std::vector<uint8_t>& table, const std::vector<float>& share, float picks) {
     if (e_.slots_running_ > 1 || e_.drive.d.usage.empty() || e_.host_res.size() != share.size()) return -1;
     int64_t away = 0;
+    const int64_t E = e_.g.n_expert;
     for (size_t i = 0; i < share.size(); ++i)
-        away += (table.empty() || table[i]) && e_.host_res[i] < 0 && !(e_.peer.valid() && e_.peer.has((int64_t) i / e_.g.n_expert, (int64_t) i % e_.g.n_expert));
-    expect_usage(e_.drive.d.usage, table, share, picks);
+        away += (table.empty() || table[i]) && e_.host_res[(size_t) (basalt::kernels::cpu::expert_layout().row((int64_t) i / E) * E) + i % (size_t) E] < 0 && !(e_.peer.valid() && e_.peer.has((int64_t) i / e_.g.n_expert, (int64_t) i % e_.g.n_expert));
+    expect_usage(e_.drive.d.usage, by_row(table, E), by_row(share, E), picks);
     return away;
 }
 

@@ -115,7 +115,7 @@ void warm_select(CpuWarm& c) {
             if (score[e] > 0.0f && full[e] && (best < 0 || score[e] > score[best])) best = e;
         if (best < 0) break;
         score[best] = 0.0f;
-        const uint8_t* blob = c.src->resident_blob(c.layer, best);
+        const uint8_t* blob = c.src->resident_blob(basalt::kernels::cpu::expert_layout().row(c.layer), best);
         if (!grouped) c.blob = blob;
         else if (blob != nullptr) c.pool->warm_expert(f, blob);
     }

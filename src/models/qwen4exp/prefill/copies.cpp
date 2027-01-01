@@ -30,8 +30,8 @@ bool Prefill::Run::Chunk::takes_copies(int64_t L) const {
 
 // A card holds (L, e): its own rows are computed from the pack's weights, also where this read lent the slot or leaves that card out.
 bool Prefill::Run::Chunk::on_card(int64_t L, int32_t e) const {
-    const size_t at = (size_t) (L * m.g->n_expert + e);
-    return (m.host_res != nullptr && m.host_res[at] >= 0) || (m.cache != nullptr && m.cache->slot_of(L, e) >= 0) ||
+    const size_t at = m.at(L, e);
+    return (m.host_res != nullptr && m.host_res[at] >= 0) || (m.cache != nullptr && m.slot_of(L, e) >= 0) ||
            (m.pp && m.pp->peer != nullptr && m.pp->peer->has(L, e)) || (m.ring_peer != nullptr && m.ring_peer->has(L, e)) ||
            (m.remote_res != nullptr && m.remote_res[at] >= 0);
 }

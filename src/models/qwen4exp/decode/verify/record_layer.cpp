@@ -416,7 +416,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                                    g.norm_topk);
             } else if (route_planned) {
                 ResidentPlanArgs pa;
-                pa.res = v_.hits_.d_res + l * g.n_expert; pa.n_expert = (int) g.n_expert;
+                pa.res = v_.hits_.d_res + table_row(l); pa.n_expert = (int) g.n_expert;
                 pa.cache_base = v_.hits_.cache_base; pa.slot_off = v_.slot_off_d_; pa.blob = (long long) v_.hits_.blob;
                 pa.plan = v_.plan_; pa.capx = (long long) v_.max_t_ * k_plan(); pa.plan_err = v_.m_plan_err_;
                 pa.tally = v_.tally_ != nullptr ? v_.tally_ + l * g.n_expert : nullptr;
@@ -433,9 +433,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (dm && (v_.route_prior_ > 0.0f || v_.route_tail_skip_ > 0) && !wide_at(l) && n * (int) K <= kDmCap) {   // opt-in routing changes
         ResidentTabs held;
-        held.add(v_.dm_->res0 + l * g.n_expert);
-        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
-        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
+        held.add(v_.dm_->res0 + table_row(l));
+        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + table_row(l));
+        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + table_row(l));
         PdlScope pt(false);
         try {
             if (v_.route_prior_ > 0.0f && NE == 512 && K == 10)   // the selection again, biased toward the held experts
@@ -447,9 +447,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (dm && v_.prior_win_) {   // route prior: an expert at hand for a missed one of nearly the same weight
         ResidentTabs held;
-        held.add(v_.dm_->res0 + l * g.n_expert);
-        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
-        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
+        held.add(v_.dm_->res0 + table_row(l));
+        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + table_row(l));
+        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + table_row(l));
         PdlScope pt(false);
         try {
             route_swap(v_.logits_, held, v_.prior_rows_d_, kPriorGains, v_.ids_, v_.w_, v_.dm_->m_wish + (size_t) rord(l) * kDmCap, n, (int) k_at(l), g.norm_topk, cs);
@@ -467,9 +467,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (dm && v_.mode_win_) {   // the light picks of the rows that go without them
         ResidentTabs held;
-        held.add(v_.dm_->res0 + l * g.n_expert);
-        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
-        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
+        held.add(v_.dm_->res0 + table_row(l));
+        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + table_row(l));
+        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + table_row(l));
         PdlScope pt(false);
         try {
             route_mode(held, v_.mode_rows_d_, kRouteRules, v_.ids_, v_.w_, n, (int) k_at(l), cs);
@@ -493,8 +493,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         DmRouteArgs ra;
         ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) k_at(l); ra.n_embd = (int) N;
         ra.n_expert = (int) g.n_expert; ra.layer = (int) l;
-        ra.res0 = v_.dm_->res0 + l * g.n_expert;
-        ra.res1 = v_.dm_->pdev >= 0 ? v_.dm_->res1 + l * g.n_expert : nullptr;
+        ra.res0 = v_.dm_->res0 + table_row(l);
+        ra.res1 = v_.dm_->pdev >= 0 ? v_.dm_->res1 + table_row(l) : nullptr;
         ra.cache_base = v_.hits_.cache_base; ra.slot_off = v_.dm_->slot_off; ra.blob = (long long) v_.hits_.blob;
         ra.plan = v_.dm_->plan; ra.xq = v_.nat_xq_;
         const int64_t r = rord(l);
@@ -507,7 +507,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         ra.n_x = (int) v_.dm_->xp.size();
         for (int q = 0; q < ra.n_x; ++q) {
             const DecMoe::XPeer& x = v_.dm_->xp[(size_t) q];
-            ra.xres[q] = x.res + l * g.n_expert;
+            ra.xres[q] = x.res + table_row(l);
             ra.xring_m[q] = x.m_ring + r;
             ra.xseq_m[q] = x.m_w;
         }
@@ -540,17 +540,17 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (!glue_on) dec_moe_route(ra, cs);
     } else if (route_planned) {
     } else if (v_.ar_on()) {
-        resident_plan(v_.ids_, n * (int) k_at(l), (int) k_at(l), v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
+        resident_plan(v_.ids_, n * (int) k_at(l), (int) k_at(l), v_.hits_.d_res + table_row(l), (int) g.n_expert,
                       v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
                       v_.plan_, (long long) v_.max_t_ * k_plan(), nullptr, 0, cs,
                       v_.m_plan_err_, v_.tally_ != nullptr ? v_.tally_ + l * g.n_expert : nullptr);
     } else {
         if (v_.device_plan_)   // every routed expert resident: this group's plan without the host
-            resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
+            resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + table_row(l), (int) g.n_expert,
                           v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
                           v_.plan_, (long long) v_.max_t_ * k_plan(), v_.skip_,
                           (uint32_t) (rord(l) + 1), cs);
-        const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + l * g.n_expert) : nullptr;
+        const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + table_row(l)) : nullptr;
         doorbell_publish_res(xm, v_.ids_, layer_res, (int) g.n_expert, (int64_t) n * N, (int64_t) n * K,
                              v_.m_x_, v_.m_ids_, v_.m_seq_, cs);
     }

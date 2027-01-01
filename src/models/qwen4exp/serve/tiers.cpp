@@ -774,6 +774,7 @@ void Engine::report_light_experts() const {
     const std::vector<float> light = light_layer_weights(basalt::kernels::cpu::expert_layout(), 0.5);
     int64_t eligible = 0, n[2][3] = {};   // [light, other][CUDA0, a peer alone, CPU]
     for (int64_t l = 0; l < g.n_layers; ++l) {
+        if (basalt::kernels::cpu::expert_layout().row(l) != l) continue;   // (its experts are counted in the row it uses)
         const int k = !light.empty() && light[(size_t) l] != 1.0f ? 0 : 1;
         eligible += k == 0;
         for (int64_t e = 0; e < g.n_expert; ++e) {

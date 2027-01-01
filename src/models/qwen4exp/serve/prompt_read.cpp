@@ -250,7 +250,7 @@ bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
         return false;
 
     auto entries = p.lent;
-    order_loan_return(entries, hist, prof_rank);
+    order_loan_return(entries, by_row(hist, g.n_expert), prof_rank);
     // The order of unclaimed entries can change between batches. Keep each source keyed by expert.
     std::vector<const uint8_t*> blobs(host_res.size());
     for (const auto& [expert, slot] : entries) {

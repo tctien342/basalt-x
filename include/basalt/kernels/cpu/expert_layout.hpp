@@ -27,6 +27,13 @@ struct ExpertLayout {
     std::vector<std::vector<uint64_t>> expert_off, expert_bytes;
     std::vector<std::vector<int>> expert_gu_type, expert_d_type, expert_up_type;
 
+    /// The row of the [layer][expert] tables (places on the cards, use counts) that a layer's experts have: its own, or that of the first
+    /// layer with the same expert bytes (expert_layout_share; empty: every layer its own).  The row of a layer that uses another's stays
+    /// empty.  What belongs to the layer and not to the expert's bytes (adapters, router, kept lists) keeps the layer.
+    std::vector<int32_t> rows;
+    bool shared() const { return !rows.empty(); }
+    int64_t row(int64_t layer) const { return rows.empty() ? layer : rows[(size_t) layer]; }
+
     uint64_t blob_bytes(int64_t layer) const { return bytes[(size_t) layer]; }
     uint64_t layer_offset(int64_t layer) const {
         return offset[(size_t) layer];
@@ -126,6 +133,9 @@ const ExpertLayout& expert_layout();
 /// `n_embd` / `n_ff` / `swiglu_limit`: the model's expert geometry.
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
                              int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.f);
+/// Layer l's experts are layer rows[l]'s from here on (rows[l] <= l, and rows[rows[l]] == rows[l]); the caller knows that their bytes are
+/// the same.  Before any table is filled.
+void expert_layout_share(std::vector<int32_t> rows);
 /// The layout of a model with no routed experts (a dense model): `n_layers` layers, no expert, every blob 0 bytes, nothing native.
 void expert_layout_none(int64_t n_layers);
 /// `full` with n_ff halved (512 -> 256) in `half`, the process-wide layout untouched; refuses what `expert_layout_halve_ff` does.

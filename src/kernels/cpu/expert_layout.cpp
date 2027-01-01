@@ -41,6 +41,8 @@ bool intel_fast_pdep_signature(unsigned family, unsigned model) {
 
 const ExpertLayout& expert_layout() { return g_layout; }
 
+void expert_layout_share(std::vector<int32_t> rows) { g_layout.rows = std::move(rows); }
+
 void expert_layout_none(int64_t n_layers) {
     ExpertLayout L;
     L.n_layers = n_layers;

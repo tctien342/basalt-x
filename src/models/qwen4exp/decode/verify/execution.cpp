@@ -515,7 +515,7 @@ bool Verifier::run_serve(PoolMultiFn pool, void* user, std::string& err) {
 void Verifier::warm_next_layer(int64_t k, int64_t l, int rows) {
     if (dm_->warm == nullptr) return;
     CpuWarm& w = *dm_->warm;
-    const size_t at = (size_t) (l + 1) * (size_t) g_->n_expert;
+    const size_t at = (size_t) (basalt::kernels::cpu::expert_layout().row(l + 1) * g_->n_expert);
     warm_pool_->idle_stop();
     w.layer = (int) (l + 1);
     w.n_tok = std::min(rows, (int) basalt::kernels::kVerifyDmMaxRows);

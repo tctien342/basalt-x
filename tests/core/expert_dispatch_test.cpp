@@ -104,6 +104,34 @@ int main() {
         if (!d2.failed || d2.fail_expert == 5) return fail("one row past the tables is refused");
     }
 
+    // window 4: layer 1 uses layer 0's row: an expert a card holds there is no job of the CPU's, so the first blob found
+    // missing is the next expert's; the use counts there.
+    {
+        basalt::kernels::cpu::expert_layout_share({0, 0});
+        std::vector<int32_t> res((size_t) (kLayers * kNE), -1);
+        res[5] = 3;
+        ExpertDispatch d;
+        d.n_expert = kNE;
+        d.layers = 1;
+        d.src = &src;
+        d.host_res = res.data();
+        d.usage.resize(kLayers * kNE);
+        d.heat_counts.resize(kLayers * kNE);
+        const int32_t ids[2] = {5, 6};
+        std::vector<float> two(16, 0.0f);
+        basalt::core::expert_pool_dispatch_multi(d, x.data(), ids, 1, 2, two.data());
+        if (!d.failed || d.fail_layer != 1 || d.fail_expert != 6) return fail("an expert held for the row is held for the layer that uses it");
+        if (d.usage[5] != 1.0f || d.usage[kNE + 5] != 0.0f || d.heat_counts[5] != 1.0f || d.heat_counts[kNE + 5] != 0.0f) return fail("the use counts in the row");
+        basalt::kernels::cpu::expert_layout_share({});
+        ExpertDispatch own = {};
+        own.n_expert = kNE;
+        own.layers = 1;
+        own.src = &src;
+        own.host_res = res.data();
+        basalt::core::expert_pool_dispatch_multi(own, x.data(), ids, 1, 2, two.data());
+        if (!own.failed || own.fail_layer != 1 || own.fail_expert != 5) return fail("without shared rows the layer's own row counts");
+    }
+
     std::puts("expert dispatch: job_of is empty after every exit, a plan without a residency table is a miss, and the tables hold the widest window");
     return 0;
 }

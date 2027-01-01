@@ -365,7 +365,7 @@ int resident_plan(Context& context) {
         if (const int rc = open_peer()) return rc;
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e)
-                if (peer.has(l, e)) {
+                if (basalt::kernels::cpu::expert_layout().row(l) == l && peer.has(l, e)) {
                     peer_only.emplace_back((int32_t) l, (int32_t) e);
                     peer_only_bytes += basalt::kernels::cpu::expert_layout().blob_size(l, e);
                 }

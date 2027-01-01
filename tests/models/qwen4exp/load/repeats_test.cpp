@@ -1,6 +1,10 @@
-// find_runs on small GGUF files: a block that stands three times, none, a changed byte, two blocks.  With a pack's path: what it finds there.
+// find_runs on small GGUF files: a block that stands three times, none, a changed byte, two blocks.
+// PACK [PROFILE]: what it finds there, and whether any expert's row, address or rank is another than without shared rows.
+// PACK --compare FILE: compares the repeated layers' experts and writes what the start reads (repeats_file).
 #include "models/qwen4exp/load/repeats.hpp"
 #include "models/qwen4exp/meta.hpp"
+#include "models/qwen4exp/serve/tier_rank.hpp"
+#include "basalt/core/expert_cache.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
 
@@ -41,7 +45,7 @@ basalt::core::ModelGeometry runs(const std::vector<int>& seed, int odd = -1) {
 }
 }  // namespace
 
-int pack(const char* path) {
+int pack(const char* path, const std::string& a, const std::string& file) {
     basalt::core::ModelFile f;
     std::string err;
     if (!f.open(path, err, true) || !f.load_meta(err) || !f.register_gguf_view(err)) { std::printf("%s\n", err.c_str()); return 2; }
@@ -50,11 +54,38 @@ int pack(const char* path) {
     if (const std::string no = basalt::models::qwen4exp::geometry_from_meta(g, m); !no.empty()) { std::printf("%s\n", no.c_str()); return 2; }
     basalt::models::qwen4exp::find_runs(g, m);
     std::printf("%lld layers; runs: first %lld, %lld layers, %d times\n", (long long) m.n_layers, (long long) m.run_first, (long long) m.run_len, m.runs_made);
+    namespace cpu = basalt::kernels::cpu;
+    std::vector<uint8_t> text;
+    if (!basalt::core::read_range(f.range("experts.layout"), text, err) || !cpu::expert_layout_load_text(std::string(text.begin(), text.end()), m.n_layers, m.n_expert, err, m.n_embd, m.n_ff)) {
+        std::printf("%s\n", err.c_str());
+        return 2;
+    }
+    const auto& lay = cpu::expert_layout();
+    const std::vector<int32_t> rows = basalt::models::qwen4exp::repeated_rows(m, lay);
+    if (a == "--compare") {
+        const std::atomic<bool> stop{false};
+        const auto same = basalt::models::qwen4exp::compare_repeats(f, rows, stop);
+        const bool yes = same == basalt::models::qwen4exp::SameExperts::Yes;
+        if (rows.empty() || same == basalt::models::qwen4exp::SameExperts::Unknown || !basalt::models::qwen4exp::write_repeats(file, f, rows, yes)) { std::puts("nothing written"); return 1; }
+        basalt::models::qwen4exp::share_repeats(f, m, file);
+        std::printf("the experts are %s; a start with %s shares: %s\n", yes ? "the same" : "not the same", file.c_str(), lay.shared() ? "yes" : "no");
+        return yes ? 0 : 1;
+    }
+    std::vector<std::pair<int32_t, int32_t>> ranked;
+    int64_t slots = 0;
+    if (!a.empty() && !basalt::core::read_expert_profile(basalt::core::FileRange(a), m.n_layers, m.n_expert, ranked, slots, err)) { std::printf("%s\n", err.c_str()); return 2; }
+    basalt::models::qwen4exp::share_repeats(f, m, file.empty() ? a : file);   // (a file that is no result: as with none)
+    auto after = ranked;
+    basalt::models::qwen4exp::serve::rank_rows(after, m.n_layers, m.n_expert);
+    int64_t other = 0;
+    for (int64_t l = 0; l < m.n_layers; ++l) other += lay.row(l) != l;
+    std::printf("repeated rows: %s; layers with another's row: %lld of %lld; ranking of %zu experts: %s\n", rows.empty() ? "none" : "yes", (long long) other, (long long) m.n_layers,
+                ranked.size(), after == ranked ? "unchanged" : ("now " + std::to_string(after.size())).c_str());
     return 0;
 }
 
 int main(int argc, char** argv) {
-    if (argc > 1) return pack(argv[1]);
+    if (argc > 1) return pack(argv[1], argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "");
     const auto g = runs({0, 1, 2, 3, 2, 3, 2, 3, 8});
     check(g.run_first == 2 && g.run_len == 2 && g.runs_made == 3, "two layers three times");
     check(g.run_of(1) == -1 && g.run_of(2) == 0 && g.run_of(5) == 1 && g.run_of(7) == 2 && g.run_of(8) == -1, "the run of a layer");

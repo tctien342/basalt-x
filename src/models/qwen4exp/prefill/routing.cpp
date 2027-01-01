@@ -29,7 +29,7 @@ bool Prefill::Run::Chunk::mask_to_cards(int64_t l) {
     float* on = m.on_host + l * E;   // (one part of the table a layer: the last run's copy of it has long ended)
     int64_t n_on = 0;
     for (int64_t e = 0; e < E; ++e) {
-        const bool here = m.host_res && m.cache && m.host_res[l * E + e] >= 0;
+        const bool here = m.host_res && m.cache && m.host_res[m.at(l, e)] >= 0;
         on[e] = here || (ppc && ppc->peer && ppc->peer->has(l, (int32_t) e)) ? 1.0f : 0.0f;
         n_on += on[e] != 0.0f;
     }
@@ -87,7 +87,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;
-    if (ahead_n > 0 && l + 1 < LE && needs_route_guess(m.host_res, l + 1, g.n_expert)) {
+    if (ahead_n > 0 && l + 1 < LE && needs_route_guess(m.host_res, basalt::kernels::cpu::expert_layout().row(l + 1), g.n_expert)) {
         const core::LayerView vn(*m.wt, l + 1);
         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
         std::string e2;
@@ -151,7 +151,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
         for (int32_t e = 0; e < m.g->n_expert; ++e) {
             const int32_t c = m.cnt[(size_t) e];
             if (c == 0) continue;
-            const bool on_main = m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
+            const bool on_main = m.host_res && m.cache && m.host_res[m.at(l, e)] >= 0;
             if (on_main) {
                 ++n_main_exp;
                 main_comp_rows += fp4_l ? peer_pad_fp4_rows(c) : (int64_t) c;

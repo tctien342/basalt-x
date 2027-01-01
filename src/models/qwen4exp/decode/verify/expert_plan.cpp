@@ -32,6 +32,19 @@ static cudaError_t copy_small(void* dst, const void* src, size_t bytes, cudaStre
     return cudaSuccess;
 }
 
+// The peers' kernel finds an expert's address by the layer it computes: an entry of a row that several layers use is written for each of
+// them (ExpertLayout::row).  Adds those to the changed entries; `a`, `b`: the span of them all.
+static void for_each_user(std::vector<uint32_t>& ch, int64_t n_layers, int64_t E, size_t& a, size_t& b) {
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const size_t n = ch.size();
+    for (int64_t l = 0; lay.shared() && l < n_layers; ++l)
+        for (size_t k = 0; lay.row(l) != l && k < n; ++k)
+            if ((int64_t) ch[k] / E == lay.row(l)) ch.push_back((uint32_t) (l * E + (int64_t) ch[k] % E));
+    if (ch.empty()) return;
+    a = *std::min_element(ch.begin(), ch.end());
+    b = (size_t) *std::max_element(ch.begin(), ch.end()) + 1;
+}
+
 // The residency tables the window classifies with: host_res and the peer's, as they are now (between windows).
 // Each upload is queued on the stream that reads it (CUDA0's window, the peer's): a plain cudaMemcpy from pageable
 // memory may return before its DMA lands, and the window's route kernel would then read a table half old, half new
@@ -39,6 +52,8 @@ static cudaError_t copy_small(void* dst, const void* src, size_t bytes, cudaStre
 bool Verifier::dm_sync(std::string& err) {
     DecMoe* d = dm_;
     const size_t LE = d->shadow0.size();
+    const int64_t E = g_->n_expert;
+    const auto user_row = [E](size_t i) { return (size_t) (basalt::kernels::cpu::expert_layout().row((int64_t) i / E) * E) + i % (size_t) E; };
     auto span = [&](const int32_t* now, std::vector<int32_t>& sh, size_t& a, size_t& b) {
         a = LE; b = 0;
         if (std::memcmp(now, sh.data(), LE * 4) == 0) return false;
@@ -112,8 +127,7 @@ bool Verifier::dm_sync(std::string& err) {
             for (size_t i = 0; i < LE; ++i)
                 if (now[i] != d->shadow1[i]) ch.push_back((uint32_t) i);
         if (!ch.empty()) {
-            a = ch.front();
-            b = (size_t) ch.back() + 1;
+            for_each_user(ch, g_->n_layers, E, a, b);
             std::memcpy(d->shadow1.data() + a, now + a, (b - a) * 4);
         }
     }
@@ -126,7 +140,8 @@ bool Verifier::dm_sync(std::string& err) {
             return false;
         }
         auto addr = [&](size_t i) {
-            return d->shadow1[i] >= 0 ? (unsigned long long) peer_->slot_address(d->shadow1[i]) : 0ull;
+            const int32_t slot = d->shadow1[user_row(i)];
+            return slot >= 0 ? (unsigned long long) peer_->slot_address(slot) : 0ull;
         };
         const OnDevice on(d->pdev);
         if (ch.size() > (size_t) basalt::kernels::kDmTablePutMax * 4) {   // a wholesale change (the first window)
@@ -172,7 +187,8 @@ bool Verifier::dm_sync(std::string& err) {
             return false;
         }
         auto addr = [&](size_t i) {
-            return x.shadow[i] >= 0 ? (unsigned long long) x.peer->slot_address(x.shadow[i]) : 0ull;
+            const int32_t slot = x.shadow[user_row(i)];
+            return slot >= 0 ? (unsigned long long) x.peer->slot_address(slot) : 0ull;
         };
         const OnDevice on(x.dev);
         if (ch.size() > (size_t) basalt::kernels::kDmTablePutMax * 4) {   // a wholesale change (the first window)

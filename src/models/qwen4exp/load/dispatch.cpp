@@ -99,6 +99,7 @@ int dispatch(Context& context) {
         // the arena holds every expert in RAM (opening it fails when it cannot), so nothing it serves is file-backed
         const bool arena_ok = srcp == &arena_src && arena_src.mapped();
         for (int64_t l = 0; l < g.n_layers; ++l) {
+            if (basalt::kernels::cpu::expert_layout().row(l) != l) continue;   // (its experts are counted in the row it uses)
             for (int64_t e = 0; e < g.n_expert; ++e) {
                 const uint64_t blob = basalt::kernels::cpu::expert_layout().blob_size(l, e);
                 const size_t i = (size_t) (l * g.n_expert + e);

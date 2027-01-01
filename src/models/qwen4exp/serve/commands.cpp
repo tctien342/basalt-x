@@ -76,8 +76,8 @@ bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector
     std::vector<uint8_t> pair_home((size_t) total);
     for (int l = 0; l < (int) g.n_layers; ++l)
         for (int e = 0; e < (int) g.n_expert; ++e) {
-            const int64_t p = (int64_t) l * g.n_expert + e;
-            bool on_gpu = (size_t) p < host_res.size() && host_res[(size_t) p] >= 0;
+            const int64_t p = (int64_t) l * g.n_expert + e, at = basalt::kernels::cpu::expert_layout().row(l) * g.n_expert + e;
+            bool on_gpu = (size_t) at < host_res.size() && host_res[(size_t) at] >= 0;
             if (tp.active) on_gpu = on_gpu || ((size_t) p < tp.host_res.size() && tp.host_res[(size_t) p] >= 0);
             for (const auto& st : stages) on_gpu = on_gpu || st->cache.slot_of(l, e) >= 0;
             bool on_peer = peer.valid() && peer.has(l, e);
@@ -112,7 +112,8 @@ bool Engine::expert_matrix(basalt::core::ExpertMatrix& out) {
     for (int l = 0; l < (int) g.n_layers; ++l)
         for (int e = 0; e < (int) g.n_expert; ++e) {
             const size_t p = (size_t) l * (size_t) g.n_expert + (size_t) e;
-            int dev = p < host_res.size() && host_res[p] >= 0 ? main_dev : -1;
+            const size_t at = (size_t) (basalt::kernels::cpu::expert_layout().row(l) * g.n_expert + e);
+            int dev = at < host_res.size() && host_res[at] >= 0 ? main_dev : -1;
             for (const auto& st : stages)
                 if (dev < 0 && st->cache.slot_of(l, e) >= 0) dev = st->dev;
             if (dev < 0 && peer.valid() && peer.has(l, e)) dev = peer.device();
@@ -456,7 +457,7 @@ int Engine::init() {
         int64_t main = 0, other = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e) {
-                if (xcache.slot_of(l, e) >= 0) ++main;
+                if (xcache.slot_of(basalt::kernels::cpu::expert_layout().row(l), e) >= 0) ++main;
                 else if (peer.valid() && peer.has(l, e)) ++other;
             }
         if (main == 0 || other == 0 || main + other != g.n_layers * g.n_expert) {
