@@ -47,12 +47,17 @@ def without_loop(tok, ids, period: int, span: int) -> tuple[int, str]:
         if 2 * sum(tuple(ids[i:i + 4]) in seen for i in range(before, at)) < at - before:
             break
         at = before
-    detok, text, stay, whole = Detokenizer(tok), "", 0, 0
-    for i, t in enumerate(ids[:min(at + period, len(ids))]):
+    return whole_text(tok, ids[:at + period])
+
+
+def whole_text(tok, ids) -> tuple[int, str]:
+    """(how many of the ids, their text) without a character that is cut at the end."""
+    detok, text, stay, length = Detokenizer(tok), "", 0, 0
+    for i, t in enumerate(ids):
         text += detok.push(t)
         if not detok.pending():             # not in the middle of a character
-            stay, whole = i + 1, len(text)
-    return stay, text[:whole]
+            stay, length = i + 1, len(text)
+    return stay, text[:length]
 
 
 def in_code(text: str) -> bool:

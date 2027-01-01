@@ -13,7 +13,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, steering, thinking_templates, tool_jobs, tool_prompt, workspace
+from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, steering, thinking_circles, thinking_templates, tool_jobs, tool_prompt, workspace
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -34,8 +34,9 @@ from serve.service_prompt import ServicePrompt, continued_reply, conversation_ke
 from serve.service_raw import ServiceRaw
 from serve.service_sleep import ServiceSleep
 from serve.service_stream import ServiceStream
-from serve.service_think import AROUND, ServiceThink, ThinkWatch, at_text_boundary, can_close_thinking, in_code, phase_sampling, without_loop
+from serve.service_think import AROUND, ServiceThink, ThinkWatch, at_text_boundary, can_close_thinking, in_code, phase_sampling, whole_text, without_loop
 from serve.service_turn import ServiceTurn
+from serve.thinking_circles import Circles
 from serve.service_finish import ServiceFinish
 
 
@@ -134,6 +135,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             close_ids = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)   # the </think> token itself
             return close_ids[0] if len(close_ids) == 1 else None
         think_wide = wide_until() if self.dialect.max_thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)) else None
+        circles = Circles(None if guard_mode == 1 else lambda text: thinking_circles.ask(self, text)) if thinking and guard_mode and self.dialect.loop_guard and guard_free(sampling) and not force else None
         guard_terminated = False
         guard_dropped = False   # a call the loop guard stopped, or a private one too long, was dropped and no further one is allowed (once per reply)
         redone = False          # before that: a call that repeated itself was dropped, and the model told to write it again (once per reply)
@@ -325,6 +327,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             thought, budget, budget_ready = 0, budget_asked if thinking else None, False
             closed_by_server = thinking_closed = closed_early = guard_dropped = redone = turned = answered = left_thinking = was_thinking = gap = parser_done = False
             batches = reopen_closes = quoted_n = call_n = 0
+            if circles is not None:
+                circles.fresh()
+                circles.asked = 0
             sampling = {k: v for k, v in {**(sampling or {}), BIAS_KEY: bias}.items() if k != GPROMPT_KEY and (k != BIAS_KEY or v is not None)}
             watch, hold, stops, call_start = ThinkWatch(), ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser)), StopMatcher(stop_list) if stop_list else None, None
             detok, tail, said, finish = Detokenizer(self.tok, self.marks), "", "", "length"
@@ -504,6 +509,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         native_close = False
                         guarded = False                 # ... and it is the loop guard's
                         loop_cut = around = False       # ... and the loop was dropped; and the thinking goes on
+                        piled = False                   # ... a loop in changing words (serve/thinking_circles.py)
                         loop_reason = ""                # human-readable reason for the loop/stagnation wrap log line
                         steered = False                 # a template's text goes in at the paragraph's end this pass stopped at
                         reopened = False                # the wrap is for a second thinking block: write a forced call
@@ -656,6 +662,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 piece = detok.push(t)
                                 tail = (tail + piece)[-2:]
                                 state0 = parser.state
+                                circling = circles is not None and circles.token(piece, n, state0 == "reasoning", bool(parser.fence))
                                 if inbox is not None and inbox.due and not to_client and not soft.is_set() and (state0 == "content" or state0 == "reasoning" and not pausing):
                                     soft.set()          # what the engine still writes is kept
                                     halted = True
@@ -671,6 +678,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                         and not budget
                                         and not pausing
                                         and not thinking_closed
+                                        and not circling
                                         and not rejected
                                         and state0 in ("content", "reasoning")
                                         and at_text_boundary(parser, detok)
@@ -770,6 +778,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     guarded = not think_stagnated
                                     loop_reason = think_stagnated or f"repeated one token {watch.run_n} times"
                                     watch.reset_fences()
+                                    break
+                                if circling and parser.state == "reasoning" and can_close_thinking(parser, detok):
+                                    wrap = looped = guarded = piled = True
+                                    loop_reason = "went round in circles"
                                     break
                                 if reopen_force:
                                     if any(ev.kind in ("tool_start", "tool_call")
@@ -1119,17 +1131,19 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     resumed = True       # a partially decoded character or held tag must finish first
                         span = None
                         if guarded and wrap and self.dialect.loop_guard and not cancel.is_set():
-                            span = run_last.get("loop_span") if native_close else (1, watch.run_n)
+                            span = (n - circles.at,) * 2 if piled else run_last.get("loop_span") if native_close else (1, watch.run_n)
                         if span:
-                            # The loop is dropped but for its first round. The first time the thinking then goes on, if it has the room; else it is closed.
-                            stay, text = without_loop(self.tok, seg, *span)
+                            # The loop is dropped but for its first round, one in changing words from where the word began to pile up. The first time the thinking then goes on, if it has the room; else it is closed.
+                            stay, text = whole_text(self.tok, seg[:max(0, circles.at - n_pass0)]) if piled else without_loop(self.tok, seg, *span)
                             left = room_left - self.answer_reserve(max_new, max_thinking=max_thinking)
                             for most in (budget - thought if budget else None, steer.room() if steer is not None else None):
                                 left = left if most is None else min(left, most)
                             around = not turned and left >= ANSWER_RESERVE_MIN and not (live is not None and live.answer_now.is_set())
-                            print(f"[server] loop guard: the thinking repeated itself ({span[0]} tokens, {span[1]} in all), {len(seg) - stay} tokens dropped, "
+                            print(f"[server] loop guard: the thinking {'went round in circles' if piled else f'repeated itself ({span[0]} tokens, {span[1]} in all)'}, {len(seg) - stay} tokens dropped, "
                                   + ("it goes on" if around else "it is closed"), flush=True)
                             seg, loop_cut, gap_text = seg[:stay], True, "\n\n"
+                            if circles is not None:
+                                circles.fresh()
                             if around:
                                 turned, loop_seen, wrap, watch = True, True, False, ThinkWatch()
                                 gap_text = "\n" if in_code(text) else gap_text
