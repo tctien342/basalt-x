@@ -35,10 +35,8 @@ basalt serve Agnes-3.1-Pro-Q4_K_M.basalt --kv int8 --expert-profile agnes-56x512
 
 A finished pack is published by somebody else: [d0p3/Agnes-3.1-Pro-NVFP4-Basalt](https://huggingface.co/d0p3/Agnes-3.1-Pro-NVFP4-Basalt) (118 GB, with a profile
 `qwen4exp-56x512.prof`). Its meta has the YaRN keys and the released chat template. Its drafter is DFlash2, made for Flash-Next, with its taps moved to
-layers 5, 15, 33, 43 and 53; it has no MTP. Beside K/V streamed from RAM for several slots
-(`--kv-resident` with `--max-running` above 1 and a context longer than the resident part) the engine refuses to start with DFlash2. It starts with
-`--spec 0`, which writes one token a step without drafts or prompt lookup, or without `--kv-resident`: the K/V then lie on the card and take the
-experts' room as the chats grow.
+layers 5, 15, 33, 43 and 53; it has no MTP. DFlash2 runs beside K/V streamed from RAM
+(`--kv-resident` with several slots). A layer split with that K/V is refused. `--spec 0` starts without the drafter and writes one token a step, prompt lookup off too.
 
 ## Architecture
 
