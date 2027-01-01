@@ -339,19 +339,21 @@ public:
     bool loop_mem(void* mem, std::string& err);
     uint64_t loop_mem_bytes() const { return loop_bytes_; }
     void loop_unload() { loop_release(); }
-    /// Looped FN: the hidden LoRA adapters' bits (lora.hpp row-mask bits) a looped window's rows carry on top of the real slot's: pass_bits[p - 1]
-    /// on the rows of pass p's pieces (p = 1..passes - 1, null or 0 = none), coda_bit on the looped segments' rows in the tail.  Call after
-    /// set_loop; the plain pieces, a looped window's plain segments and plain windows are untouched.  A bit that no layer module of this stage uses changes no window class.
-    void set_loop_adapters(const uint32_t* pass_bits, int n_passes, uint32_t coda_bit);
+    /// Looped FN: the hidden LoRA adapters' bits (lora.hpp row-mask bits) a looped segment's rows carry on top of the real slot's:
+    /// pass_bits[loop_gate_row(depth, p)] on a reply of `depth` passes' rows in pass p's pieces, coda_bit on its rows in the tail.  Call after
+    /// set_loop; the plain segments (of a looped window too) and plain windows are untouched.  A bit that no layer module of this stage
+    /// uses changes no window class.
+    void set_loop_adapters(std::vector<uint32_t> pass_bits, uint32_t coda_bit);
     /// A looped window (call on stage 0; it drives every stage through next_, piece by piece - see loop_window.cpp): rows / lens / S /
-    /// tokens / pos / pool / user / out as run_slot_segs.  The first S_loop (1..S) segments are the looped ones, the rest plain: every
-    /// segment runs the pass-0 pieces and the tail on its real slot, only the looped prefix runs the passes >= 1;
-    /// loop_slots[(p - 1) * S_loop + s] = the slot index of looped segment s's pass-p loop session (the same index on every stage).
+    /// tokens / pos / pool / user / out as run_slot_segs.  passes[s] (most first, passes[0] >= 2) is segment s's number of passes, 1 = plain:
+    /// every segment runs the pass-0 pieces and the tail on its real slot, and pass p's pieces run the prefix with passes[s] > p (none: the
+    /// piece is left out); the rows of a segment that is done wait for the tail as a plain one's.
+    /// loop_slots[(p - 1) * S + s] = the slot index of segment s's pass-p loop session (the same index on every stage).
     /// The slots' sampling, ucen, LoRA mask and max thinking apply to every pass.  The window's commit is commit_slots /
     /// commit_slots_begin / commit_slots_end as for a plain window, every piece committed with the caller's n_keep, where
     /// keep_of[s] = the index in n_keep of window segment s (nullptr: s itself).
     bool run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
-                       const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
+                       const int* loop_slots, const int* passes, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
     /// --profile: host-measured ms per window of each piece of the looped windows since the last call (launch to sync, the
     /// CPU experts' service included), one line per piece; empty before any looped window.  Stage 0 reports the chain.
     std::string loop_report();
@@ -741,9 +743,13 @@ private:
     std::unordered_map<uint64_t, uint64_t> lp_charge_;   ///< loop_graph_room's charge per looped piece graph (exec_lp_'s key)
     void lp_uncharge(uint64_t key);                      ///< UINT64_MAX: every one
     uint64_t lp_kept_ = 0;                               ///< see lp_drop_kept
-    uint32_t loop_pass_bits_[8] = {}, loop_coda_bit_ = 0;   ///< set_loop_adapters
-    int loop_segs_ = 0;                                     ///< run_loop_segs: the looped segments of the window that runs (its first ones)
+    std::vector<uint32_t> loop_pass_bits_;   ///< set_loop_adapters
+    uint32_t loop_coda_bit_ = 0;
+    std::vector<int> loop_seg_passes_;       ///< run_loop_segs: each segment's passes in the looped window that runs
     uint32_t loop_seg_bits(const LoopPiece* pc, int s) const;   ///< the hidden adapters' bits of segment s's rows in piece pc (null: none)
+    /// A loop file of every depth: each row's gate row in the piece that runs (loop_gate_row), staged on the host, copied to the device
+    /// at the start of a pass >= 1 piece; null with the gates of one depth.
+    int32_t *h_loop_gate_ = nullptr, *m_loop_gate_ = nullptr, *loop_gate_ = nullptr;
     struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
     bool loop_p1_ = false;                ///< --exp loop_p1 (commit_p1): no loop sessions; passes >= 1 on the real slots, their state writes undone
     float* loop_kv_save_ = nullptr;       ///< loop_p1: pass 0's raw K, V rows of this stage's core QSA layers ([qi - loop_q0_][K, V][max_t_][NKV * HD])
@@ -760,7 +766,7 @@ private:
     std::map<uint64_t, cudaGraphExec_t> commit_lp_; ///< its commit graph, by lkey_of(R, idx)
     // stage 0 only: the plan and the window just run, for its commit
     std::vector<LoopPiece> loop_plan_;
-    /// One piece's run: its own rows (all S segments for pass 0 and the tail, the looped prefix for a pass >= 1) and each segment's index in the commit's n_keep.
+    /// One piece's run: its own rows (all S segments for pass 0 and the tail, the prefix that runs the pass for a pass >= 1) and each segment's index in the commit's n_keep.
     struct LoopRun { int piece = 0; int R = 0, S = 0; std::vector<int> slots, lens, keep_of; std::vector<int64_t> pos0; std::vector<int32_t> tokens; };
     std::vector<LoopRun> loop_runs_;
     bool loop_commit_pending_ = false;    ///< a looped window ran and is not committed

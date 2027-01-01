@@ -153,6 +153,7 @@ Verifier::~Verifier() {
     if (lp_buf_) cudaFree(lp_buf_);
     if (h_commitb_) cudaFreeHost(h_commitb_);
     if (h_ad_) cudaFreeHost(h_ad_);
+    if (h_loop_gate_) cudaFreeHost(h_loop_gate_);
     if (h_segb_) cudaFreeHost(h_segb_);
     if (h_segf_) cudaFreeHost(h_segf_);
     if (h_qseg_) cudaFreeHost(h_qseg_);

@@ -6,6 +6,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/models/qwen4exp/kernels/loop.hpp"
 #include "basalt/models/qwen4exp/kernels/route_mode.hpp"
 #include "basalt/models/qwen4exp/kernels/route_trim.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
@@ -158,6 +159,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         const SessionState& sx = *slots_[(size_t) slots[sg]];
         const SessionState& sf = *slots_[(size_t) fs[sg]];   // the flags' session: the real slot's
         const uint32_t piece_bits = loop_seg_bits(pc, sg);
+        const int gate_row = h_loop_gate_ != nullptr && pc != nullptr && pc->pass >= 1 ? loop_gate_row(*loop_dev_, loop_seg_passes_[(size_t) sg], pc->pass) : -1;
         int32_t prev[2] = {sx.ple_prev[0], sx.ple_prev[1]};
         h_qseg_[kQsaSegMaxRows + sg] = QsaSeg{slots[sg], r0, n, 0};
         int32_t* c = h_commitb_ + (size_t) slots[sg] * CB;   // the commit's rows, all kept until commit_slots says less
@@ -177,6 +179,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             q2_rows_[(size_t) t] = pc != nullptr ? 0 : sf.copies_of(j > 0, false);
             set_rows_h_[t] = sf.experts;
             if (adapted_) h_ad_[t] = adapter_of(slots[sg]);
+            if (gate_row >= 0) h_loop_gate_[t] = gate_row;
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);
             const int32_t rope_pos = basalt::kernels::rope_word((int32_t) pos + ((size_t) fs[sg] < slot_rope_off_.size() ? slot_rope_off_[(size_t) fs[sg]] : 0), sf.rope_prof);
             for (int64_t h = 0; h < g.n_head; ++h) h_pos_[t * g.n_head + h] = rope_pos;

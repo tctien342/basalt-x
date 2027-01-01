@@ -11,6 +11,8 @@
 //                                                        or LoopCD(s0) in place          -> keep      (p = P - 1)
 //   CD  [28, 40) real   keep    the layers past the core and the head
 //
+// A window's segments may run different numbers of passes (a loop file of every depth): they stand most passes first, pass p's pieces run
+// the prefix that has it, and the rows that are done stay in the stage's buffers until the tail, as a plain slot's do.
 // (P - 1 loop passes, p = 1..P - 1; the list is built from the chain's stage ranges, so one card and other splits follow.)
 // The pending state between graphs is (R_, bo_, inj2_) as between layers; "keep" continues from the stage's own buffers, "loop back"
 // is the rows the stage of layer 27 writes and the stage of layer 12 reads (in that reader's VRAM, written peer to peer; see link_rows).
@@ -112,6 +114,9 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     loop_back_ = back;
     loop_g0_ = g0; loop_ng_ = ng; loop_q0_ = q0; loop_nq_ = nq;
     loop_p1_ = p1;
+    if (dev->all_depths && h_loop_gate_ == nullptr &&
+        !mapped((size_t) max_t_ * sizeof(int32_t), (void**) &h_loop_gate_, (void**) &m_loop_gate_, "loop gate rows", &err))
+        return false;
     loop_bytes_ = std::max<uint64_t>(loop_carve(nullptr), 256);
     // commit_p1 is lazy: the buffers come with the loop's first use (loop_mem) and go when it idles; else they are taken now
     if (!p1 && !loop_mem(nullptr, err)) return false;
@@ -155,7 +160,9 @@ uint64_t Verifier::loop_carve(void* base) {
         if (reps) loop_rep_.push_back(r);
     }
     loop_kv_save_ = loop_p1_ ? b.take<float>((uint64_t) (loop_nq_ * 2 * MT * g.n_head_kv * g.head_dim)) : nullptr;
+    loop_gate_ = D.all_depths ? b.take<int32_t>((uint64_t) MT) : nullptr;
     if (!reps) {
+        loop_gate_ = nullptr;
         loop_anchor_ = loop_s0_ = loop_sp_ = nullptr;
         loop_scratch_ = nullptr;
         loop_deltas_ = nullptr;
@@ -215,6 +222,7 @@ void Verifier::loop_release() {
     loop_scratch_ = nullptr;
     loop_deltas_ = nullptr;
     loop_kv_save_ = nullptr;
+    loop_gate_ = nullptr;
     loop_rep_.clear();
 }
 
@@ -233,14 +241,17 @@ void Verifier::lp_uncharge(uint64_t key) {
     }
 }
 
-void Verifier::set_loop_adapters(const uint32_t* pass_bits, int n_passes, uint32_t coda_bit) {
-    for (int p = 0; p < 8; ++p) loop_pass_bits_[p] = pass_bits != nullptr && p < n_passes ? pass_bits[p] : 0u;
+void Verifier::set_loop_adapters(std::vector<uint32_t> pass_bits, uint32_t coda_bit) {
+    loop_pass_bits_ = std::move(pass_bits);
     loop_coda_bit_ = coda_bit;
 }
 
 uint32_t Verifier::loop_seg_bits(const LoopPiece* pc, int s) const {
-    if (pc == nullptr || s >= loop_segs_) return 0;   // (a plain segment: the model's own layers, in the tail of a looped window too)
-    return pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
+    if (pc == nullptr || loop_seg_passes_[(size_t) s] < 2) return 0;   // (a plain segment: the model's own layers, in the tail too)
+    if (pc->tail) return loop_coda_bit_;
+    if (pc->pass < 1) return 0;
+    const size_t row = (size_t) basalt::kernels::loop_gate_row(*loop_dev_, loop_seg_passes_[(size_t) s], pc->pass);
+    return row < loop_pass_bits_.size() ? loop_pass_bits_[row] : 0u;
 }
 
 // ================================ THE RECORDER'S HOOKS ================================
@@ -258,6 +269,7 @@ bool Verifier::WindowRecorder::loop_before(int64_t l) {
         if (D.mix_layer[m] == l) { mixer = true; mi = m; }
     const bool tap = pass_ == 0 && !pc_->tail && l == cl;
     const bool entry = pass_ >= 1 && l == cl;
+    if (pass_ >= 1 && l == a_ && D.all_depths) copy_i32_from_mapped(v_.loop_gate_, v_.m_loop_gate_, T, cs);
     if (!(tap || entry || (mixer && pass_ >= 1))) return true;
     if (cvec().covers(l - 1)) { err = "verify: looped windows do not run with a control vector on layer " + std::to_string(l - 1); return false; }
     if (comb_def) flush_comb();   // the loop op reads the formed FFN output (record_moe.cpp defers a one-row window's combine to the next read)
@@ -265,10 +277,10 @@ bool Verifier::WindowRecorder::loop_before(int64_t l) {
         if (tap) {
             loop_flush(v_.R_, v_.bo_, v_.inj2_, v_.loop_anchor_, T, D, cs);
         } else {
-            if (entry) loop_entry(v_.R_, v_.bo_, v_.inj2_, v_.loop_anchor_, v_.loop_sp_, pass_, T, D, v_.loop_scratch_, cs);
+            if (entry) loop_entry(v_.R_, v_.bo_, v_.inj2_, v_.loop_anchor_, v_.loop_sp_, pass_, T, D, v_.loop_scratch_, cs, v_.loop_gate_);
             if (D.semantics == 2) {   // the pass's mixer deltas all read the previous pass's output (= loop_sp_ after the entry): once, up front
                 if (entry) loop_mix_deltas(v_.loop_sp_, pass_, T, D, v_.loop_deltas_, v_.loop_scratch_, cs);
-                if (mixer) loop_mix_apply(v_.R_, v_.bo_, v_.inj2_, v_.loop_deltas_ + (size_t) mi * T * HC * N, mi, pass_, T, D, cs);
+                if (mixer) loop_mix_apply(v_.R_, v_.bo_, v_.inj2_, v_.loop_deltas_ + (size_t) mi * T * HC * N, mi, pass_, T, D, cs, v_.loop_gate_);
             } else if (mixer) {
                 loop_mixer(v_.R_, v_.bo_, v_.inj2_, v_.loop_sp_, mi, pass_, T, D, v_.loop_scratch_, cs);
             }
@@ -436,32 +448,38 @@ void Verifier::loop_syn_dump(const std::vector<Verifier*>& st) {
 // ================================ THE WINDOW ================================
 
 bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
-                             const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out,
+                             const int* loop_slots, const int* passes, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out,
                              std::string& err) {
     if (loop_arena_ == nullptr) { err = "verify: a looped window before the loop's buffers are loaded (loop_mem)"; return false; }
     if (loop_dev_ == nullptr || (loop_n_sess_ <= 0 && !loop_p1_) || slots_.empty()) { err = "verify: a looped window needs set_loop and loop sessions"; return false; }
-    if (S_loop < 1 || S_loop > S) { err = "verify: a looped window needs 1..S looped segments"; return false; }
+    const int P = loop_dev_->passes;
+    if (S < 1 || passes[0] < 2) { err = "verify: a looped window needs a looped segment in front"; return false; }
+    for (int s = 0; s < S; ++s)
+        if (passes[s] < 1 || passes[s] > P || (passes[s] > 1 && passes[s] < P && !loop_dev_->all_depths) || (s > 0 && passes[s] > passes[s - 1])) {
+            err = "verify: a looped window's segments stand most passes first, each with a number of passes the loop file has";
+            return false;
+        }
     for (int s = 0; keep_of != nullptr && s < S; ++s) {
         bool dup = keep_of[s] < 0 || keep_of[s] >= S;
         for (int j = 0; !dup && j < s; ++j) dup = keep_of[j] == keep_of[s];
         if (dup) { err = "verify: a looped window's commit order is not a permutation of its segments"; return false; }
     }
     if (!loop_plan(err)) return false;
-    const int P = loop_dev_->passes;
     const int first_loop = (int) slots_.size() - loop_n_sess_;
-    for (int i = 0; !loop_p1_ && i < (P - 1) * S_loop; ++i) {   // (commit_p1: loop_slots unused)
+    const auto runs = [&](int i) { return passes[i % S] > i / S + 1; };   // (segment i % S runs pass i / S + 1)
+    for (int i = 0; !loop_p1_ && i < (P - 1) * S; ++i) {   // (commit_p1: loop_slots unused)
+        if (!runs(i)) continue;
         bool dup = false;
-        for (int j = 0; j < i; ++j) dup = dup || loop_slots[j] == loop_slots[i];
+        for (int j = 0; j < i; ++j) dup = dup || (runs(j) && loop_slots[j] == loop_slots[i]);
         if (loop_slots[i] < first_loop || loop_slots[i] >= (int) slots_.size() || dup) {
             err = "verify: a looped window's loop session is not one of the loop sessions, or is named twice";
             return false;
         }
     }
-    int R = 0, R_l = 0;
-    for (int s = 0; s < S; ++s) {
-        R += lens != nullptr ? lens[s] : 1;
-        if (s < S_loop) R_l = R;
-    }
+    // the segments and rows that run pass p (0: all of them)
+    std::vector<int> n_seg((size_t) P, 0), n_row((size_t) P, 0);
+    for (int p = 0; p < P; ++p)
+        for (int s = 0; s < S && passes[s] > p; ++s) { ++n_seg[(size_t) p]; n_row[(size_t) p] += lens != nullptr ? lens[s] : 1; }
     std::vector<int> ones;
     if (lens == nullptr) ones.assign((size_t) S, 1);
     const int* ln = lens != nullptr ? lens : ones.data();
@@ -472,21 +490,22 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     loop_commit_done_ = false;
     loop_runs_.clear();
     for (Verifier* v : st) {
-        v->loop_segs_ = S_loop;
+        v->loop_seg_passes_.assign(passes, passes + S);
         if (v->ov_.on) v->ov_window_begin();
     }
     // Every piece's graph room is taken before any piece runs: a refusal (the LoRA arena short) then leaves every slot's state
     // as the window found it (the pieces append their rows' K/V cells and indexer tails in place; plain rows share the window).
     for (const LoopPiece& pc : loop_plan_) {
-        const int* ids = pc.pass == 0 || loop_p1_ ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
-        const int Sp = pc.pass == 0 ? S : S_loop, Rp = pc.pass == 0 ? R : R_l;
-        if (!pc.v->batch_room(ids, slots, Sp, Rp, &pc, err)) return false;
+        const int* ids = pc.pass == 0 || loop_p1_ ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S;
+        const int Sp = n_seg[(size_t) pc.pass], Rp = n_row[(size_t) pc.pass];
+        if (Sp > 0 && !pc.v->batch_room(ids, slots, Sp, Rp, &pc, err)) return false;
     }
     for (const LoopPiece& pc : loop_plan_) {
-        // pass 0 and the tail: every segment on its real slot; a pass >= 1: the looped prefix on its loop sessions (flags of the real slots),
-        // or with commit_p1 on the real slots too (the pass reads their committed state, leaves it as pass 0 left it: record_qsa/record_gdn)
-        const int* ids = pc.pass == 0 || loop_p1_ ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
-        const int Sp = pc.pass == 0 ? S : S_loop, Rp = pc.pass == 0 ? R : R_l;
+        // pass 0 and the tail: every segment on its real slot; a pass >= 1: the prefix that runs it on its loop sessions (flags of the real
+        // slots), or with commit_p1 on the real slots too (the pass reads their committed state, leaves it as pass 0 left it: record_qsa/record_gdn)
+        const int* ids = pc.pass == 0 || loop_p1_ ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S;
+        const int Sp = n_seg[(size_t) pc.pass], Rp = n_row[(size_t) pc.pass];
+        if (Sp == 0) continue;   // (no reply in this window has that many passes)
         size_t si = 0;
         while (st[si] != pc.v) ++si;
         if (!pc.v->loop_run_piece(pc, ids, slots, ln, Sp, tokens, pos, pool, users[si], out, err)) return false;

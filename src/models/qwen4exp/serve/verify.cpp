@@ -408,9 +408,10 @@ int Engine::init_verify() {
                 return 1;
             }
             if (o.loop_depth > 1 && o.loop_lora_first >= 0) {   // Looped FN: the hidden adapters' mask bits the pass pieces and the tail carry
-                uint32_t pass_bits[8] = {};
-                for (int p = 1; p < o.loop_depth && p <= 8; ++p) pass_bits[p - 1] = 1u << lora_bit_of(loop_lora_name(p));
-                vk.set_loop_adapters(pass_bits, o.loop_depth - 1, 1u << lora_bit_of(loop_lora_name(0)));
+                std::vector<uint32_t> bits;   // by loop_gate_row
+                for (int d = o.loop_all_depths ? 2 : o.loop_depth; d <= o.loop_depth; ++d)
+                    for (int p = 1; p < d; ++p) bits.push_back(1u << o.loop_lora_bit(d, p));
+                vk.set_loop_adapters(std::move(bits), 1u << o.loop_lora_bit(0, 0));
             }
             if (!vk.init_slots(ptrs, err, n_loop)) {
                 basalt::log::error("basalt serve", "slots, stage %zu: %s", k + 1, err.c_str());
@@ -512,7 +513,7 @@ bool Engine::loop_setup(std::string& e) {
             e = "the loop file runs " + std::to_string(loop_devs_[k].passes) + " passes, not --loop-depth " + std::to_string(o.loop_depth);
             return false;
         }
-        if (loop_devs_[k].semantics != o.loop_version || loop_devs_[k].core_start != o.loop_core_lb || loop_devs_[k].core_end != o.loop_core_hi) {
+        if (loop_devs_[k].semantics != o.loop_version || loop_devs_[k].all_depths != o.loop_all_depths || loop_devs_[k].core_start != o.loop_core_lb || loop_devs_[k].core_end != o.loop_core_hi) {
             e = "the loop file's header changed since the flags were read";
             return false;
         }
@@ -547,8 +548,8 @@ bool Engine::loop_setup(std::string& e) {
     }
     loop_back_ = back;
     const int n_sessions = (int) bslot_ss[0].size() - o.batch;   // per stage: seats * (depth - 1)
-    seat_holder_.assign(loop_p1_ ? 0 : (size_t) n_sessions / (size_t) (o.loop_depth - 1), -1);
-    seat_of_.assign((size_t) o.batch, -1);
+    loop_holder_.assign(loop_p1_ ? 0 : (size_t) n_sessions, -1);
+    passes_.assign((size_t) o.batch, 1);
     char id[128];
     std::snprintf(id, sizeof id, "loop depth=%d size=%zu hash=%016llx", o.loop_depth, file.size(),
                   (unsigned long long) basalt::core::conversation_store_hash(file.data(), file.size(), 1));
@@ -570,8 +571,8 @@ bool Engine::loop_setup(std::string& e) {
             if (basalt::kernels::lora_arena_state(dev0).on) basalt::kernels::lora_arena_graph_release(dev0, bytes, "looped-graphs");
         };
     }
-    basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s; loop-back rows %s", loop_depth, seat_holder_.size(),
-                      seat_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory");
+    basalt::log::info("basalt serve", "loop: depth %d%s, %zu loop session%s, %s; loop-back rows %s", loop_depth,
+                      o.loop_all_depths && loop_depth > 2 ? " and each below it" : "", loop_holder_.size(), loop_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory");
     return true;
 }
 

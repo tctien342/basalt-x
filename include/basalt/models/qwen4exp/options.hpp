@@ -12,15 +12,11 @@
 
 namespace basalt::models::qwen4exp {
 
-/// The hidden loop adapters' names in --lora order: pass 1 .. depth-1, then the coda (pass 0).
-inline std::string loop_lora_name(int pass) { return pass > 0 ? "loop-pass" + std::to_string(pass) : std::string("loop-coda"); }
-/// The mask bit a registered adapter has (its position in --lora order), -1 when none: the hidden loop adapters' bits are
-/// `lora_bit_of(loop_lora_name(p))`.  Valid once the adapters are registered (load/weights.cpp).
-inline int lora_bit_of(const std::string& name) {
-    const std::vector<std::string>& n = kernels::lora_names();
-    for (size_t i = 0; i < n.size(); ++i)
-        if (n[i] == name) return (int) i;
-    return -1;
+/// The hidden loop adapters' names in --lora order: pass 1 .. depth-1 of the greatest depth, then with a file of every depth those of each
+/// lesser one (`depth` > 0), then the coda (pass 0), which every depth shares.
+inline std::string loop_lora_name(int pass, int depth = 0) {
+    if (pass < 1) return "loop-coda";
+    return (depth > 0 ? "loop-d" + std::to_string(depth) + "-pass" : std::string("loop-pass")) + std::to_string(pass);
 }
 
 struct Options : CommonOptions {
@@ -195,7 +191,7 @@ struct Options : CommonOptions {
     /// read from pinned host RAM; kernels/xlora.hpp).  0: every slice is read from the host.
     int xlora_cache_mib = 256;
     /// --loop FILE --loop-depth N: Looped-Qwen4 (kernels/loop.hpp).  FILE is a `.bsltloop` (serve/engine/loop.py); depth 1
-    /// is off, 2 or 3 runs a request with `loop=1` through the core layers that many times and needs FILE's passes to equal N.
+    /// is off, 2 or 3 is the greatest number of passes a request may ask (`loop=2`, `loop=3`; `loop=1`: N) and equals FILE's passes.
     std::string loop_file;
     int loop_depth = 1;
     /// --loop-seats N: the loop seats (looped conversations whose extra passes are in VRAM at once); 0 = by the file: version 1
@@ -207,13 +203,38 @@ struct Options : CommonOptions {
     int loop_version = 1;
     int64_t loop_core_lb = 12, loop_core_hi = 28;
     int64_t loop_late_bytes = 0;
-    /// --loop-lora pass<p>=FILE (p = 1 .. depth-1) and coda=FILE (repeatable): the hidden adapters of a version 2 loop file (BSLTLORA
+    /// --loop-lora pass<p>=FILE (p = 1 .. depth-1), d<k>-pass<p>=FILE for each lesser depth k of a file of every depth, and coda=FILE
+    /// (repeatable): the hidden adapters of a version 2 loop file (BSLTLORA
     /// files written beside it by serve/engine/loop.py); a version 1 file has none.  finish_flags appends them to lora_files after
     /// the user's under loop_lora_name(p) ("loop-pass1" .. , "loop-coda"): their mask bits are never requestable (lora_runnable), the
     /// engine ORs them into the rows of the pass or of the coda, and a request's profile never holds them.  First index in
     /// lora_files, -1: none.
     std::vector<std::pair<std::string, std::string>> loop_lora_files;
     int loop_lora_first = -1;
+    int loop_lora_count = 0;
+    /// The loop file holds the gates of every depth 2 .. loop_depth (version 2 above 2 passes): a request may ask any of them
+    /// (`loop=N`).  Else the one depth it was made for.
+    bool loop_all_depths = false;
+    /// The mask bit (the position in lora_files) of the hidden adapter that pass `pass` of a reply of `depth` passes carries, or of the
+    /// coda's (pass 0); -1 without hidden adapters.
+    int loop_lora_bit(int depth, int pass) const {
+        if (loop_lora_first < 0) return -1;
+        if (pass < 1) return loop_lora_first + loop_lora_count - 1;
+        return loop_lora_first + (depth == loop_depth ? 0 : loop_depth - 1 + (depth - 1) * (depth - 2) / 2) + pass - 1;
+    }
+    /// Every hidden adapter's bit, and those in the rows of a reply of `depth` passes (its passes' and the coda's).
+    uint32_t loop_hidden_bits() const { return loop_lora_first < 0 ? 0u : ((1u << loop_lora_count) - 1u) << loop_lora_first; }
+    uint32_t loop_depth_bits(int depth) const {
+        uint32_t bits = 0;
+        for (int p = 0; loop_lora_first >= 0 && p < depth; ++p) bits |= 1u << loop_lora_bit(depth, p);
+        return bits;
+    }
+    /// The passes of a request with `loop=asked`: 1 is the engine's own depth; 0: this engine cannot run it.
+    int loop_passes(int asked) const {
+        if (loop_depth < 2 || asked < 1) return 0;
+        if (asked == 1 || asked == loop_depth) return loop_depth;
+        return loop_all_depths && asked < loop_depth ? asked : 0;
+    }
     /// Not options, set while loading: the digests of the ucen table and of each adapter file by mask bit (load/weights.cpp; a hot
     /// ADD sets its bit's), which the disk conversation store keys profiles by (Session::profile_content).
     uint64_t ucen_digest = 0;

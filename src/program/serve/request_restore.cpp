@@ -182,6 +182,14 @@ Flow Request::restore() {
         std::printf("ERR rope_profile=%d is not available in this engine's RoPE context profiles\n", req_rope);
         return Flow::next;
     }
+    if (req_loop != 0 && runtime_.slot_session(0).has_loop()) {   // (an engine without the loop: loop_admit's refusal)
+        const int passes = runtime_.slot_session(0).loop_passes(req_loop);
+        if (passes == 0) {
+            std::printf("ERR loop=%d: this engine does not run that number of passes\n", req_loop);
+            return Flow::next;
+        }
+        req_loop = passes;
+    }
     want_cvec = cvec_wanted();
     want_wtag = wtag_wanted();
     want_adapter = adapter_wanted();

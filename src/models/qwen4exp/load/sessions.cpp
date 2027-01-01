@@ -805,8 +805,8 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
 
     // ---- Looped Qwen4 / FN (--loop-depth 2 or 3): the loop seats' sessions.  A looped slot's extra passes 1 .. depth-1 each keep their own GDN
     // rows and QSA K/V over the core layers [core_lb, core_hi) of the loop file (Qwen4 12..28, FN 16..32) of every stage (its part:
-    // [max(lo, core_lb), min(hi, core_hi))), sessions of the slots' kind appended after the o.batch real ones on every stage: engine slot
-    // index o.batch + seat * (depth - 1) + (pass - 1), the same on every stage (Engine::loop_index).  --loop-seats sets the seats; by
+    // [max(lo, core_lb), min(hi, core_hi))), sessions of the slots' kind appended after the o.batch real ones on every stage: one
+    // pool of seats * (depth - 1), a reply of N passes takes N - 1 of it (Engine::loop_bind).  --loop-seats sets the seats; by
     // the file: Qwen4 two at depth 3 and four at depth 2, FN one (a seat is ~250 MiB there: 12 GDN + 4 QSA layers of a 512K slot).  The
     // stage holding the core's first layer gives them their host leases (the pass's K/V pages, from the same pool as the slots'; a
     // looped token takes `depth` cells of that pool, the real session's and one per extra pass); the later stages' tables follow.

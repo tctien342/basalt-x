@@ -26,9 +26,11 @@ constexpr int kTopK = 10;                // the routed experts per token
 constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log probability
 
 // The loop file's header (layout in serve/engine/loop.py): "BSLTLOOP", then u32 version, passes, core_start, core_end, hc, n_embd,
-// rank_entry, rank_mix, n_mix.  The rest is read and checked by kernels::loop_upload; this is what the load plan needs before it.
+// rank_entry, rank_mix, n_mix, then mixer_layer[n_mix], omega and reserved[3] (reserved[1] = 1: the gates of every depth).  The rest is
+// read and checked by kernels::loop_upload; this is what the load plan needs before it.
 struct LoopHeader {
     uint32_t version = 0, passes = 0, core_start = 0, core_end = 0, hc = 0, n_embd = 0;
+    bool all_depths = false;
     uintmax_t size = 0;
 };
 
@@ -36,12 +38,12 @@ bool read_loop_header(const std::string& path, LoopHeader& h, std::string& why) 
     std::error_code ec;
     h.size = std::filesystem::file_size(path, ec);
     std::ifstream f(path, std::ios::binary);
-    char raw[8 + 6 * 4];
+    char raw[8 + 9 * 4];
     if (ec || !f.read(raw, sizeof raw) || std::memcmp(raw, "BSLTLOOP", 8) != 0) {
         why = "cannot read " + path + " as a loop file (.bsltloop)";
         return false;
     }
-    uint32_t w[6];
+    uint32_t w[9];
     std::memcpy(w, raw + 8, sizeof w);
     h.version = w[0], h.passes = w[1], h.core_start = w[2], h.core_end = w[3], h.hc = w[4], h.n_embd = w[5];
     if (h.version != 1 && h.version != 2) {
@@ -52,10 +54,13 @@ bool read_loop_header(const std::string& path, LoopHeader& h, std::string& why) 
         why = path + ": an empty core";
         return false;
     }
+    if (uint32_t every = 0; h.version == 2 && f.seekg((std::streamoff) (sizeof raw + ((size_t) w[8] + 2) * 4)) && f.read((char*) &every, 4))
+        h.all_depths = every == 1;
     return true;
 }
 
 constexpr int64_t kLoopReplayMib = 64;   // what a looped start holds besides the files: replay rows, anchor/state rows, scratch, 2-3 more graphs per row count
+constexpr int64_t kLoopPassMib = 40;     // and for each pass past the second: its replay rows and graphs
 
 }  // namespace
 
@@ -304,23 +309,30 @@ std::optional<int> finish_flags(Options& o) {
         o.loop_version = (int) h.version;
         o.loop_core_lb = h.core_start;
         o.loop_core_hi = h.core_end;
+        o.loop_all_depths = h.all_depths;
         // (--exp loop_p1: nothing of the loop loads at the start, the first looped request takes it from the LoRA arena: the cache keeps it)
-        o.loop_late_bytes = basalt::core::exp_flag("loop_p1", 0) != 0 ? 0 : (int64_t) h.size + (kLoopReplayMib << 20);
+        o.loop_late_bytes = basalt::core::exp_flag("loop_p1", 0) != 0 ? 0 : (int64_t) h.size + ((kLoopReplayMib + kLoopPassMib * (o.loop_depth - 2)) << 20);
         if (h.version != 2 && !o.loop_lora_files.empty()) {
             basalt::log::error("basalt", "--loop-lora: a version 1 loop file has no hidden adapters");
             return 2;
         }
         if (h.version == 2) {
-            // the hidden adapters (pass 1 .. depth-1, then the coda), after every user adapter so their bits come last: a request names only the user's
+            // the hidden adapters (pass 1 .. depth-1, the lesser depths' passes, then the coda: Options::loop_lora_bit), after every user
+            // adapter so their bits come last: a request names only the user's
             std::error_code ec;
             o.loop_lora_first = (int) o.lora_files.size();
-            for (int p = 1; p <= o.loop_depth; ++p) {
-                const int pass = p < o.loop_depth ? p : 0;
-                const std::string want = pass > 0 ? "pass" + std::to_string(pass) : std::string("coda");
+            std::vector<std::string> names;
+            for (int p = 1; p < o.loop_depth; ++p) names.push_back(loop_lora_name(p));
+            for (int d = 2; o.loop_all_depths && d < o.loop_depth; ++d)
+                for (int p = 1; p < d; ++p) names.push_back(loop_lora_name(p, d));
+            names.push_back(loop_lora_name(0));
+            o.loop_lora_count = (int) names.size();
+            for (const std::string& name : names) {
+                const std::string want = name.substr(5);   // (without "loop-")
                 const auto at = std::find_if(o.loop_lora_files.begin(), o.loop_lora_files.end(), [&](const auto& l) { return l.first == want; });
                 if (at == o.loop_lora_files.end()) {
-                    basalt::log::error("basalt", "--loop-lora %s=FILE is missing (a version 2 loop file at depth %d needs pass1..pass%d and coda)", want.c_str(),
-                                       o.loop_depth, o.loop_depth - 1);
+                    basalt::log::error("basalt", "--loop-lora %s=FILE is missing (a version 2 loop file at depth %d needs pass1..pass%d%s and coda)", want.c_str(),
+                                       o.loop_depth, o.loop_depth - 1, o.loop_all_depths ? ", d<k>-pass<p> for each lesser depth k" : "");
                     return 2;
                 }
                 const uintmax_t sz = std::filesystem::file_size(at->second, ec);
@@ -328,16 +340,15 @@ std::optional<int> finish_flags(Options& o) {
                     basalt::log::error("basalt", "--loop-lora %s: cannot read %s", want.c_str(), at->second.c_str());
                     return 2;
                 }
-                if (std::any_of(o.lora_files.begin(), o.lora_files.begin() + o.loop_lora_first, [&](const auto& l) { return l.first == loop_lora_name(pass); })) {
-                    basalt::log::error("basalt", "--lora: the name %s is the loop's", loop_lora_name(pass).c_str());
+                if (std::any_of(o.lora_files.begin(), o.lora_files.begin() + o.loop_lora_first, [&](const auto& l) { return l.first == name; })) {
+                    basalt::log::error("basalt", "--lora: the name %s is the loop's", name.c_str());
                     return 2;
                 }
-                o.lora_files.emplace_back(loop_lora_name(pass), at->second);
+                o.lora_files.emplace_back(name, at->second);
                 o.loop_late_bytes += (int64_t) sz;
             }
-            if (o.loop_lora_files.size() != (size_t) o.loop_depth) {
-                basalt::log::error("basalt", "--loop-lora: %zu given, a depth %d loop takes %d (pass1..pass%d, coda)", o.loop_lora_files.size(), o.loop_depth,
-                                   o.loop_depth, o.loop_depth - 1);
+            if (o.loop_lora_files.size() != names.size()) {
+                basalt::log::error("basalt", "--loop-lora: %zu given, this depth %d loop file takes %zu", o.loop_lora_files.size(), o.loop_depth, names.size());
                 return 2;
             }
         }

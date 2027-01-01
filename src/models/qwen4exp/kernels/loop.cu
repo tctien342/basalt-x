@@ -524,11 +524,12 @@ template <int N>
 __global__ void __launch_bounds__(RowGeo<N>::THREADS) loop_entry2_k(float* R, float* bo, const float* __restrict__ anchor,
                                                                     const float* __restrict__ s, const float* __restrict__ delta,
                                                                     const float* __restrict__ norm_s, const float* __restrict__ gs,
-                                                                    const float* __restrict__ gm) {
+                                                                    const float* __restrict__ gm, const int32_t* __restrict__ gate_rows) {
     using G = RowGeo<N>;
     constexpr int H = kHc * N;
     __shared__ float red[2][32];
     const size_t t = blockIdx.x;
+    const size_t gr = gate_rows != nullptr ? (size_t) gate_rows[t] * H : 0;
     const int c = threadIdx.x / G::TPS, lt = threadIdx.x % G::TPS;
     float a[G::NV][8], sv[G::NV][8];
     float ssa = 0.0f, sss = 0.0f;
@@ -551,8 +552,8 @@ __global__ void __launch_bounds__(RowGeo<N>::THREADS) loop_entry2_k(float* R, fl
         float w[8], d[8], g1[8], g2[8], o[8];
         ld8(norm_s + v0, w);
         ld8(delta + e, d);
-        ld8(gs + v0, g1);
-        ld8(gm + v0, g2);
+        ld8(gs + gr + v0, g1);
+        ld8(gm + gr + v0, g2);
 #pragma unroll
         for (int k = 0; k < 8; ++k) o[k] = a[v][k] + g1[k] * (sv[v][k] * inv_s * w[k] * ra - a[v][k]) + g2[k] * d[k];
         st8(R + e, o);
@@ -566,9 +567,10 @@ __global__ void __launch_bounds__(RowGeo<N>::THREADS) loop_entry2_k(float* R, fl
 template <int N>
 __global__ void __launch_bounds__(64) loop_mix_apply_k(float* R, float* bo, const float* __restrict__ inj,
                                                        const float* __restrict__ delta, const float* __restrict__ opd,
-                                                       const float* __restrict__ gamma) {
+                                                       const float* __restrict__ gamma, const int32_t* __restrict__ gate_rows) {
     constexpr int H = kHc * N;
     const size_t t = blockIdx.y;
+    const size_t gr = gate_rows != nullptr ? (size_t) gate_rows[t] * H : 0;
     const int i = (blockIdx.x * 64 + threadIdx.x) * 4;
     float4 b = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     if (bo != nullptr) b = *reinterpret_cast<const float4*>(bo + t * N + i);
@@ -582,7 +584,7 @@ __global__ void __launch_bounds__(64) loop_mix_apply_k(float* R, float* bo, cons
             x.x += b.x * g; x.y += b.y * g; x.z += b.z * g; x.w += b.w * g;
         }
         const float4 d = *reinterpret_cast<const float4*>(delta + e);
-        const float4 o1 = *reinterpret_cast<const float4*>(opd + v0), g2 = *reinterpret_cast<const float4*>(gamma + v0);
+        const float4 o1 = *reinterpret_cast<const float4*>(opd + gr + v0), g2 = *reinterpret_cast<const float4*>(gamma + gr + v0);
         *reinterpret_cast<float4*>(R + e) = make_float4(o1.x * x.x + g2.x * d.x, o1.y * x.y + g2.y * d.y,
                                                          o1.z * x.z + g2.z * d.z, o1.w * x.w + g2.w * d.w);
     }
@@ -895,7 +897,7 @@ void entry2_big(float* R, float* bo, const float* inj, const float* anchor, floa
         loop_gemm_big<false, kN2><<<dim3(kH2 / 128, rt, 1), 256, 0, st>>>(u);
         loop_entry2_k<kN2><<<(unsigned) rows, RowGeo<kN2>::THREADS, 0, st>>>(
             R + r, bo_t, anchor + r, s_prev_out + r, delta, L.norm_s, L.gs + (size_t) (pass - 1) * kH2,
-            L.gm + (size_t) (pass - 1) * kH2);
+            L.gm + (size_t) (pass - 1) * kH2, nullptr);
         check_launch("entry (big)");
     }
 }
@@ -935,6 +937,24 @@ void mix_deltas_impl(const float* m_prev, int T, const LoopDev& L, int m0, int c
 
 }  // namespace
 
+LoopDev loop_at_depth(const LoopDev& L, int depth) {
+    if (depth < 2 || depth > L.passes || (!L.all_depths && depth != L.passes)) throw std::invalid_argument("loop: the file has no gates for this depth");
+    LoopDev d = L;
+    d.base = nullptr;
+    d.base_owned = false;
+    if (!L.all_depths) return d;
+    const size_t at = (size_t) loop_gate_row(L, depth, 1) * kH2;
+    d.all_depths = false;
+    d.passes = depth;
+    d.gs += at;
+    d.gm += at;
+    for (int m = 0; m < d.n_mix; ++m) {
+        d.mix[m].gamma += at;
+        d.mix[m].opd += at;
+    }
+    return d;
+}
+
 bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::string& err, void* mem, bool header_only) {
     auto fail = [&](const std::string& m) {
         err = "loop: " + m;
@@ -971,6 +991,7 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
     std::memcpy(reserved, f + kFixed + (size_t) n_mix * 4 + 4, 12);
     if (sem == 2) {
         if (reserved[0] != 2) return fail("version 2 file without semantics 2");
+        if (reserved[1] > 1) return fail("unknown gate layout");
         for (int m = 0; m < n_mix; ++m)
             if (layers[m] < h[2] || layers[m] >= h[3]) return fail("a mixer layer outside the core range");
     }
@@ -986,7 +1007,8 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
         if (at + 8 > len) ok = false;
         return off;
     };
-    const size_t g = (size_t) (passes - 1) * hh * 4, hv = hh * 4, mat = hh * kRank * 2;
+    const bool every = sem == 2 && reserved[1] == 1;   // the gates of every depth 2 .. passes, depth by depth (loop_gate_row)
+    const size_t g = (size_t) (every ? passes * (passes - 1) / 2 : passes - 1) * hh * 4, hv = hh * 4, mat = hh * kRank * 2;
     const size_t o_ns = take(hv), o_na = take(hv), o_ea = take(2 * mat), o_eb = take(mat), o_gs = take(g), o_gm = take(g);
     size_t o_m[kMaxMix][5];
     for (int m = 0; m < n_mix; ++m) {
@@ -1012,6 +1034,7 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
     LoopDev dev;
     dev.semantics = sem;
     dev.passes = passes;
+    dev.all_depths = every;
     dev.hc = kHc;
     dev.n = n;
     dev.rank_e = kRank;
@@ -1110,10 +1133,13 @@ void loop_flush(const float* R, const float* bo, const float* inj, float* out, i
 }
 
 void loop_entry(float* R, float* bo, const float* inj, const float* anchor, float* s_prev_out, int pass, int T,
-                const LoopDev& L, void* scratch, cudaStream_t st) {
+                const LoopDev& L, void* scratch, cudaStream_t st, const int32_t* gate_rows) {
     if (T < 1) return;
     if (pass < 1 || pass > L.passes - 1) throw std::invalid_argument("loop: entry pass out of range");
     const bool v2 = L.semantics == 2;
+    if (L.all_depths != (gate_rows != nullptr) || (gate_rows != nullptr && T >= kLoopBigTEntry))
+        throw std::invalid_argument("loop: gate rows go with a file of every depth and a window's rows");
+    const size_t gr = gate_rows != nullptr ? 0 : (size_t) (pass - 1) * (v2 ? kH2 : kH);
     if (v2 && T >= kLoopBigTEntry) {
         entry2_big(R, bo, inj, anchor, s_prev_out, pass, T, L, scratch, st);
         return;
@@ -1147,16 +1173,14 @@ void loop_entry(float* R, float* bo, const float* inj, const float* anchor, floa
             u.T = rows;
             loop_up<kN2, true><<<dim3(kH2 / kColsUp, grid.y), 128, 0, st>>>(u);
             loop_entry2_k<kN2><<<(unsigned) rows, RowGeo<kN2>::THREADS, 0, st>>>(
-                R + r, bo_t, anchor + r, s_prev_out + r, s.delta, L.norm_s, L.gs + (size_t) (pass - 1) * kH2,
-                L.gm + (size_t) (pass - 1) * kH2);
+                R + r, bo_t, anchor + r, s_prev_out + r, s.delta, L.norm_s, L.gs + gr, L.gm + gr, gate_rows != nullptr ? gate_rows + t0 : nullptr);
         } else {
             const Slab s = carve(scratch, slab_rows(T));
             a.zp = s.zp;
             loop_down<kN, true, false><<<grid, 256, 0, st>>>(a);
             launch_up(s, nchunk, L.entry_b, rows, st);
             loop_entry_k<<<(unsigned) rows, kRowThreads, 0, st>>>(R + r, bo_t, anchor + r, s_prev_out + r, s.delta, s.part,
-                                                                 L.norm_s, L.gs + (size_t) (pass - 1) * kH,
-                                                                 L.gm + (size_t) (pass - 1) * kH);
+                                                                 L.norm_s, L.gs + gr, L.gm + gr);
         }
         check_launch("entry");
     }
@@ -1205,14 +1229,15 @@ void loop_mix_delta(const float* m_prev, int mixer_index, int pass, int T, const
 }
 
 void loop_mix_apply(float* R, float* bo, const float* inj, const float* delta_i, int mixer_index, int pass, int T,
-                    const LoopDev& L, cudaStream_t st) {
+                    const LoopDev& L, cudaStream_t st, const int32_t* gate_rows) {
     if (T < 1) return;
     if (L.semantics != 2) throw std::invalid_argument("loop: loop_mix_apply needs semantics 2");
     if (pass < 1 || pass > L.passes - 1 || mixer_index < 0 || mixer_index >= L.n_mix)
         throw std::invalid_argument("loop: mix_apply pass or index out of range");
+    if (L.all_depths != (gate_rows != nullptr)) throw std::invalid_argument("loop: gate rows go with a file of every depth");
     const LoopDev::Mix& m = L.mix[mixer_index];
-    loop_mix_apply_k<kN2><<<dim3(kN2 / 256, (unsigned) T), 64, 0, st>>>(R, bo, inj, delta_i, m.opd + (size_t) (pass - 1) * kH2,
-                                                                         m.gamma + (size_t) (pass - 1) * kH2);
+    const size_t gr = gate_rows != nullptr ? 0 : (size_t) (pass - 1) * kH2;
+    loop_mix_apply_k<kN2><<<dim3(kN2 / 256, (unsigned) T), 64, 0, st>>>(R, bo, inj, delta_i, m.opd + gr, m.gamma + gr, gate_rows);
     check_launch("mix_apply");
 }
 

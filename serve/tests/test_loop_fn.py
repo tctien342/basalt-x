@@ -119,6 +119,27 @@ class Converter(unittest.TestCase):
                     dk = fold_port(t, T, p, q + "dkappa_pass", q + "dkappa_rem", q + "delta_kappa")
                     np.testing.assert_array_equal(lm["opd"][p - 1], np.float32(1.0) + dk)
 
+    def test_a_file_of_three_passes_holds_two_as_well(self):
+        """Above 2 passes the file carries every depth: the part for 2 is the 2-pass file's, gates and adapters, bit for bit."""
+        two, two_lora = self.files(2)
+        three, three_lora = self.files(3)
+        own, part = loop.read_engine_file(two), loop.read_engine_file(three, 2)
+        self.assertEqual((own["passes"], part["passes"], part["gs"].shape), (2, 2, (1, 10240)))
+        for k in ("norm_s", "norm_a", "entry_a", "entry_b", "gs", "gm"):
+            np.testing.assert_array_equal(own[k], part[k])
+        for m in own["mixers"]:
+            for k, a in own["mixers"][m].items():
+                np.testing.assert_array_equal(a, part["mixers"][m][k])
+        self.assertEqual(list(three_lora), ["pass1", "pass2", "d2-pass1", "coda"])
+        for a, b in (("pass1", "d2-pass1"), ("coda", "coda")):
+            self.assertEqual(Path(two_lora[a]).read_bytes(), Path(three_lora[b]).read_bytes())
+        self.assertNotEqual(Path(two_lora["pass1"]).read_bytes(), Path(three_lora["pass1"]).read_bytes())
+        self.assertFalse(np.array_equal(own["gs"][0], loop.read_engine_file(three)["gs"][0]))   # the gates depend on the depth
+        with self.assertRaisesRegex(ValueError, "no gates of 3"):
+            loop.read_engine_file(two, 3)
+        raw = Path(three).read_bytes()
+        self.assertEqual(struct.unpack_from("<3I", raw, 8 + 9 * 4 + 16 * 4 + 4), (2, 1, 0))
+
     def test_pass_and_rem_indices(self):
         """Pass p of T reads pass_delta[p - 1] and rem_delta[T - 1 - p]: T=3 pass 1 uses rem slot 1, pass 2 rem slot 0."""
         t = {k: v.copy() for k, v in self.t.items()}
@@ -208,7 +229,7 @@ class Converter(unittest.TestCase):
     def test_lora_files(self):
         t = self.t
         _, files = self.files(3)
-        self.assertEqual(sorted(files), ["coda", "pass1", "pass2"])
+        self.assertEqual(sorted(files), ["coda", "d2-pass1", "pass1", "pass2"])
         scale = 32.0 / 16
         for name in ("pass1", "pass2", "coda"):
             mods = read_file(Path(files[name]).read_bytes())

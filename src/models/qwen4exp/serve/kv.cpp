@@ -789,9 +789,8 @@ bool Engine::pipe_experts_home() {
 int Engine::peers_with_cells(const KvSide& sd, const basalt::core::SessionState& self) {
     // a loop session (Looped-Qwen4) backs its slot's own cells: that slot is not another one
     int owner = -1;
-    for (int seat = 0; seat < (int) seat_holder_.size() && owner < 0; ++seat)
-        for (int p = 1; p < loop_depth; ++p)
-            if (&stage_state((size_t) sd.idx, o.batch + seat * (loop_depth - 1) + (p - 1)) == &self) owner = seat_holder_[(size_t) seat];
+    for (size_t i = 0; i < loop_holder_.size(); ++i)
+        if (&stage_state((size_t) sd.idx, o.batch + (int) i) == &self) owner = loop_holder_[i];
     int others = 0;
     for (int b = 0; b < o.batch; ++b) {
         const basalt::core::SessionState& u = stage_state((size_t) sd.idx, b);

@@ -10,6 +10,7 @@
 #include "first_token_timing.hpp"
 #include "idle_expiry.hpp"
 #include "loop_guard_policy.hpp"
+#include "loop_sessions.hpp"
 #include "quality_rows.hpp"
 #include "row_budget.hpp"
 #include "think_hold.hpp"
@@ -86,10 +87,15 @@ void stall_report(std::FILE* f, uint64_t layers_during);
 void last_look_dump(const char* why);
 
 /// The conversation profile (`cvec`, a u32): bit 0 the ucen projection (always set without one), bits 1.. the request's K/V-changing
-/// LoRA adapters (`lora_kv_mask() << 1`, so at most bit 30 with 30 adapters), and this top bit a Looped-Qwen4 request (`loop=1`):
-/// its cells and running state hold the loop passes' too, and only a looped request reuses them. The RoPE profile's bits (30, and
+/// LoRA adapters (`lora_kv_mask() << 1`, so at most bit 30 with 30 adapters), and this top bit a Looped-Qwen4 request (`loop=N`):
+/// its cells and running state hold the loop passes' too, and only a request of as many passes reuses them (an engine that runs several
+/// numbers of passes tells them apart by `loop_profile_bits`, in the adapters' bits). The RoPE profile's bits (30, and
 /// 29 with three profiles) are decision_batch.hpp's.
 inline constexpr uint32_t kLoopProfileBit = 0x80000000u;
+/// The profile bits of a request of `passes` passes (0: a plain one).
+inline uint32_t loop_cvec(const basalt::model::ModelSession& s, int passes) {
+    return passes > 0 && s.has_loop() ? kLoopProfileBit | s.loop_profile_bits(passes) << 1 : 0u;
+}
 /// The profile of a model that takes upstream's adapters (`ModelSession::adapter_id`): the id folded to a `cvec` with bit 0 clear, so
 /// that it is never the base model's, which is 1 there (`cvec_wanted` without a ucen projection); 0 for no adapter.
 inline uint32_t adapter_cvec(uint64_t id) {

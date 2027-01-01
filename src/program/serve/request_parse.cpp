@@ -70,7 +70,7 @@ Flow Request::parse() {
     req_q2alone = false;
     req_given.clear();
     req_pmode = false;
-    req_loop = false;
+    req_loop = 0;
     req_rope = 0;
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
     req_relax = default_relax();   // relax=P: this request's --relaxed-drafting (0 = exact)
@@ -152,7 +152,7 @@ Flow Request::parse() {
             else if (key == "adaptk") req_adaptk = std::max(0, std::atoi(tok.c_str() + eq + 1));
             else if (key == "experts") req_experts = std::strtoull(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "expreads") req_expreads = tok.substr(eq + 1) != "0";
-            else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";
+            else if (key == "loop") req_loop = std::max(0, std::atoi(tok.c_str() + eq + 1));
             else if (key == "rope_profile") {
                 req_rope = parse_rope_profile(std::string_view(tok).substr(eq + 1));
                 if (req_rope < 0) {
