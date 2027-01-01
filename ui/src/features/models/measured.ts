@@ -3,21 +3,21 @@
  * They belong to one pack and to the releases named here, so on another pack the page says that they were not measured there. Every reply that counts had its setting
  * proven at work (experts a word, 2-bit copies used) and ran in a known slot. A setting that gave nothing says so; null: not measured yet. Never an estimate.
  */
-export const RUN = { pack: "Flash-Next NVFP4-DQ8", engine: "31g", date: "1 Jan 2027" }
+export const RUN = { pack: "Flash-Next NVFP4-DQ8", engine: "1a", date: "1 Jan 2027" }
 
 export type Optimisation = "list" | "list-code" | "list-code-reads-all" | "auto" | "needed" | "fast" | "faster" | "copies-drafts" | "copies-all" | "copies-prompt" | "performance" | "looped"
 export const MEASURED: Record<Optimisation, string | null> = {
   list: null,             // every list but Coding, and every number of experts but 128 to 512
-  "list-code": "new prompts are read in 18% less time; no gain found while writing. On an older pack it broke Vietnamese and made more code wrong.",
-  "list-code-reads-all": "takes away the list's faster reading. On an older pack it did not repair Vietnamese.",
-  auto: "no gain in speed found with one chat, and prompts are read no faster. With four chats not measured well enough to say.",
-  needed: "no gain in speed at 16. Answers stay very close to the full model.",
-  fast: "about 11% faster, with one chat as with four. Answers stay close to the full model.",
-  faster: null,           // a new rule since 1 Jan 2027: the figures of 31g do not hold for it
-  "copies-drafts": null,
-  "copies-all": "no gain in speed found with one chat, so a reply that runs alone does not use them.",
-  "copies-prompt": "a new prompt of up to about 900 tokens is read in 12 to 26% less time. No gain found at 2,600 tokens.",
-  performance: null,      // the same
+  "list-code": "no sure gain in speed found while writing. Code stays close (about 97% of the next words are the full model's), Vietnamese breaks (about half).",
+  "list-code-reads-all": "the list alone keeps only about half of the full model's next words in Vietnamese. With this switch not measured.",
+  auto: "no gain in speed found, with one chat or with four. About 97% of the next words are the full model's.",
+  needed: "no gain in speed found at 16. About 98% of the next words are the full model's.",
+  fast: "about 7% faster with one chat. With four about 10%, in two rounds only, so not sure. About 96% of the next words are the full model's.",
+  faster: "about 20% faster with one chat, about 40 to 65% with four. About 94% of the next words are the full model's, fewest in prose (about 88%).",
+  "copies-drafts": "no gain in speed found with one chat, so a chat that runs alone uses none. With several not measured.",
+  "copies-all": "no gain in speed found, with one chat or with four. A chat that runs alone uses none. About 99% of the next words are the full model's.",
+  "copies-prompt": "a new prompt of about 150 tokens is read in about 13% less time. At 400 to 2,600 tokens no gain was found.",
+  performance: "about 8% faster with one chat, about 25 to 45% with four. About 97% of the next words are the full model's. With several chats it is quicker and closer than Fast, with one about as quick.",
   looped: null,
 }
 
@@ -32,18 +32,19 @@ export function measuredLine(what: Optimisation, pack?: string, lines = MEASURED
 }
 
 /** "Experts for each word", each against ten experts in turn with it. In the order of `COUNT_COLUMNS`; null: not measured. */
-export const COUNT_COLUMNS = ["Code", "Prose", "3 turns", "4 chats", "word"]
+export const COUNT_COLUMNS = ["Code", "Prose", "Vietnamese", "4 chats", "word"]
 export const COUNT_FIGURES: Record<"ten" | "needed" | "fast" | "faster", (string | null)[]> = {
-  ten: ["0%", "0%", "0%", "0%", "98%"],
-  needed: ["±0%", null, null, null, "98%"],
-  fast: ["+11%", "+10%", "+12%", "+11%", "95%"],
-  faster: [null, null, null, null, null],
+  ten: ["0%", "0%", "0%", "0%", "99%"],
+  needed: ["±0%", "±0%", "±0%", null, "98%"],
+  fast: ["+10%", "±0%", "+10%", "+10%", "96%"],
+  faster: ["+25%", "+10%", "+10%", "+50%", "94%"],
 }
 export const COUNT_NOTES = [
-  `31 Dec 2026 and 1 Jan 2027, ${RUN.pack} on this server, releases 31f and 31g, everything else off. Speed is tokens a second against ten experts in turn with it; each figure is good to 3 to 7 points.`,
-  "Code: 10 rounds with one chat, As needed 17. Prose: 4. Three turns: 4 chats about code. Four chats: 4 rounds of code and prose together.",
-  "Same next word: how often the likeliest next word is the full model's, over 12 texts of code, English and Vietnamese. The full model agrees with itself in 98%, so more cannot be seen.",
-  "KL divergence, the distance from the full model: As needed 0.003, Fast 0.013. A second run of the full model: 0.001.",
-  "Faster has a new rule, not measured yet: a word's best expert always counts, the others only if they weigh enough, more where no graphics card holds them. Performance beside it changes nothing.",
+  `${RUN.date}, ${RUN.pack} on this server, release ${RUN.engine}, everything else off. Speed is tokens a second against ten experts on the same given text, so every row wrote the same words.`,
+  "One chat: 3 texts of code, 2 of English prose, 2 in Vietnamese and 1 that thinks, each once. The speeds are rounded to 5 points, for a single one is good to no more. Over all texts: Fast about +7%, Faster about +20%, As needed no gain found.",
+  "Four chats: 2 rounds with Fast, 3 with Faster (about 40, 40 and 65%). The texts matter more than anything else there.",
+  "Same next word: how often the likeliest next word is the full model's, over 8 texts of 200 tokens. The full model agrees with itself in 99%, so more cannot be seen.",
+  "KL divergence, the distance from the full model: As needed 0.004, Fast 0.016, Faster 0.054 (about 0.02 in code, 0.11 in prose, 0.05 in Vietnamese). A second run of the full model: 0.001.",
+  "Faster always counts a word's best expert and the others only if they weigh enough, more where no graphics card holds them. Performance beside it changes nothing.",
   "Prompts are always read with ten experts, and a looped reply uses ten. Max thinking uses its full number while it thinks; the choice counts from the answer on. It also counts in tool calls and JSON.",
 ]

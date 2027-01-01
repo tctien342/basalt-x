@@ -43,7 +43,7 @@ test("every field has a readable label and a full explanation", () => {
 test("every setting and switch says what was measured, or that nothing was", () => {
   const keys = [...Object.keys(SETTING_TEXT), ...Object.keys(SETTING_TEXT.exp.switches!)]
   expect(Object.keys(MEASURED).sort()).toEqual([...keys].sort())
-  const wrong = Object.entries(MEASURED).filter(([, m]) => m !== NOT_MEASURED && !(m.result && m.setup && /^\d{1,2} (Oct|Nov|Dec)$/.test(m.date)))
+  const wrong = Object.entries(MEASURED).filter(([, m]) => m !== NOT_MEASURED && !(m.result && m.setup && /^\d{1,2} (Oct|Nov|Dec|Jan)$/.test(m.date)))
   expect(wrong).toEqual([])
   // Of another model only when the visible line says so.
   expect(Object.entries(MEASURED).filter(([, m]) => m !== NOT_MEASURED && m.setup.startsWith("Qwen4") !== (m.old === "another model")).map(([k]) => k)).toEqual([])

@@ -54,11 +54,11 @@ const COUNTS: { id: Kind; name: string; range: string; about: string }[] = [
   { id: "ten", name: "Always ten", range: "10", about: "The full model." },
   { id: "needed", name: "As needed", range: "7 to 16", about: "Closest to the full model, but no faster. A word that spreads over many may use more than ten." },
   { id: "fast", name: "Fast", range: "2 to 10", about: "A little faster everywhere, for a small loss." },
-  { id: "faster", name: "Faster", range: "1 to 10", about: "For drafts of code. Not for Vietnamese, facts or anything exact." },
+  { id: "faster", name: "Faster", range: "1 to 10", about: "For drafts of code. Not for prose, Vietnamese, facts or anything exact." },
 ]
 /** The columns in full, for a phone, where no heading stands above them. */
-const ALONE = ["Speed, code", "Speed, prose", "Speed, 3 turns", "Speed, 4 chats", "Same next word"]
-const ROW = "@2xl:grid @2xl:grid-cols-[minmax(0,1fr)_repeat(4,3.75rem)_4.75rem] @2xl:gap-x-2"
+const ALONE = ["Speed, code", "Speed, prose", "Speed, Vietnamese", "Speed, 4 chats", "Same next word"]
+const ROW = "@2xl:grid @2xl:grid-cols-[minmax(0,1fr)_3.75rem_3.75rem_4.75rem_3.75rem_4.75rem] @2xl:gap-x-2"
 
 /** One choice of four, each with what it was measured to give and to cost. */
 export function AdaptiveK({ value, pack, onChange }: { value: ExpertCount; /** The pack in use: figures of another are not shown. */ pack?: string; onChange(k: ExpertCount): void }) {

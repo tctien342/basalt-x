@@ -51,7 +51,11 @@ export const MEASURED: Record<string, Measured> = {
     result: "0.93 or 0.97 instead of 0.85 made no difference", date: "23 Dec", old: older, setup: SWEEP,
     more: `0.93: 129.4 tokens/s with four and 60.3 with one, 0.97: 131.4 and 61.1, ${SWEPT}.`,
   },
-  "quality-mode": NOT_MEASURED,      // (the figures of 26 Dec are of the rule before 1 Jan 2027)
+  "quality-mode": {
+    result: "Performance writes about 8% faster with one chat and about 25 to 45% with four; about 97% of its first choices are those of the full model", date: "1 Jan",
+    setup: "Flash-Next NVFP4-DQ8, against Quality on the same given text. One chat: 8 texts. Four chats: 2 rounds. Closeness: 8 texts of 200 tokens.",
+    more: "One chat: good to 2 points, most in code, none to be seen in prose. Mean KL divergence 0.011, a second run of the full model 0.001; prose is the weakest at about 0.02.",
+  },
   "decision-mode": {
     result: "Performance answers in 0.6 s instead of 4.5 s, with 67.1% instead of 68.2% right", date: "25 Dec", old: older,
     setup: `${IQ4_SIX}. Time: median of 12 mixed questions, one at a time. Right answers: 368 questions of three public sets.`,
