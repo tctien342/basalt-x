@@ -1,0 +1,1 @@
+var e=[0,23,46],t={dark:{corners:[`#fbc044`,`#fd9330`,`#d33c33`,`#f26829`],middle:`#fff6e6`,empty:`#35322f`},light:{corners:[`#e69812`,`#e36a00`,`#aa1f1b`,`#cc4104`],middle:`#24211e`,empty:`#e2dfdb`}},n=[[0,0],[23,0],[46,0],[46,23],[46,46],[23,46],[0,46],[0,23]],r=`basalt-x.botlm.app`;export{t as i,e as n,n as r,r as t};
