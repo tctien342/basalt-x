@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import type { Kind } from "../domain"
 import type { Shape } from "@/features/picture/PictureDialog"
 import { away, inset, stones, type Box, type Point } from "@/features/picture/stone"
-import { gridOf, plan, type Out, type Plan, type Plate } from "../poster/poster"
+import { ALONE, gridOf, plan, type Out, type Plan, type Plate } from "../poster/poster"
 
 const pen = { font: "", letterSpacing: "", measureText: (t: string) => ({ width: t.length * parseFloat(/ ([\d.]+)px/.exec(pen.font)![1]) * 0.55 }) }, x = pen as unknown as CanvasRenderingContext2D
 const area = (e: Point[]) => Math.abs(e.reduce((a, p, i) => { const q = e[(i + 1) % e.length]; return a + p[0] * q[1] - q[0] * p[1] }, 0)) / 2
@@ -35,10 +35,10 @@ test("one to six aliases, one to three answers, every kind and shape: all inside
     })
     if (outs.some((o, i) => outs.slice(i + 1).some((q) => meet(o, q)))) faults.push("answers over each other")
     if (outs.some((o) => o.w < 150 || o.h < 60)) faults.push("too small")
-    const l = p.label, asked = p.words.filter((v) => v.of === prompt)
+    const l = p.label, asked = p.words.filter((v) => v.of === prompt), large = n === 1 && l.x > p.margin ? ALONE : 1
     if (l.y + l.h > p.foot - 22 * p.u) faults.push("the label is over the signature")
     if (p.words.some((v) => v.x < l.x || v.x + v.t.length * v.size * 0.55 > l.x + l.w || v.y > l.y + l.h || v.y - v.size * 0.92 < l.y - 1)) faults.push("words outside the label")
-    if (asked.some((v) => v.size < 15 * p.u || v.size > 17 * p.u)) faults.push("the prompt is not of its size")
+    if (asked.some((v) => v.size < 15 * p.u * large || v.size > 17 * p.u * large)) faults.push("the prompt is not of its size")
     const lines = new Set(asked.map((v) => v.y)).size, wide = Math.max(...asked.map((v) => v.x + v.t.length * v.size * 0.55)) - asked[0].x
     if (shape !== "full" && lines > 2 && lines * asked[0].size * 1.4 * wide > p.w * p.h * 0.145) faults.push("the prompt takes too much")
     if (prompt === "A cat." && asked.map((v) => v.t).join() !== "A cat.") faults.push("the prompt is not whole")

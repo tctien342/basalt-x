@@ -38,6 +38,8 @@ function told(x: Ctx, prompt: string, lines: string[], width: number, most: numb
 
 /** Sizes in `u`. The prompt is there to be read and copied, not to be looked at: 34 px of a picture 3200 wide, 30 when it is long; not more than this part of the picture. */
 const PROMPT = [17, 16, 15], LINE = 1.4, SHARE = 0.12, BESIDE = 236
+/** What was asked stands beside one answer alone: so much larger, and in the middle. */
+export const ALONE = 1.5
 export const PAD = 8
 /** Between answers beside each other in a slab. */
 const BETWEEN = 18
@@ -118,7 +120,7 @@ export async function plan(x: Ctx, p: Text & Pick<Poster, "kind" | "scale" | "pl
     for (let h = H + 20; h <= most_ || (grid.much < LEAST[p.kind] && h < W * 3); h += 20) { const g = at(h); if (g.much > grid.much * 1.01) { H = h; grid = g } }
     H = Math.max(H, usual)
   } else H = 3000
-  const { cols, across } = grid, rows = Math.ceil(n / cols), down = Math.ceil(times / across), free = rows * cols - n, colW = (full - gap * (cols - 1)) / cols, inner = colW - 2 * PAD
+  const { cols, across } = grid, rows = Math.ceil(n / cols), down = Math.ceil(times / across), free = rows * cols - n, alone = n === 1 && free > 0, colW = (full - gap * (cols - 1)) / cols, inner = colW - 2 * PAD
   const strip = free ? null : label(H), room = H - 2 * margin - foots - margin * 0.6 - (strip ? strip.h + gap * 0.8 : 0), sizes = (slabW: number) => {
     const under = underAt(slabW), more = under.bar + under.line, tall = ((room - gap * (rows - 1)) / rows - under.head - (PAD + more) * down) / down
     return { under, more, tall, w: Math.min((inner - BETWEEN * (across - 1)) / across, p.kind === "html" && shape !== "full" ? tall / (want * SEEN) : Infinity) }
@@ -143,10 +145,11 @@ export async function plan(x: Ctx, p: Text & Pick<Poster, "kind" | "scale" | "pl
       left += slabs[i] + gap
     })
     if (last) {
-      const l = labelOf(x, p, lines, free * colW + (free - 1) * gap, u, shape === "full" ? Infinity : slabH, area(shape === "full" ? 1800 : Math.min(H, y + slabH + margin * 1.6 + foots)))
+      const l = labelOf(x, p, lines, free * colW + (free - 1) * gap, alone ? u * ALONE : u, shape === "full" ? Infinity : slabH, area(shape === "full" ? 1800 : Math.min(H, y + slabH + margin * 1.6 + foots)))
       box = { x: margin + row.length * (colW + gap), y, w: free * colW + (free - 1) * gap, h: l.h }; words_ = l.words
       // at the foot of its place, where it is looked for in the other pictures too
-      if (shape !== "full") box.y += Math.max(0, slabH - l.h)
+      if (alone) box.y += Math.max(0, (slabH - l.h) / 2)
+      else if (shape !== "full") box.y += Math.max(0, slabH - l.h)
       y += Math.max(slabH, l.h) + gap
     } else y += slabH + gap
   }
