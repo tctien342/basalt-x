@@ -203,7 +203,7 @@ class Warm:
         plan = getattr(svc, "lora_plan", None)
         adapters = [getattr(plan, "adapters", {}).get(n) for n in getattr(v, "adapters", ())]
         engine = getattr(svc.engine, "proc", None) or svc.engine
-        return ids, _hash(ids.body, id(engine), v.rope, getattr(v, "lweights", None), getattr(v, "packs", None), adapters, *(d for k, d in getattr(v, "defaults", ()) if k in ("expert_mode", "expert_reads")))
+        return ids, _hash(ids.body, id(engine), v.rope, getattr(v, "loop", 0), getattr(v, "lweights", None), getattr(v, "packs", None), adapters, *(d for k, d in getattr(v, "defaults", ()) if k in ("expert_mode", "expert_reads")))
 
     def round(self) -> int:
         """Read what is missing or changed, one entry after the other; how many were read."""

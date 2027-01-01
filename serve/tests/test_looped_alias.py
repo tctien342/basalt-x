@@ -1,5 +1,6 @@
 """`:looped` aliases in the bridge: the config's loop and loop-depth, the engine words they make, the variants an engine
-reporting INFO loop=N serves, the ` loop=1` wire key, and the conversation partition. No GPU, weights or loop file."""
+reporting INFO loop=D loop_min=M serves, the passes of each, the ` loop=<passes>` wire key, and the conversation partition. No GPU,
+weights or loop file."""
 import argparse
 import json
 import sys
@@ -12,12 +13,12 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from serve.config import build_parser, load_config_file
-from serve.engine import lora
+from serve.engine import lora, lora_library
 from serve.engine.errors import EngineStartError
 from serve.engine.process import ProcessEngine
 from serve.frontend import ChatTemplate
 from serve.handler import serve
-from serve.server import ModelError, loop_words
+from serve.server import ModelError, loop_most, loop_of, loop_words
 from serve.service import Service
 from serve.tests.test_parallel import FAKE_BATCH
 from serve.util.text import ByteTokenizer
@@ -257,17 +258,20 @@ class FnEngineWords(unittest.TestCase):
 # PMATCH, and keeps a plain and a looped conversation apart as the engine does
 WORKER = FAKE_BATCH.replace('print(f"READY {ready} stop", flush=True)', '''
 if "--no-loop" not in args:
-    print("INFO loop=" + (args[args.index("--loop-info") + 1] if "--loop-info" in args else "3"), flush=True)
+    said = "--loop-info" if "--loop-info" in args else "--loop-depth" if "--loop-depth" in args else None
+    print("INFO loop=" + (args[args.index(said) + 1] if said else "3"), flush=True)
+if "--loop-min" in args:
+    print("INFO loop_min=" + args[args.index("--loop-min") + 1], flush=True)
 print("INFO lora=multilingual:r", flush=True)
 print(f"READY {ready} stop", flush=True)
 ''').replace('held_slot = {}', 'profiles = {}\nheld_slot = {}').replace(
     '        pairs = " ".join(f"{match(b, pids)}:{len(held_slot.get(b, []))}" for b in range(fit))', '''
-        looped = "loop=1" in line.split()[2:]
-        matches = [match(b, pids) if profiles.get(b, False) == looped else 0 for b in range(fit)]
+        looped = [w for w in line.split()[2:] if w.startswith("loop=")]
+        matches = [match(b, pids) if profiles.get(b, []) == looped else 0 for b in range(fit)]
         log.write(f"MATCH {line.split(None, 2)[2] if len(line.split()) > 2 else '-'} {max(matches)}\\n"); log.flush()
         pairs = " ".join(f"{m}:{len(held_slot.get(b, []))}" for b, m in enumerate(matches))''').replace(
     '        max_new = int(f[2] if slot is not None else f[1])', '''
-        looped = "loop=1" in f[1:-1]
+        looped = [w for w in f[1:-1] if w.startswith("loop=")]
         max_new = int(f[2] if slot is not None else f[1])''').replace(
     '        toks = reply(ids)', '''
         log.write("CMD " + f[0] + " " + " ".join(f[2:-1] if slot is not None else f[1:-1]) + "\\n"); log.flush()
@@ -276,8 +280,47 @@ print(f"READY {ready} stop", flush=True)
         toks = reply(ids)''')
 
 
+PASSES = lora.parse_plan({}, {"q-true": {"adapters": [], "looped": True}, "q-two": {"adapters": [], "looped": 2},
+                              "q-three": {"adapters": [], "looped": 3}, "q-all": []})
+
+
+class Passes(unittest.TestCase):
+    def test_an_aliases_passes_are_its_number_else_the_settings_held_inside_the_engines_range(self):
+        def passes(info, setting):
+            v = lora.variants(PASSES, info, {}, False, setting)
+            return [v[f"{n}:looped"].loop for n in ("q-true", "q-two", "q-three", "q-all")]
+        self.assertEqual(passes({"loop": 3, "loop_min": 2}, 2), [2, 2, 3, 2])
+        self.assertEqual(passes({"loop": 3, "loop_min": 2}, 3), [3, 2, 3, 3])       # true keeps meaning the setting's passes
+        self.assertEqual(passes({"loop": 2, "loop_min": 2}, 3), [2, 2, 2, 2])       # an engine at D = 2, an alias of 3
+        self.assertEqual(passes({"loop": 3}, 2), [3, 3, 3, 3])                      # no loop_min: M is D
+        self.assertEqual(passes({"loop": 3, "loop_min": 2}, 0), [2, 2, 3, 2])       # the setting off, the engine still loops
+        self.assertEqual(passes({}, 2), [2, 2, 3, 2])                               # before the engine reports
+        self.assertEqual(PASSES.aliases["q-true"].looped, True)
+
+    def test_an_aliases_looped_is_false_true_2_or_3(self):
+        self.assertEqual([PASSES.aliases[n].looped for n in ("q-true", "q-two", "q-three", "q-all")], [True, 2, 3, None])
+        for bad in (0, 1, 4, 2.0, "2", None):
+            with self.subTest(bad=bad), self.assertRaises(lora.AdapterError):
+                lora.parse_plan({}, {"a": {"adapters": [], "looped": bad}})
+
+    def test_the_most_passes_a_models_loop_files_offer(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        most = lambda p: loop_most(argparse.Namespace(loop_dir=None if p is None else str(p)))
+        (tmp / "qwen4" / "default_t2").mkdir(parents=True)
+        self.assertEqual((most(None), most(tmp / "qwen4")), (3, 2))
+        (tmp / "qwen4" / "default_t3").mkdir()
+        self.assertEqual(most(tmp / "qwen4"), 3)
+        (tmp / "ckpt.safetensors").write_bytes(b"")
+        for cfg, want in (({}, 3), ({"max_passes": 2}, 2), ({"max_passes": 8}, 3)):
+            (tmp / "ckpt.json").write_text(json.dumps({"loop_config": cfg}))
+            self.assertEqual(most(tmp / "ckpt.safetensors"), want, cfg)
+        (tmp / "rapid").mkdir()
+        (tmp / "rapid" / "loop_sidecar.json").write_text('{"T_max": 2}')
+        self.assertEqual(most(tmp / "rapid"), 2)
+
+
 class Wire(unittest.TestCase):
-    def serve(self, *extra, depth=3):
+    def serve(self, *extra, depth=3, plan=PLAN):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         script = tmp / "worker.py"
         script.write_text(f"#!{sys.executable}\n" + WORKER, encoding="utf-8")
@@ -288,7 +331,8 @@ class Wire(unittest.TestCase):
         self.addCleanup(self.engine.unload)
         template = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
         svc = Service(self.engine, ByteTokenizer(), template, model_name="q-base")
-        svc.lora_plan, svc.lora_kv, svc.loop_depth = PLAN, KV, depth
+        svc.lora_plan, svc.lora_kv, svc.loop_depth = plan, KV, depth
+        self.svc = svc
         with patch("serve.router.Router.start_telemetry"):
             httpd = serve(svc, port=0)
         self.addCleanup(httpd.server_close)
@@ -327,15 +371,15 @@ class Wire(unittest.TestCase):
         both = [e for e in self.events() if e[0] == "CMD"]
         looped = both[len(plain):]
         self.assertEqual(len(looped), len(plain))
-        self.assertTrue(all(e[-1] == "loop=1" for e in looped), looped)             # ... after lora=<hex>, nothing else
+        self.assertTrue(all(e[-1] == "loop=3" for e in looped), looped)             # ... after lora=<hex>, nothing else
         self.assertEqual([e[:-1] for e in looped], plain)                           # byte-identical but for the key
-        self.assertTrue(any("lora=1" in e and e[-1] == "loop=1" for e in looped))
+        self.assertTrue(any("lora=1" in e and e[-1] == "loop=3" for e in looped))
         self.assertTrue(self.complete("q-base:looped", prompt).startswith("ok,"))
         last = [e for e in self.events() if e[0] == "CMD"][-1]
-        self.assertEqual(last[-1], "loop=1")
+        self.assertEqual(last[-1], "loop=3")
         self.assertFalse(any(w.startswith("lora=") for w in last))
         match = [e for e in self.events() if e[0] == "MATCH"]
-        self.assertEqual([e[1:-1] for e in match], [["lora=1"], ["lora=1", "loop=1"], ["loop=1"]])   # PMATCH: the same keys
+        self.assertEqual([e[1:-1] for e in match], [["lora=1"], ["lora=1", "loop=3"], ["loop=3"]])   # PMATCH: the same keys
 
     def test_a_looped_conversation_never_shares_a_partition_or_a_slot_with_a_plain_one(self):
         self.serve()
@@ -345,13 +389,67 @@ class Wire(unittest.TestCase):
         self.complete("q-base:looped", prefix + " plus")              # same session, same prompt head, same adapters
         owners = list(self.engine.slot_owner.values())
         self.assertIn("same", owners)
-        self.assertIn((False, 0, True, "same"), owners)
+        self.assertIn((False, 0, 3, "same"), owners)
         self.assertEqual(len(set(owners)), 2)
         self.assertEqual(max(int(e[-1]) for e in self.events() if e[0] == "MATCH"), 0)   # nothing of the plain one reused
         self.complete("q-base:looped", prefix + " plus" + " tail" * 20)
         self.assertEqual(sorted(map(str, set(self.engine.slot_owner.values()))),
-                         sorted(map(str, {"same", (False, 0, True, "same")})))
+                         sorted(map(str, {"same", (False, 0, 3, "same")})))
         self.assertGreater(max(int(e[-1]) for e in self.events() if e[0] == "MATCH"), 0)  # the looped one continued itself
+
+    def test_two_and_three_passes_go_on_the_wire_and_keep_their_own_conversations(self):
+        self.serve("--loop-min", "2", depth=2, plan=PASSES)          # an engine that runs 2..3; the setting says 2
+        rows = self.models()
+        self.assertEqual([rows[f"{n}:looped"]["loop"] for n in ("q-true", "q-two", "q-three")], [2, 2, 3])
+        prompt = "same LONGREPLY prompt"
+        self.complete("q-two:looped", prompt)
+        two = [e for e in self.events() if e[0] == "CMD"]
+        self.assertTrue(two and all(e[-1] == "loop=2" for e in two), two)
+        self.complete("q-three:looped", prompt + " plus")              # same session, same prompt head
+        three = [e for e in self.events() if e[0] == "CMD"][len(two):]
+        self.assertTrue(three and all(e[-1] == "loop=3" for e in three), three)
+        self.assertEqual({o[2] for o in self.engine.slot_owner.values()}, {2, 3})
+        self.assertEqual([(e[1:-1], e[-1]) for e in self.events() if e[0] == "MATCH"], [(["loop=2"], "0"), (["loop=3"], "0")])   # nothing of the other's reused
+        self.complete("q-true:looped", prompt + " again")             # true: the setting's passes
+        self.assertEqual([e for e in self.events() if e[0] == "CMD"][-1][-1], "loop=2")
+
+    def test_a_stored_true_runs_2_passes_on_an_engine_started_with_3_for_another_alias(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = str(tmp / "registry.json")
+        lora_library.save_registry(path, {"version": 1, "base": {"repo": "o/base"}, "adapters": {}, "aliases": {
+            name: {"adapters": [], "status": "live", "looped": looped} for name, looped in (("q-base", False), ("q-true", True), ("q-three", 3))}})
+        stored = Path(path).read_bytes()
+        plan = lora.parse_plan(*lora_library.expand_registry(lora_library.load_registry(path)))
+
+        def fn_files(ckpt, passes, geo, cache_dir):               # what the converter returns: at 3 passes also d2-pass1
+            names = ["pass1", "coda"] if passes == 2 else ["pass1", "pass2", "coda", "d2-pass1"]
+            return f"{cache_dir}/loop/t{passes}.bsltloop", {n: f"{cache_dir}/loop/t{passes}-{n}.bsltlora" for n in names}
+        module = fake_loop_module([])
+        module.fn_files = fn_files
+        (tmp / "ckpt.safetensors").write_bytes(b"x")
+        a = argparse.Namespace(loop_dir=str(tmp / "ckpt.safetensors"), loop_depth=None, mock_engine=False, model="m.basalt")
+        for setting in ({}, {"loop-depth": 2}):                   # unset (the config's 2), and set
+            with self.subTest(setting=setting), patch("serve.engine.loop", module, create=True), \
+                    patch("serve.server.model_geometry", lambda _a: "geo"):
+                cfg = {"args": [], "log": str(tmp / "engine.log")}
+                loop_words(a, cfg)                                 # the server's start line: 2 passes
+                self.serve(*cfg["args"], "--loop-min", "2", depth=cfg["loop_depth"], plan=plan)
+                self.svc.engine_settings.stored = setting
+                self.engine.loop_of = loop_of(a, cfg)
+                self.engine.unload()                               # the next request loads it: the start line is made then
+                self.complete("q-true:looped", "first")
+                words = self.engine.spawn[1]
+                self.assertEqual(words[words.index("--loop-depth") + 1], "3")
+                self.assertEqual([words[i + 1] for i, w in enumerate(words) if w == "--loop-lora"],
+                                 [f"{n}={tmp}/loop/t3-{n}.bsltlora" for n in ("pass1", "pass2", "coda", "d2-pass1")])
+                self.assertEqual((self.engine.info["loop"], self.engine.info["loop_min"]), (3, 2))
+                true = [e for e in self.events() if e[0] == "CMD"]
+                self.assertTrue(true and all(e[-1] == "loop=2" for e in true), true)
+                self.complete("q-three:looped", "second")
+                three = [e for e in self.events() if e[0] == "CMD"][len(true):]
+                self.assertTrue(three and all(e[-1] == "loop=3" for e in three), three)
+                self.assertFalse(any("loop=1" in e for e in self.events()))       # which would mean the engine's 3
+        self.assertEqual(Path(path).read_bytes(), stored)
 
     def test_depth_one_refuses_looped_aliases(self):
         self.serve("--no-loop", depth=0)                              # INFO without loop=
@@ -366,7 +464,7 @@ class Wire(unittest.TestCase):
             self.assertEqual(body["error"]["code"], "model_not_available")
             self.assertIn("started without the loop (loop depth 1)", body["error"]["message"])
         self.assertTrue(self.complete("q-multi", "hi").startswith("ok,"))
-        self.assertEqual([e for e in self.events()[before:] if e[0] == "CMD" and "loop=1" in e], [])
+        self.assertEqual([e for e in self.events()[before:] if e[0] == "CMD" and any(w.startswith("loop=") for w in e)], [])
         self.assertEqual(len(self.models()), 2)
 
 

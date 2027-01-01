@@ -18,7 +18,7 @@ def profile_words(ucen, lora, lweights, packs, loop, rope) -> str:
     """The key words of a request's conversation profile: what a slot must have in common with it to serve it."""
     from serve.engine.lora import lweights_word, packs_word
     return (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + lweights_word(lweights) + packs_word(packs) \
-        + (" loop=1" if loop else "") + (f" rope_profile={int(rope)}" if rope else "")
+        + (f" loop={int(loop)}" if loop else "") + (f" rope_profile={int(rope)}" if rope else "")
 
 
 def match_words(sampling, words: str) -> str:
@@ -118,7 +118,7 @@ class EngineBatch:
                 yield None
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
                      **({"lweights": tuple(lweights)} if lweights else {}), **({"packs": packs} if packs else {}),
-                     **({"loop": True} if loop else {}), **({"rope": rope} if rope else {})}
+                     **({"loop": loop} if loop else {}), **({"rope": rope} if rope else {})}
             if background is not None:
                 extra["background"] = background
                 self.backgrounds.append(background)

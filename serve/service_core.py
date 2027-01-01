@@ -11,7 +11,7 @@ from serve.engine.errors import EngineStarting
 from serve.engine.flags import QUALITY_MODES
 from serve.engine.lora import Mask
 from serve.caches import Caches
-from serve.engine.lora import LOOPED
+from serve.engine.lora import LOOPED, MOST_PASSES
 from serve.api.systemone import DECIDERS
 from serve.engine_settings import DECISION_KEY, LOOP_FROM, EngineSettings, loop_level, loop_seats
 from serve.helper import Helper
@@ -389,8 +389,21 @@ class ServiceCore:
             return []
         return [n for n in v.adapters if plan.adapters[n].kind == "lora"]
 
+    def asked_passes(self) -> int:
+        """The most passes that a live alias names (the start line of the engine must offer them); 0 when none names a number."""
+        plan = getattr(self, "lora_plan", None)
+        return max((a.looped for a in plan.aliases.values() if not a.hidden and type(a.looped) is int), default=0) if plan else 0
+
+    def loop_choices(self) -> dict | None:
+        """The passes an alias can name (`min`..`most`), those the engine runs with (`runs`, 0 without the loop) and those of the
+        setting `loop-depth` (`default`, 0: off), for GET /v1/lora/aliases; None: the model has no loop file."""
+        if getattr(self.engine, "loop_of", None) is None:
+            return None
+        return {"min": 2, "most": getattr(self.engine, "loop_most", MOST_PASSES), "runs": getattr(self.engine, "loop_depth", 0),
+                "default": self.engine_settings.loop_passes(getattr(self, "loop_depth", 0))}
+
     def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True, lora=<mask>, packs=<set>, loop=True and rope=<profile> as it names them.
+        """The engine keywords of this request's alias: ucen=True, lora=<mask>, packs=<set>, loop=<passes> and rope=<profile> as it names them.
         With seats, only read inside adapter_seats (an adapter without one has no bit)."""
         v = self.variants().get(self.request_model)
         if v is None:
@@ -398,12 +411,13 @@ class ServiceCore:
         return {**({"ucen": True} if v.ucen else {}),
                 **({"lora": Mask(v.lora, getattr(self.engine, "info", None) or {})} if v.lora else {}),
                 **({"lweights": v.lweights} if v.lweights else {}), **({"packs": v.packs} if v.packs else {}),
-                **({"loop": True} if v.loop else {}), **({"rope": v.rope} if v.rope else {})}
+                **({"loop": v.loop} if v.loop else {}), **({"rope": v.rope} if v.rope else {})}
 
     def loop_reply(self, adapter: dict, thinking: bool, effort, background=None) -> dict:
         """`adapter` (request_adapter) with or without the loop, as the Engine page's settings say for a reply that thinks this much. A name with
         `:looped` loops from `loop-from` on. With `loop-auto` any other name does too, from that level on, but for background work (a comparison's answer is none: it is what the owner would get), an alias
-        whose looped form is turned off, and while no loop seat is free: it then runs plain instead of waiting for one."""
+        whose looped form is turned off, and while the loop's seats have no room for it: it then runs plain instead of waiting. The engine
+        has seats * (D - 1) loop sessions, and a reply of N passes takes N - 1 of them."""
         own = self.engine_settings.stored
         level = loop_level(effort) if thinking else 0
         if adapter.get("loop"):
@@ -415,8 +429,9 @@ class ServiceCore:
         if looped is None or looped.refused:
             return adapter
         with self.status_lock:
-            taken = sum(bool(st.get("loop")) for st, _ in self.live_reqs.values())
-        return {**adapter, "loop": True} if taken < loop_seats(self.engine) else adapter
+            taken = sum(st["loop"] - 1 for st, _ in self.live_reqs.values() if st.get("loop"))
+        room = loop_seats(self.engine) * (self.engine.loop_depth - 1)
+        return {**adapter, "loop": looped.loop} if taken + looped.loop - 1 <= room else adapter
 
     def decision_aliases(self) -> dict:
         """The aliases a decision may name, with what each sends: not their `:looped` and `-512k` forms, which say how a long

@@ -25,8 +25,10 @@ only) and reads the body.
     POST /v1/lora/<id>/load | /unload     `LORA LOAD|UNLOAD` now (200 and the engine's reply)
     GET  /v1/lora/aliases/<name>/prompt   what a new chat of the alias reads before the first message: {blocks: [{name, text, tokens}]}
                                           (Service.prompt_blocks)
-    GET  /v1/lora/aliases                 the registry's aliases with their stacks, weights, metadata, protected flag, served state, r_cap and arena
-    POST /v1/lora/aliases/validate        {name, adapters, weights?, display?, purpose?, about?, trigger?, status?, looped?} -> {ok, errors, warnings, packed_rank, ...}
+    GET  /v1/lora/aliases                 the registry's aliases with their stacks, weights, metadata, protected flag, served state, r_cap and arena;
+                                          `looped` as stored (false, true, 2 or 3), `loop_runs` on a row whose number the engine does not run,
+                                          and with a loop file `loop`: {min, most, runs, default} (Service.loop_choices)
+    POST /v1/lora/aliases/validate        {name, adapters, weights?, display?, purpose?, about?, trigger?, status?, looped?: false|true|2|3} -> {ok, errors, warnings, packed_rank, ...}
     POST /v1/lora/aliases                 create an alias (same body; 200 and {alias})
     POST /v1/lora/aliases/<name>          update an alias (same body; 200 and {alias})
     POST /v1/lora/aliases/<name>/delete   delete an alias (200 and {name, deleted: true})

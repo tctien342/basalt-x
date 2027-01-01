@@ -1,6 +1,8 @@
 """GET|POST /v1/engine/settings (serve/engine_settings.py) over the mock engine, and ProcessEngine.set_command: the SET
 answers ride their own queue, so the lines of a request in flight are never disturbed by them."""
+import contextlib
 import datetime as dt
+import io
 import json
 import queue
 import re
@@ -11,8 +13,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from serve.engine.errors import EngineDied
+from serve.engine.errors import EngineDied, EngineStartError
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
 from serve.engine.process_run import EngineRun
@@ -255,6 +258,60 @@ class Route(unittest.TestCase):
         settings.into_start(self.engine)
         self.assertEqual(self.engine.spawn[1], config)
         self.assertIn("not made for 3", self.rows()["loop-depth"]["note"])
+
+    def test_the_start_offers_the_most_passes_that_the_setting_or_an_alias_asks(self):
+        config = ["--model", "m", "--loop", "/two", "--loop-depth", "2", "--spec", "8"]
+        words = lambda n: [] if n < 2 else ["--loop", f"/t{n}", "--loop-depth", str(n)]
+        self.engine.spawn, self.engine.loop_of = ("basalt", list(config), None, "log", {}), (2, words)
+        settings = self.svc.engine_settings
+        for asked in (0, 2):                                                    # no alias asks for 3: the config's 2
+            settings.into_start(self.engine, asked)
+            self.assertEqual(self.engine.spawn[1], config, asked)
+        settings.into_start(self.engine, 3)
+        self.assertEqual(self.engine.spawn[1], ["--model", "m", "--spec", "8", *words(3)])
+        self.engine.info = {"settings": 1, "loop": 3, "loop_min": 2}
+        self.assertEqual(self.rows()["loop-depth"]["note"], "")                 # 2 lies inside 2..3: it counts at once
+        self.engine.info = {"settings": 1, "loop": 3}
+        self.assertEqual(self.rows()["loop-depth"]["note"], "The engine runs with 3 until it starts again")     # M is D
+        settings.into_start(self.engine)                                        # the alias is gone
+        self.assertEqual(self.engine.spawn[1], ["--model", "m", "--spec", "8", *words(2)])
+        settings.stored = {"loop-depth": 1}                                     # off for everybody
+        settings.into_start(self.engine, 3)
+        self.assertEqual(self.engine.spawn[1], ["--model", "m", "--spec", "8"])
+        def two(n):                                                             # a file without a third pass: the setting's
+            if n == 3:
+                raise RuntimeError("not made for 3")
+            return words(n)
+        settings.stored = {}
+        self.engine.spawn, self.engine.loop_of = ("basalt", list(config), None, "log", {}), (2, two)
+        settings.into_start(self.engine, 3)
+        self.assertEqual((self.engine.spawn[1], settings.refused), (config, {}))
+
+    def test_a_load_hands_the_aliases_passes_to_the_start_line(self):
+        plan = parse_plan({}, {"m": {"adapters": [], "looped": True}, "three": {"adapters": [], "looped": 3},
+                               "off": {"adapters": [], "hidden": True}})
+        self.assertEqual((self.svc.asked_passes(), parse_plan({}, {"m": []}).aliases["m"].looped), (0, None))
+        self.svc.lora_plan = plan
+        self.assertEqual(self.svc.asked_passes(), 3)
+        with patch.object(self.svc.engine_settings, "into_start") as into, patch.object(Service, "loaded", lambda s: False), \
+                patch.object(self.svc.engine, "restart", side_effect=EngineStartError("no", "/log"), create=True), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(EngineDied):
+            self.svc.ensure_loaded()
+        into.assert_called_once_with(self.svc.engine, 3)
+
+    def test_a_reply_takes_a_loop_session_for_each_pass_after_the_first(self):
+        self.svc.lora_plan = parse_plan({}, {"two": {"adapters": [], "looped": 2}, "three": {"adapters": [], "looped": 3}})
+        self.engine.info, self.engine.loop_depth = {"settings": 1, "loop": 3, "loop_min": 2}, 3
+        self.engine.spawn = ("basalt", ["--loop-depth", "3", "--loop-seats", "2"])           # 2 * (3 - 1) = 4 sessions
+        self.svc.engine_settings.stored = {"loop-auto": 2}
+        def ask(name, *running):
+            self.svc.request_ctx.model = name
+            self.svc.live_reqs = {i: ({"loop": n}, []) for i, n in enumerate(running)}
+            return self.svc.loop_reply(self.svc.request_adapter(), True, "max").get("loop")
+        self.assertEqual((ask("two:looped"), ask("three:looped")), (2, 3))
+        self.assertEqual((ask("three"), ask("three", 3), ask("three", 3, 2), ask("two", 3, 2), ask("two", 3, 3)),
+                         (3, 3, None, 2, None))
+        self.assertEqual(ask("two", None, None, None, None, None), 2)                       # plain replies take none
 
     def test_which_replies_loop(self):
         self.svc.lora_plan = parse_plan({}, {"m": [], "off": {"adapters": [], "looped": False}})

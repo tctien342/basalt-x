@@ -88,7 +88,8 @@ class Alias:
     adapters: tuple[str, ...]
     hidden: bool = False
     defaults: tuple[tuple[str, object], ...] = ()   # sampling / reasoning_effort a request of this alias leaves out
-    looped: bool | None = None  # `:looped` opt-in (the registry's `looped`, always explicit there); None: not said, every listed alias has one
+    looped: bool | int | None = None  # `:looped` opt-in (the registry's `looped`, always explicit there): True, the passes of the setting
+                                      # `loop-depth`, or 2 or 3, its own; None: not said, every listed alias has one
     packs: str = ""             # the knowledge packs that are on, as a request names them (packs_text)
     weights: tuple[tuple[str, float], ...] = ()   # per-adapter factors != 1.0, sorted by adapter name (the alias plan's "weights")
 
@@ -204,9 +205,9 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
         hidden, defaults, looped, weight_spec, packs = False, (), None, None, ""
         if isinstance(spec, dict):
             if set(spec) - {"adapters", "hidden", "defaults", "looped", "weights", "packs"} or not isinstance(spec.get("hidden", False), bool) \
-                    or not isinstance(spec.get("looped", False), bool):
+                    or looped_value(asked := spec.get("looped", False)) is not asked:
                 raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
-                                   f'"looped": true, "defaults": {{...}}, "weights": {{adapter: factor}}}}')
+                                   f'"looped": true, 2 or 3, "defaults": {{...}}, "weights": {{adapter: factor}}}}')
             looped = spec.get("looped")
             defaults = alias_defaults(name, spec.get("defaults", {}))
             weight_spec = spec.get("weights")
@@ -250,7 +251,7 @@ class Variant:
     lora: int                   # one bit per `lora` adapter, in Plan.loras order
     kv: tuple[str, ...]         # the adapters that change the K/V: conversations are shared only within one such set
     refused: str | None         # why this engine cannot serve it (None: served)
-    loop: int = 0               # the loop depth a `:looped` alias runs (the engine's INFO loop=); 0: a plain alias
+    loop: int = 0               # the passes a `:looped` alias runs (loop_passes); 0: a plain alias
     rope: int = 0               # the engine's RoPE profile: 0 the model's own, 1 and 2 stretched (by its `defaults.context`, or 1 for a `-512k` alias)
     defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
     lweights: tuple[tuple[int, float], ...] = ()    # (bit, factor) for non-default adapter weights: the `lweights=` wire key
@@ -316,6 +317,7 @@ def lweights_word(lweights) -> str:
 
 
 LOOPED = ":looped"
+MOST_PASSES = 3                 # the most passes an alias can ask for
 LONG = "-512k"                  # the suffix of an alias that runs RoPE profile 1 (the run's YaRN scaling, the longer context)
 
 
@@ -323,6 +325,24 @@ def loop_info(info: dict) -> int:
     """The engine's INFO `loop=N`: the passes it runs a looped request with; 0 when absent or off (0 or 1)."""
     n = info.get("loop")
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 2 else 0
+
+
+def loop_range(info: dict) -> tuple[int, int]:
+    """(M, D): the fewest and the most passes a request may ask of the engine, its INFO `loop_min=M` and `loop=D`; without
+    `loop_min`, M is D. (0, 0) without the loop."""
+    most, least = loop_info(info), info.get("loop_min")
+    return (least if type(least) is int and 2 <= least <= most else most), most
+
+
+def looped_value(value):
+    """An alias's `looped` as it counts: True (the passes of the setting `loop-depth`), the passes it names (2 or 3), or False,
+    also for what is none of these."""
+    return value if value is True or type(value) is int and 2 <= value <= MOST_PASSES else False
+
+
+def loop_passes(looped, setting: int, least: int, most: int) -> int:
+    """The passes of a `:looped` name: the alias's own number, else the setting's, held inside the engine's M..D; 0 without the loop."""
+    return min(max(looped if type(looped) is int else setting, least), most)
 
 
 def rope_info(info: dict) -> bool:
@@ -334,12 +354,12 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
              loop_depth: int = 0, rope_given: bool = False, on_demand: bool = False, cells: tuple[int, ...] = ()) -> dict[str, Variant]:
     """Each alias as this engine can serve it, and each listed (not hidden) alias again as `NAME:looped`: the same
     adapters with the loop (an alias with `looped` false, the registry's default, has none; `looped` unset, the config's own aliases,
-    has one, as has `NAME-512k:looped`; a registry alias with `looped` true has `NAME:looped` only). `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
+    has one, as has `NAME-512k:looped`; a registry alias with `looped` true, 2 or 3 has `NAME:looped` only). `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
     per lora adapter, whether it has a module other than the head (its conversion); `ucen_given`: the engine was
-    launched with --ucen-artifact (its start fails without INFO ucen=1); `loop_depth`: the depth the server started
-    it with. Before the engine reports its adapters, an adapter is taken as run (the engine refuses to start on one
-    it cannot apply), and before it reports anything the loop runs at `loop_depth`; once it does, `:looped` needs its
-    INFO loop=N with N of 2 or more. With RoPE context profiles each listed alias also comes as `NAME-512k`: the same
+    launched with --ucen-artifact (its start fails without INFO ucen=1); `loop_depth`: the passes of the setting
+    `loop-depth` (the config's or the Engine page's; 0: off). Before the engine reports its adapters, an adapter is taken as run
+    (the engine refuses to start on one it cannot apply), and before it reports anything the loop runs the alias's passes, else
+    `loop_depth`'s; once it does, `:looped` needs its INFO loop=D with D of 2 or more, and runs `loop_passes` of its M..D. With RoPE context profiles each listed alias also comes as `NAME-512k`: the same
     adapters on profile 1 (the plain alias is profile 0), and as `NAME-512k:looped` (profile 1 and the loop: the engine keys such a
     conversation by both bits). They exist when the engine reports INFO
     rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
@@ -349,6 +369,7 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     refused; the `-512k` names have a context of their own and carry no such setting."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
+    least, most = loop_range(info) if info else (2, MOST_PASSES) if loop_depth else (0, 0)
     unrunnable = {name for name, state in lora_items(info) if state == "-"}
     bits = lora_bits(info)
     out = {}
@@ -384,7 +405,7 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
         out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, rope=rope, defaults=al.defaults,
                                lweights=lweights, packs=al.packs)
         if not al.hidden:
-            depth = loop_info(info) if info else loop_depth
+            depth = loop_passes(al.looped, loop_depth, least, most)
             no_loop = None if depth else "the engine was started without the loop (loop depth 1)"
             if al.looped is not False:
                 out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
