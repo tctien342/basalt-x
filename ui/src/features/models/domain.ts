@@ -37,7 +37,8 @@ export interface AliasRow {
   status: string
   /** Left out of the model list. */
   hidden?: boolean
-  looped: boolean
+  /** false, true (the passes of the setting `loop-depth`) or the passes it names (2 or 3). */
+  looped: boolean | number
   routing_mode: string
   served: boolean
   /** Sampling a request of this alias uses when it names none. */
@@ -49,7 +50,7 @@ export interface AliasRow {
   /** Why its chat template is not used now and the original is, when that is so. */
   chat_template_problem?: string | null
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[]; /** What the engine can do for an alias's context size; absent on an older server. */ context_choices?: ContextChoices; /** The engine's loop guard now; absent on an older server. */ loop_guard?: LoopGuardMode }
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[]; /** What the engine can do for an alias's context size; absent on an older server. */ context_choices?: ContextChoices; /** The engine's loop guard now; absent on an older server. */ loop_guard?: LoopGuardMode; /** The passes an alias can name (`min` to `most`), those the engine runs with and those of the setting; absent without a loop file. */ loop?: { min: number; most: number; runs: number; default: number } }
 /** The bounds of `auto-<least>-<most>`, whose number of experts follows the reply (serve/expert_modes.py); null for any other mode. */
 export function keepBounds(mode: string): [number, number] | null {
   const m = /^auto-(\d{3})-(\d{3})$/.exec(mode)
@@ -220,7 +221,7 @@ export const weightText = (w: number): string => String(Number(w.toFixed(3)))
 export interface AttachedSkill { id: string; force: boolean }
 export interface Draft {
   name: string; display: string; purpose: string; about: string; instructions: string
-  status: "live" | "testing"; looped: boolean; notes: boolean
+  status: "live" | "testing"; looped: boolean | number; notes: boolean
   adapters: string[]; weights: Record<string, number>; skills: AttachedSkill[]
   /** What a request that names none gets: sampling, effort and the quality mode. */
   defaults: Defaults
@@ -237,7 +238,7 @@ export interface Draft {
 export function draftOf(a?: AliasRow): Draft {
   return {
     name: a?.name ?? "", display: a?.display ?? "", purpose: a?.purpose ?? "", about: a?.about ?? "", instructions: a?.instructions ?? "",
-    status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped, notes: a?.notes !== false,
+    status: a?.status === "testing" ? "testing" : "live", looped: a?.looped || false, notes: a?.notes !== false,
     adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) }, defaults: { ...(a?.defaults ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
     ...(a?.tools ? { tools: a.tools } : {}), ...(a?.note_space !== undefined ? { note_space: a.note_space } : {}), ...(a?.avatar !== undefined ? { avatar: a.avatar } : {}), ...(a?.knowledge ? { knowledge: [...a.knowledge] } : {}),

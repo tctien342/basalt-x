@@ -127,7 +127,7 @@ class EngineSolo:
         if getattr(self, "batch", 0):
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
                      **({"lweights": tuple(lweights)} if lweights else {}), **({"packs": packs} if packs else {}),
-                     **({"loop": True} if loop else {}), **({"rope": rope} if rope else {}),
+                     **({"loop": loop} if loop else {}), **({"rope": rope} if rope else {}),
                      **({"background": background} if background is not None else {})}
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, stamps=stamps, **extra)
@@ -135,7 +135,7 @@ class EngineSolo:
         self._start_read()
         from serve.engine.lora import lweights_word, packs_word
         keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") \
-            + lweights_word(lweights) + packs_word(packs) + (" loop=1" if loop else "") + (f" rope_profile={int(rope)}" if rope else "") + (f" mark={mark}" if mark else "")
+            + lweights_word(lweights) + packs_word(packs) + (f" loop={int(loop)}" if loop else "") + (f" rope_profile={int(rope)}" if rope else "") + (f" mark={mark}" if mark else "")
         if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""

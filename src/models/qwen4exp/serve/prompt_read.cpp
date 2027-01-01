@@ -1095,7 +1095,7 @@ void PromptRead::make_loop_view(basalt::core::SessionState& v, size_t stage, int
     v.take_request(real);
     // Looped FN: the pass's rows carry the loop adapter of the pass (hidden: never in a request's mask, and so never in the conversation's key)
     if (rt_.o.loop_version == 2)
-        if (const int bit = lora_bit_of(loop_lora_name(pass)); bit >= 0) v.lora |= 1u << bit;
+        v.lora |= 1u << rt_.o.loop_lora_bit(rt_.slot_passes(loop_slot_), pass);
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
     v.gdn_ord0 = t.gdn_ord0;
@@ -1112,7 +1112,7 @@ void PromptRead::make_loop_view(basalt::core::SessionState& v, size_t stage, int
 bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e) {
     using basalt::prefill::LoopPiece;
     const auto t0 = std::chrono::steady_clock::now();
-    const int P = rt_.loop_depth;
+    const int P = rt_.slot_passes(loop_slot_);
     const int64_t n_layers = rt_.g.n_layers;
     const int64_t row_floats = rt_.g.hc * rt_.g.n_embd;
     const int64_t core_lb = rt_.o.loop_core_lb, core_le = rt_.o.loop_core_hi;
@@ -1123,8 +1123,8 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         e = "looped read (loop_p1): one stage and loop version 1 only";
         return false;
     }
-    int coda_bit = -1;
-    if (fn && (coda_bit = lora_bit_of(loop_lora_name(0))) < 0) {
+    const int coda_bit = rt_.o.loop_lora_bit(P, 0);
+    if (fn && coda_bit < 0) {
         e = "looped read: the hidden loop adapters are not loaded";
         return false;
     }
@@ -1148,6 +1148,8 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         e = "looped read: the loop weights are not on every stage's card";
         return false;
     }
+    std::vector<basalt::kernels::LoopDev> devs;   // the loop of this slot's passes on each card
+    for (size_t k = 0; k < stg.size(); ++k) devs.push_back(basalt::kernels::loop_at_depth(*rt_.loop_dev[k], P));
     for (const Stg& s : stg) chunk = std::min(chunk, s.sp->chunk());
     const size_t F = stg.size() > 1 ? kLoopInFlight : 1;   // the chunks in flight, one host set each
     if (chunk < 1) return false;
@@ -1284,7 +1286,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         lp.pass = pc.tail ? 0 : pc.pass;
         lp.core_lb = core_lb;
         lp.core_le = core_le;
-        lp.dev = pc.pass >= 1 ? rt_.loop_dev[pc.k] : nullptr;
+        lp.dev = pc.pass >= 1 ? &devs[pc.k] : nullptr;
         lp.in = pc.in == Piece::Embed ? nullptr : pc.in == Piece::FromSP ? h.sp : pc.in == Piece::FromA ? h.a : h.x;
         // the rows go on in X unless the next piece starts from SP (or none follows)
         lp.out = i + 1 < plan.size() && plan[i + 1].in == Piece::FromX ? h.x : nullptr;

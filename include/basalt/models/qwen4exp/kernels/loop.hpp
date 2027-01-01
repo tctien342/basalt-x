@@ -47,6 +47,7 @@ constexpr int kLoopBigTMix = 128;
 struct LoopDev {          // device pointers into one uploaded `.bsltloop` (loop_upload); one per device
     int semantics = 1;    // 1: Looped-Qwen4 (file version 1), 2: Looped FN v3 (file version 2)
     int passes = 0, hc = 0, n = 0, rank_e = 0, rank_m = 0, n_mix = 0;
+    bool all_depths = false;   // semantics 2: gs / gm / gamma / opd hold the gates of every depth 2 .. passes (loop_gate_row), not of `passes` alone
     int core_start = 0, core_end = 0;
     int mix_layer[kLoopMaxMixers] = {};
     float omega = 0.0f;   // LoopCD weight of `passes` (semantics 1; 0 for semantics 2)
@@ -54,7 +55,7 @@ struct LoopDev {          // device pointers into one uploaded `.bsltloop` (loop
     const float* norm_a = nullptr;
     const uint16_t* entry_a = nullptr;   // bf16 [2*hc*n][rank_e]
     const uint16_t* entry_b = nullptr;   // bf16 [rank_e][hc*n]
-    const float* gs = nullptr;           // [passes-1][hc*n]; pass p (1-based) reads row p-1
+    const float* gs = nullptr;           // [passes-1][hc*n]; pass p (1-based) reads row p-1 (all_depths: row loop_gate_row)
     const float* gm = nullptr;
     struct Mix {
         const float* norm = nullptr;     // [hc*n]
@@ -73,6 +74,11 @@ struct LoopDev {          // device pointers into one uploaded `.bsltloop` (loop
 
 /// The syndrome histogram: kLoopSynBins bins of 4 / kLoopSynBins over [0, 4) (a value outside lands in the edge bin).
 constexpr int kLoopSynBins = 800;
+
+/// The gate row of pass `pass` of a reply of `depth` passes: the gates depend on both, the matrices and norms are shared.
+inline int loop_gate_row(const LoopDev& L, int depth, int pass) { return (L.all_depths ? (depth - 1) * (depth - 2) / 2 : 0) + pass - 1; }
+/// `L` as the loop of `depth` passes, for rows that all run that many (the prompt path): the same device memory, which stays L's to free.
+LoopDev loop_at_depth(const LoopDev& L, int depth);
 
 /// Parse and validate a `.bsltloop` (layout in serve/engine/loop.py), copy it to the current device.  false + err on a
 /// malformed file or a shape the kernels do not run (version 1: hc 4, n 2048, ranks 128, 4 mixers, 2 or 3 passes; version 2:
@@ -95,8 +101,10 @@ size_t loop_deltas_bytes(int max_T);
 void loop_flush(const float* R, const float* bo, const float* inj, float* out, int T, const LoopDev&, cudaStream_t);
 /// s_prev_out = flush(R, bo, inj) (the previous pass's output, which this pass's mixers read); R <- entry(pass, anchor,
 /// s_prev); bo zeroed.  Both semantics (the entry formula follows LoopDev::semantics).
+/// `gate_rows` (device, [T]; semantics 2 below kLoopBigTEntry rows, here and in loop_mix_apply): each row's own gate row, for rows of
+/// different depths in one call; an all_depths device needs it.  Null: row pass-1 for all.
 void loop_entry(float* R, float* bo, const float* inj, const float* anchor, float* s_prev_out, int pass, int T,
-                const LoopDev&, void* scratch, cudaStream_t);
+                const LoopDev&, void* scratch, cudaStream_t, const int32_t* gate_rows = nullptr);
 /// Semantics 1: R <- mixer(pass, layer mix_layer[mixer_index], flush(R, bo, inj), s_prev); bo zeroed.
 void loop_mixer(float* R, float* bo, const float* inj, const float* s_prev, int mixer_index, int pass, int T,
                 const LoopDev&, void* scratch, cudaStream_t);
@@ -133,6 +141,6 @@ void loop_mix_delta(const float* m_prev, int mixer_index, int pass, int T, const
 /// delta_i = deltas + mixer_index * T * hc*n of loop_mix_deltas.  Elementwise (each output element needs only its own R, bo, inj
 /// gate and delta element), so a layer's input fold could absorb it: see the README of this folder.
 void loop_mix_apply(float* R, float* bo, const float* inj, const float* delta_i, int mixer_index, int pass, int T,
-                    const LoopDev&, cudaStream_t);
+                    const LoopDev&, cudaStream_t, const int32_t* gate_rows = nullptr);
 
 }  // namespace basalt::kernels

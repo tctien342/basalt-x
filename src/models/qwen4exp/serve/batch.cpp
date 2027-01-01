@@ -308,11 +308,13 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
     int R = 0, pen_h = 0;
     for (int i = 0; i < n; ++i)
         if (!df_rings(ss[i]->b_, e)) return false;
-    // Looped-Qwen4: a window may hold looped and plain slots; its segments are laid out looped first (stable within each kind),
-    // so the passes >= 1 run the looped prefix: ord[k] = the caller's index of window segment k
-    int ord[MR] = {}, S_l = 0;
-    for (int i = 0; i < n; ++i) S_l += slot_looped(ss[i]->b_) ? 1 : 0;
-    for (int i = 0, kl = 0, kp = S_l; i < n; ++i) ord[S_l == 0 ? i : slot_looped(ss[i]->b_) ? kl++ : kp++] = i;
+    // Looped-Qwen4: a window may hold slots of any number of passes; its segments are laid out most passes first (stable within a
+    // number), so pass p runs a prefix: ord[k] = the caller's index of window segment k
+    int ord[MR] = {}, passes[MR] = {};
+    for (int i = 0; i < n; ++i) ord[i] = i;
+    std::stable_sort(ord, ord + n, [&](int x, int y) { return slot_passes(ss[x]->b_) > slot_passes(ss[y]->b_); });
+    for (int k = 0; k < n; ++k) passes[k] = slot_passes(ss[ord[k]]->b_);
+    const bool looped = n > 0 && passes[0] > 1;
     for (int k = 0; k < n; ++k) {
         const int i = ord[k];
         const basalt::model::DecodeRequest& r = reqs[i];
@@ -395,18 +397,18 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
     static const bool any = basalt::core::exp_flag("loan_async_any", 0) != 0;   // (our async return: no whole-publication barrier)
     if (!finish_loan_return((o.batch > 1 && !any) || !ver.loan_cpu_misses(R), e)) return false;
     // (each looped slot runs its passes on its loop sessions; the plain slots ride the pass-0 pieces and the tail)
-    int loop_slots[2 * MR] = {};   // [(pass - 1) * S_l + segment]: the engine slot index of looped segment k's pass-`pass` loop session
-    for (int k = 0; k < S_l; ++k)
-        for (int p = 1; p < loop_depth; ++p) loop_slots[(p - 1) * S_l + k] = loop_p1_ ? slots[k] : loop_index(slots[k], p);   // (loop_p1: the real slot, ignored)
+    int loop_slots[2 * MR] = {};   // [(pass - 1) * n + segment]: the engine slot index of segment k's pass-`pass` loop session
+    for (int k = 0; looped && k < n; ++k)
+        for (int p = 1; p < passes[k]; ++p) loop_slots[(p - 1) * n + k] = loop_p1_ ? slots[k] : loop_index(slots[k], p);   // (loop_p1: the real slot, ignored)
     w.n = n;
     w.R = R;
     if (!w.piped) pw_begin(false, n, R);
     w.w0 = Clock::now();
-    w.whole = S_l > 0;   // run_loop_segs runs every stage of the window itself
-    if (S_l > 0 && !loop_wake(e)) return false;   // (loop_p1: a looped slot whose loop was unloaded while it idled loads it again)
+    w.whole = looped;   // run_loop_segs runs every stage of the window itself
+    if (looped && !loop_wake(e)) return false;   // (loop_p1: a looped slot whose loop was unloaded while it idled loads it again)
     void* const user = w.chain != 0 ? (void*) &split_drive_b : win_pool_user;
-    if (!(S_l > 0 ? ch.v0->run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, win_pool_fn, user, ch.out, e)
-                  : ch.v0->run_slot_segs_one(slots, lens, n, tok, pos, win_pool_fn, user, ch.out, e))) {
+    if (!(looped ? ch.v0->run_loop_segs(slots, lens, n, tok, pos, loop_slots, passes, ord, win_pool_fn, user, ch.out, e)
+                 : ch.v0->run_slot_segs_one(slots, lens, n, tok, pos, win_pool_fn, user, ch.out, e))) {
         if ((!w.piped || !ch.v0->zero_doorbell()) && drive.d.failed && drive.d.fail) e = drive.d.fail;
         if (!w.piped && drive.d.failed) ch.v0->fold_revoke_window();   // the verifier confirmed a window whose pool failed
         // the looped graph room was refused (room_for clears its err before the graph is given up): a refusal of the request;

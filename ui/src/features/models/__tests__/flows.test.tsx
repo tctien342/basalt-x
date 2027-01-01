@@ -66,6 +66,43 @@ it("a question to both sides of the comparison saves nothing of the alias", asyn
   expect(writes.filter((w) => w.path.startsWith("/v1/lora/aliases"))).toEqual([])
 })
 
+describe("the looped form of an alias", () => {
+  const row0 = ALIASES.aliases[1], data = ALIASES as { loop?: object }
+  afterEach(() => { ALIASES.aliases[1] = row0; delete data.loop })
+  const openWith = async (looped: boolean | number, loop = { min: 2, most: 3, runs: 2, default: 2 }) => {
+    data.loop = loop
+    ALIASES.aliases[1] = row("m-mix", { looped })
+    open("/models/aliases/m-mix"); await part("Model")
+  }
+  const on = () => screen.getByRole("group", { name: "Also serve a looped form" }).querySelector("[aria-pressed=true]")!.textContent
+
+  it("shows true as the setting's passes and keeps it through another change", async () => {
+    await openWith(true)
+    expect(on()).toBe("2 passes")
+    await click(button("3 passes"))
+    await click(button("2 passes"))      // back to what stands for true: no change
+    expect(button("Save alias").disabled).toBe(true)
+    await part("General")
+    type(screen.getByLabelText("Purpose"), "New purpose")
+    await click(button("Save alias"))
+    expect(writes[0].body.looped).toBe(true)
+  })
+  it("saves a number, or off", async () => {
+    await openWith(true)
+    await click(button("3 passes"))
+    await click(button("Save alias"))
+    expect(writes[0].body.looped).toBe(3)
+    await click(button("Off"))
+    await click(button("Save alias"))
+    expect(writes[1].body.looped).toBe(false)
+  })
+  it("offers no third pass when the loop file has none", async () => {
+    await openWith(2, { min: 2, most: 2, runs: 2, default: 2 })
+    expect(on()).toBe("2 passes")
+    expect(screen.queryByRole("button", { name: "3 passes" })).toBeNull()
+  })
+})
+
 describe("the loop guard of an alias", () => {
   const row0 = ALIASES.aliases[1], data = ALIASES as { loop_guard?: string }
   afterEach(() => { ALIASES.aliases[1] = row0; delete data.loop_guard })

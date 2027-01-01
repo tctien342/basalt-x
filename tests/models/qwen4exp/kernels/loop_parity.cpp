@@ -69,19 +69,21 @@ struct Mixer {
 struct Weights {
     int sem = 1;   // 1: n 2048, 4 mixers (file version 1); 2: n 2560, 16 mixers (file version 2)
     int passes = 3;
+    bool every = false;   // semantics 2: the gates of every depth 2 .. passes
     float omega = 0.15f;
     std::vector<float> norm_s, norm_a, gs, gm;
     std::vector<uint16_t> ea, eb;
     std::vector<Mixer> mix;
 };
 
-Weights make_weights(int passes, float omega, std::mt19937& rng, int sem = 1) {
+Weights make_weights(int passes, float omega, std::mt19937& rng, int sem = 1, bool every = false) {
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::uniform_real_distribution<float> sg(-1.0f, 1.0f), op(0.5f, 1.5f);
     Weights w;
     w.sem = sem;
     w.passes = passes;
     w.omega = omega;
+    w.every = every;
     const int h = sem == 1 ? H : H2;
     w.mix.resize(sem == 1 ? 4 : MIX2);
     auto norms = [&](std::vector<float>& v) {
@@ -93,7 +95,7 @@ Weights make_weights(int passes, float omega, std::mt19937& rng, int sem = 1) {
         for (auto& x : v) x = to_bf16(0.02f * nd(rng));
     };
     auto gates = [&](std::vector<float>& v, bool one) {
-        v.resize((size_t) (passes - 1) * h);
+        v.resize((size_t) (every ? passes * (passes - 1) / 2 : passes - 1) * h);
         for (auto& x : v) x = one ? op(rng) : sg(rng);
     };
     norms(w.norm_s);
@@ -124,7 +126,7 @@ std::vector<uint8_t> serialize(const Weights& w) {
     uint32_t layers[MIX2];
     for (uint32_t m = 0; m < w.mix.size(); ++m) layers[m] = v2 ? 16 + m : kMixLayers[m];
     put(layers, w.mix.size() * 4);
-    const uint32_t tail[3] = {v2 ? 2u : 0u, 0, 0};   // reserved[0] = semantics
+    const uint32_t tail[3] = {v2 ? 2u : 0u, w.every ? 1u : 0u, 0};   // reserved[0] = semantics, reserved[1]: every depth's gates
     put(&w.omega, 4);
     put(tail, 12);
     auto f = [&](const std::vector<float>& v) { pad(); put(v.data(), v.size() * 4); };
@@ -1445,6 +1447,82 @@ int exit_synthetic() {
 
 }  // namespace
 
+// A file of every depth: rows of two and three passes in one call take their own gates, with the bits each depth's own file gives alone.
+int depths_synthetic() {
+    std::mt19937 rng(20270101);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    const auto rnd = [&](size_t n) {
+        std::vector<float> v(n);
+        for (auto& x : v) x = nd(rng);
+        return v;
+    };
+    const Weights all = make_weights(3, 0.0f, rng, 2, true);
+    LoopDev dev, own[2];   // own[d - 2]: the file of depth d alone
+    std::string err;
+    std::vector<uint8_t> file = serialize(all);
+    bool up = loop_upload(file.data(), file.size(), dev, err);
+    for (const int d : {2, 3}) {
+        Weights w = all;
+        w.passes = d;
+        w.every = false;
+        const auto cut = [&](std::vector<float>& v) { v = std::vector<float>(v.begin() + (ptrdiff_t) (d == 2 ? 0 : 1) * H2, v.begin() + (ptrdiff_t) (d == 2 ? 1 : 3) * H2); };
+        cut(w.gs);
+        cut(w.gm);
+        for (auto& m : w.mix) { cut(m.gamma); cut(m.opd); }
+        file = serialize(w);
+        up = up && loop_upload(file.data(), file.size(), own[d - 2], err);
+    }
+    if (!up || !dev.all_depths || dev.passes != 3 || own[1].all_depths || loop_gate_row(dev, 2, 1) != 0 || loop_gate_row(dev, 3, 2) != 2) {
+        std::printf("FAIL   a file of every depth: upload or header (%s)\n", err.c_str());
+        return 1;
+    }
+    int bad = 0, done = 0;
+    const int T = 8;
+    const std::vector<float> R = rnd((size_t) T * H2), bo = rnd((size_t) T * N2), inj = rnd((size_t) T * HC), anchor = rnd((size_t) T * H2), prev = rnd((size_t) T * H2);
+    void* scratch = nullptr;
+    float *d_deltas = nullptr, *d_out = upload(prev), *d_anchor = upload(anchor), *d_prev = upload(prev), *d_inj = upload(inj);
+    cudaMalloc(&scratch, loop_scratch_bytes(T, dev));
+    cudaMalloc(&d_deltas, loop_deltas_bytes(T));
+    // the state after an op (the entry: mixer -1) by `L`, each row with its own gate row or all with pass p's
+    const auto run = [&](const LoopDev& L, int mixer, int p, const int32_t* rows) {
+        float *dR = upload(R), *dbo = upload(bo);
+        if (mixer < 0) loop_entry(dR, dbo, d_inj, d_anchor, d_out, p, T, L, scratch, nullptr, rows);
+        else loop_mix_apply(dR, dbo, d_inj, d_deltas + (size_t) mixer * T * H2, mixer, p, T, L, nullptr, rows);
+        cudaDeviceSynchronize();
+        const std::vector<float> got = download(dR, (size_t) T * H2);
+        cudaFree(dR);
+        cudaFree(dbo);
+        return got;
+    };
+    loop_mix_deltas(d_prev, 1, T, dev, d_deltas, scratch, nullptr);
+    for (const int p : {1, 2}) {
+        int32_t rows[T], depth[T];
+        for (int t = 0; t < T; ++t) depth[t] = p == 2 || t % 3 != 1 ? 3 : 2, rows[t] = loop_gate_row(dev, depth[t], p);
+        int32_t* d_rows = nullptr;
+        cudaMalloc(&d_rows, sizeof rows);
+        cudaMemcpy(d_rows, rows, sizeof rows, cudaMemcpyHostToDevice);
+        for (int m = -1; m < MIX2; ++m) {
+            const std::vector<float> mixed = run(dev, m, p, d_rows);
+            for (const int d : {2, 3}) {
+                if (p >= d) continue;
+                const std::vector<float> alone = run(own[d - 2], m, p, nullptr), view = run(loop_at_depth(dev, d), m, p, nullptr);
+                bad += std::memcmp(alone.data(), view.data(), alone.size() * 4) != 0;
+                for (int t = 0; t < T; ++t)
+                    if (depth[t] == d) bad += std::memcmp(mixed.data() + (size_t) t * H2, alone.data() + (size_t) t * H2, H2 * 4) != 0, ++done;
+            }
+        }
+        cudaFree(d_rows);
+    }
+    bool refused = false;   // without the rows' gates an all-depth file must not run
+    try { (void) run(dev, 0, 1, nullptr); } catch (const std::invalid_argument&) { refused = true; }
+    std::printf("== every depth in one file: %d rows of mixed calls against their own file, %d differ%s ==\n", done, bad, refused ? "" : "; NOT refused without gate rows");
+    for (float* x : {d_deltas, d_out, d_anchor, d_prev, d_inj}) cudaFree(x);
+    cudaFree(scratch);
+    loop_free(dev);
+    for (LoopDev& o : own) loop_free(o);
+    return bad != 0 || done == 0 || !refused ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1) {
@@ -1459,12 +1537,13 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::strcmp(argv[1], "--v1") == 0) return synthetic();
         if (argc == 2 && std::strcmp(argv[1], "--v2") == 0) return synthetic_v2();
         if (argc == 2 && std::strcmp(argv[1], "--exit") == 0) return exit_synthetic();
+        if (argc == 2 && std::strcmp(argv[1], "--depths") == 0) return depths_synthetic();
         if (argc > 1) {
-            std::printf("usage: loop_parity [--v1 | --v2 | --exit | --bench | --bench-v2 | --fixture FIX ENGINE | --fixture-v2 FIX ENGINE]\n");
+            std::printf("usage: loop_parity [--v1 | --v2 | --exit | --depths | --bench | --bench-v2 | --fixture FIX ENGINE | --fixture-v2 FIX ENGINE]\n");
             return 2;
         }
-        const int a = synthetic(), b = synthetic_v2(), c = exit_synthetic();
-        return a != 0 || b != 0 || c != 0 ? 1 : 0;
+        const int a = synthetic(), b = synthetic_v2(), c = exit_synthetic(), d = depths_synthetic();
+        return a != 0 || b != 0 || c != 0 || d != 0 ? 1 : 0;
     } catch (const std::exception& e) {
         std::printf("FAIL   %s\n", e.what());
         return 1;

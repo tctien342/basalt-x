@@ -402,7 +402,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
                     adapter = turn.enter_context(self.adapter_seats(sampling))    # seated until the request ends
                     adapter = self.loop_reply(adapter, thinking, prepared.get("reasoning_effort"), background)     # held for the whole reply
-                    st["loop"] = getattr(self.engine, "loop_depth", None) if adapter.get("loop") else None
+                    st["loop"] = adapter.get("loop")
                     if thinking and prepared.get("ctx_line"):   # sent as written, so a client that echoes reasoning sends it back
                         opening = [Event("reasoning", prepared["ctx_line"] + "\n"), *opening]
                     room_exhausted = False

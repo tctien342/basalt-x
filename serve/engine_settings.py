@@ -19,6 +19,7 @@ from pathlib import Path
 from serve.api.systemone import BUILT_IN      # the default of DECISION_KEY: the config's default arm
 from serve.config import secret_name
 from serve.engine.errors import EngineDied
+from serve.engine.lora import loop_range
 from serve.engine.last_answer import PerEngine, aged
 from serve.engine_profile import MOST_WINDOWS, EngineProfile
 from serve.knowledge import rerank
@@ -47,7 +48,8 @@ LOOP_FROM = 1
 LOOP = {                                # (label, help, the values)
     "loop-from": ("Names with looping loop", "How much a reply under a name with :looped has to think before it loops: 0 every reply, 1 any thinking, 2 from high, 3 from xhigh, 4 max.", (0, 1, 2, 3, 4)),
     "loop-auto": ("Other names loop by themselves", "From which thinking level a reply under any other name loops too: 0 never, 2 from high, 3 from xhigh, 4 max.", (0, 2, 3, 4)),
-    "loop-depth": ("Passes of a looped reply", "How often the middle layers run for each token of a looped reply. 1 is off. Taken when the engine starts next.", (1, 2, 3)),
+    "loop-depth": ("Passes of a looped reply", "How often the middle layers run for each token of a looped reply, for aliases that name no number of their own. 1 is off. "
+                   "A number the running engine can do counts at once; a greater one from its next start.", (1, 2, 3)),
     "loop-seats": ("Looped replies at once", "How many conversations can loop at the same time; each takes graphics memory. 0 is the engine's choice. Taken when the engine starts next.", (0, 1, 2, 3, 4))}
 LOOP_START = ("loop-depth", "loop-seats")
 BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min", DECISION_KEY, GUARD_KEY, *KNOWLEDGE, *LOOP)
@@ -164,12 +166,14 @@ def _loop_rows(engine, stored: dict, seats: int) -> list[dict]:
         return []
     default = {"loop-from": LOOP_FROM, "loop-auto": 0, "loop-depth": engine.loop_of[0], "loop-seats": seats}
     runs = {"loop-depth": _word(engine, "--loop-depth") or 1, "loop-seats": _word(engine, "--loop-seats") or 0}
+    least = loop_range(getattr(engine, "info", None) or {})[0] or runs["loop-depth"]      # M: a request may ask M..D passes of the running engine
     rows = []
     for key, (label, help, values) in LOOP.items():
         value = stored.get(key, default[key])
         value = value if value in values else default[key]
+        waits = runs.get(key, value) != value and not (key == "loop-depth" and 2 <= least <= value <= runs[key])
         rows.append(_row(key, "loop", label, help, value, default[key], type="choice", choices=list(values), source="bridge",
-                         note=f"The engine runs with {runs[key] or 'its own choice'} until it starts again" if runs.get(key, value) != value else ""))
+                         note=f"The engine runs with {runs[key] or 'its own choice'} until it starts again" if waits else ""))
     return rows
 
 
@@ -305,19 +309,28 @@ class EngineSettings:
         passes = self.stored.get("loop-depth", config)
         return 0 if passes < 2 else int(passes)
 
-    def _loop_into(self, engine, words: list[str]) -> list[str]:
-        """The start line with the page's passes and seats of the loop; as it is when they are what stands there."""
+    def _loop_into(self, engine, words: list[str], asked: int) -> list[str]:
+        """The start line with the page's passes and seats of the loop; as it is when they are what stands there. The passes are the
+        most of the setting `loop-depth` and `asked` (the aliases'), unless the setting is 1 (off); the setting's own when the loop
+        file does not take `asked`."""
         if getattr(engine, "loop_of", None) is None:
             return words
         config, args = engine.loop_of
         seats = self.defaults.setdefault("loop-seats", _word(engine, "--loop-seats") or 0)
         want = [int(v) if (v := self.stored.get(key, own)) in LOOP[key][2] else own for key, own in zip(LOOP_START, (config, seats))]
-        if want == [_word(engine, "--loop-depth") or 1, _word(engine, "--loop-seats") or 0]:
-            return words
-        try:
-            loop = args(want[0])
-        except Exception as e:                   # (server.ModelError, a file that is not made for that many passes: the start goes on with the config's)
-            self._refuse("loop-depth" if "loop-depth" in self.stored else "loop-seats", e)
+        runs = [_word(engine, "--loop-depth") or 1, _word(engine, "--loop-seats") or 0]
+        for depth in dict.fromkeys((max(want[0], asked) if want[0] > 1 else want[0], want[0])):
+            if [depth, want[1]] == runs:
+                return words
+            try:
+                loop = args(depth)
+                break
+            except Exception as e:               # (server.ModelError, a file that is not made for that many passes: the start goes on with the config's)
+                why = e
+                if depth != want[0]:
+                    print(f"[server] warning: settings: no loop with {depth} passes, which an alias asks for: {e}", flush=True)
+        else:
+            self._refuse("loop-depth" if "loop-depth" in self.stored else "loop-seats", why)
             return words
         self.refused.pop("loop-depth", None)
         kept, i = [], 0
@@ -327,8 +340,9 @@ class EngineSettings:
             i += 2 if own else 1
         return [*kept, *loop, *(["--loop-seats", str(want[1])] if want[1] and loop else [])]
 
-    def into_start(self, engine) -> None:
-        """Before a start of the engine: the stored START_KEYS replace the config's values in its start line. A value out of
+    def into_start(self, engine, asked_passes: int = 0) -> None:
+        """Before a start of the engine: the stored START_KEYS replace the config's values in its start line, and the loop gets the
+        passes of `loop-depth` or, when more, `asked_passes` (the most an alias names). A value out of
         the limits stays out (`apply_stored` then says why), and so does one for a cache that the config switches off."""
         spawn = getattr(engine, "spawn", None)
         if not spawn:
@@ -345,7 +359,7 @@ class EngineSettings:
                     most = max(config, (meminfo_mib("MemTotal") or 0) - RAM_KEPT_MIB)
                 off = config == 0 and key not in ZERO_KEYS
                 words[i + 1] = _text(value if not off and value == int(value) and least <= value <= most else config)
-            words = self._loop_into(engine, words)
+            words = self._loop_into(engine, words, asked_passes)
         engine.spawn = (spawn[0], words, *spawn[2:])
 
     def apply_stored(self, engine) -> None:

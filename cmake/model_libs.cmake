@@ -304,7 +304,7 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME mtp_plan_bytes_test COMMAND mtp_plan_bytes_test)
   # Looped FN's host arithmetic: a seat's VRAM, the shared pool's cells per looped token, the loop flags, the prompt path's loop scratch
   add_executable(qwen4exp_loop_fn_test tests/models/qwen4exp/serve/loop_fn_test.cpp)
-  target_include_directories(qwen4exp_loop_fn_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_include_directories(qwen4exp_loop_fn_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(qwen4exp_loop_fn_test PRIVATE model_qwen4exp warnings)
   basalt_cpu_test(NAME qwen4exp_loop_fn_test COMMAND qwen4exp_loop_fn_test)
   # the draft pages a slot copy takes from a sequence that ran on past its end (host only)

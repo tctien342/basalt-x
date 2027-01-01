@@ -213,6 +213,28 @@ class Validation(Base):
         self.assertTrue(self.val(adapters=["multi"], looped=True)["ok"])
         self.assertFalse(self.val(adapters=["multi"], looped="yes")["ok"])
 
+    def test_looped_takes_passes_as_far_as_the_loop_file_has_them(self):
+        for value in (True, False, 2, 3):
+            v = self.val(adapters=["multi"], looped=value)
+            self.assertEqual((v["ok"], v["looped"], type(v["looped"])), (True, value, type(value)), v)
+        for bad in (0, 1, 4, 2.0, "2"):
+            self.assertIn("looped: false, true or a number of passes from 2 to 3", self.val(adapters=["multi"], looped=bad)["errors"], bad)
+        self.engine.loop_most = 2                                            # the loop file has no third pass
+        self.assertTrue(self.val(adapters=["multi"], looped=2)["ok"])
+        self.assertEqual(self.val(adapters=["multi"], looped=3)["errors"], ["looped: the loop file of this model has no 3 passes; 2 is the most"])
+
+    def test_passes_the_running_engine_does_not_run_are_said(self):
+        said = lambda value: [w for w in self.val(adapters=["multi"], looped=value)["warnings"] if w.startswith("looped: ")]
+        self.engine.info = {"loop": 2, "loop_min": 2}
+        self.assertEqual(said(3), ["looped: the engine runs 2 passes, so the replies of :looped run 2, not 3; 3 counts from the engine's next start"])
+        self.assertEqual((said(2), said(True)), ([], []))
+        self.engine.info = {"loop": 3}                                       # runs 3 only
+        self.assertEqual(said(2), ["looped: the engine runs 3 passes, so the replies of :looped run 3, not 2"])
+        self.engine.info = {"loop": 3, "loop_min": 2}
+        self.assertEqual((said(2), said(3)), ([], []))
+        self.engine.info, self.lib.loop_choices = {"loop": 2, "loop_min": 2}, lambda: {"default": 3}    # true, and the setting says 3
+        self.assertEqual(said(True), ["looped: the engine runs 2 passes, so the replies of :looped run 2, not 3; 3 counts from the engine's next start"])
+
     def test_unknown_fields_and_status_values(self):
         self.assertFalse(self.val(evil=1)["ok"])
         self.assertFalse(self.val(status="planned")["ok"])
@@ -246,6 +268,29 @@ class Changes(Base):
         self.lib.update_alias("qwen4-35b-mymix", {"display": "Renamed"})
         backups = sorted(self.tmp.glob("registry.json.2*"))
         self.assertTrue(len(backups) >= 2 and any("qwen4-35b-mymix" in b.read_text() for b in backups))
+
+    def test_a_stored_true_stays_true_and_a_number_stays_a_number(self):
+        self.engine.info = {"loop": 2, "loop_min": 2}
+        stored = lambda: self.lib.registry()["aliases"]["fam-multi"]["looped"]
+        self.lib.update_alias("fam-multi", {"looped": True})
+        before = Path(self.path).read_bytes()
+        self.lib.aliases()                                                   # reading writes nothing
+        self.assertEqual(Path(self.path).read_bytes(), before)
+        row = self.lib.update_alias("fam-multi", {"display": "Renamed"})    # a change without the field
+        self.assertIs(stored(), True)
+        self.assertIs(row["looped"], True)
+        self.assertNotIn("loop_runs", row)
+        row = self.lib.update_alias("fam-multi", {"looped": 3})             # saving works on an engine that runs 2
+        self.assertEqual((row["looped"], row["loop_runs"], stored(), self.holder.plan.aliases["fam-multi"].looped), (3, 2, 3, 3))
+        v = lora.variants(self.holder.plan, self.engine.info, {}, True, 2)
+        self.assertEqual(v["fam-multi:looped"].loop, 2)
+        self.assertEqual(self.lib.update_alias("fam-multi", {"display": "Again"})["looped"], 3)
+        self.assertEqual({a["id"]: a["looped"] for a in self.lib.describe()["adapters"]}["multi"], ["fam-multi"])
+
+    def test_the_list_carries_the_loop_choices_of_a_model_with_a_loop_file(self):
+        self.assertNotIn("loop", self.lib.aliases())
+        self.lib.loop_choices = lambda: {"min": 2, "most": 3, "runs": 2, "default": 2}
+        self.assertEqual(self.lib.aliases()["loop"], {"min": 2, "most": 3, "runs": 2, "default": 2})
 
     def test_create_testing_is_hidden_and_editable(self):
         row = self.lib.create_alias({"name": "qwen4-35b-trial", "adapters": ["multi"], "status": "testing"})

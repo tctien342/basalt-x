@@ -425,7 +425,7 @@ private:
     uint32_t cvec_wanted() const override {
         if (const uint64_t a = adapter_wanted(); a != 0) return adapter_cvec(a);   // a model with upstream's adapters: the adapter is the profile
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
-               (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
+               loop_cvec(rt_.session(), req_loop) |
                rope_profile_bits(req_rope);
     }
     int64_t limit_context(int64_t context) const override {
@@ -439,25 +439,17 @@ private:
         rt_.session().set_ple_packs(pack_set_);
         rt_.session().set_experts_kept(req_expkeep);
         (void) rt_.session().set_expert_set(req_experts, req_expreads);   // (there: asked for with the packs below)
-        rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
+        rt_.session().set_loop(rt_.session().has_loop() ? req_loop : 0);   // (bound by profile_bind: this only confirms)
         rt_.session().set_rope_profile(req_rope);
     }
-    // ---- Looped-Qwen4: a looped slot holds a loop seat (the extra passes' state) for as long as its conversation does.  A
-    // request takes its own seat, a free one, or the one of an idle slot, whose conversation then leaves the card with it.
+    // ---- Looped-Qwen4: a looped slot holds a loop session (an extra pass's state) for each pass past its first, for as long as its
+    // conversation does.  A request takes its own, free ones, or those of idle slots, whose conversations then leave the card with them.
     int loop_slot() const {
         return runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot >= 0 ? runtime_.admit_slot : 0;
     }
-    /// -1: slot b has its seat or one is free; -2: every seat is held by a running slot; else the idle holder to take it from
-    /// (the one that went idle first).
-    int loop_victim(int b) {
-        int victim = -2;
-        for (const int h : runtime_.slot_session(b).loop_seats()) {
-            if (h == b || h < 0) return -1;
-            if (!runtime_.bs[(size_t) h].active &&
-                (victim < 0 || runtime_.bs[(size_t) h].idle_busy < runtime_.bs[(size_t) victim].idle_busy))
-                victim = h;
-        }
-        return victim;
+    std::optional<std::vector<int>> loop_victims(int b) {
+        return loop_takes_from(runtime_.slot_session(b).loop_holders(), b, req_loop - 1,
+                               [&](int h) { return runtime_.bs[(size_t) h].active ? -1.0 : runtime_.bs[(size_t) h].idle_busy; });
     }
     Flow loop_admit() override {
         if (!req_loop) return Flow::proceed;
@@ -471,27 +463,27 @@ private:
             std::printf("ERR %s\n", le.c_str());
             return Flow::next;
         }
-        if (loop_victim(b) != -2) return Flow::proceed;
-        if (runtime_.admit_slot >= 0 && rt_.slots_taken()) {   // a slot's end gives a seat back: the request waits for it
-            basalt::log::info("basalt serve", "a looped request waits for slot %d: every loop seat is held by a running slot", b);
+        if (loop_victims(b)) return Flow::proceed;
+        if (runtime_.admit_slot >= 0 && rt_.slots_taken()) {   // a slot's end gives loop sessions back: the request waits for it
+            basalt::log::info("basalt serve", "a request of %d passes waits for slot %d: running slots hold the loop sessions", req_loop, b);
             std::printf("BWAIT %d\n", b);
             runtime_.admit_slot = -1;
         } else {
-            std::printf("ERR loop: every loop seat is held by a running slot\n");
+            std::printf("ERR loop: running slots hold the loop sessions\n");
         }
         return Flow::next;
     }
     bool profile_bind() override {
         basalt::model::ModelSession& s = rt_.session();
         const int b = rt_.active_slot();
-        const bool on = req_loop && s.has_loop();
+        const bool on = req_loop != 0 && s.has_loop();
         if (on) {
-            const int v = loop_victim(b);
-            if (v == -2) {
-                runtime_.err = "loop: every loop seat is held by a running slot";
+            const std::optional<std::vector<int>> from = loop_victims(b);
+            if (!from) {
+                runtime_.err = "loop: running slots hold the loop sessions";
                 return false;
             }
-            if (v >= 0) {
+            for (const int v : *from) {
                 // the idle holder's conversation is parked (its loop passes with it) when RAM or disk takes it, else dropped
                 if (!rt_.park_idle_slot(v)) runtime_.slot_session(v).kv_trim(0);   // (kept in VRAM: its cells go back too)
                 BSlot& sl = runtime_.bs[(size_t) v];
@@ -504,10 +496,10 @@ private:
                 sl.partial_imgs.clear();
                 if (v == 0 && runtime_.slot0_solo()) runtime_.clear_solo_book();
                 runtime_.slot_session(v).loop_release();
-                basalt::log::info("basalt serve", "loop seat: slot %d takes the seat of idle slot %d, whose conversation leaves the card", b, v);
+                basalt::log::info("basalt serve", "loop: slot %d takes the loop sessions of idle slot %d, whose conversation leaves the card", b, v);
             }
         }
-        if (const basalt::model::Result r = s.set_loop(on); !r.ok()) {
+        if (const basalt::model::Result r = s.set_loop(on ? req_loop : 0); !r.ok()) {
             runtime_.err = r.message;
             return false;
         }
@@ -517,13 +509,12 @@ private:
             const int64_t want = std::min<int64_t>(n + cap, runtime_.o.max_context);
             if (const basalt::model::Result r = s.kv_back(want); !r.ok()) {
                 runtime_.err = "loop: the loop passes' K/V could not be backed: " + r.message;
-                s.set_loop(false);
+                s.set_loop(0);
                 return false;
             }
-            const std::vector<int> held = s.loop_seats();
-            const auto seat = std::find(held.begin(), held.end(), b);
-            basalt::log::info("basalt serve", "looped request: slot %d on loop seat %d of %zu", b,
-                              seat == held.end() ? -1 : (int) (seat - held.begin()), held.size());
+            const std::vector<int> held = s.loop_holders();
+            basalt::log::info("basalt serve", "looped request: slot %d, %d passes, %d of %zu loop sessions", b, req_loop,
+                              (int) std::count(held.begin(), held.end(), b), held.size());
         }
         return true;
     }

@@ -257,13 +257,13 @@ const WORDS: Record<string, SettingText> = {
     when: "Lower it when repeats are wanted, as in long tables or test data. An alias or a request can lower it for itself, never raise it. A reply keeps the mode it began with. In code blocks and tool calls only exact repeats count. JSON answers are left alone in every mode.",
   },
   "loop-depth": {
-    group: "loop", label: "Passes of a looped reply", line: "How often the middle layers run for each token of a looped reply.",
+    group: "loop", label: "Passes of a looped reply", line: "How often the middle layers run for each token of a looped reply, for aliases that name no number of their own.",
     choices: {
       "1": ["1 (off)", "Nothing loops, and the loop's graphics memory goes back to the experts."],
       "2": ["2 passes", "What the loop file of Flash-Next was trained with."],
       "3": ["3 passes", "Slower again, with more graphics memory for each looped conversation."],
     },
-    cost: "Speed of looped replies, and graphics memory for each conversation that can loop. Other replies are not touched.", when: "To give the loop's memory back, or to try another number of passes. It counts from the engine's next start.", own: "2 with the loop file of Flash-Next",
+    cost: "Speed of looped replies, and graphics memory for each conversation that can loop. Other replies are not touched.", when: "To give the loop's memory back, or to try another number of passes. A number the running engine can do counts at once; a greater one, or 1, from its next start.", own: "2 with the loop file of Flash-Next",
   },
   "loop-seats": {
     group: "loop", label: "Looped replies at once", line: "How many conversations can loop at the same time. One more under a :looped name waits for a place.",

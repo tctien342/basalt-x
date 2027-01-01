@@ -46,7 +46,8 @@ from pathlib import Path
 from serve import context_size, expert_modes, thinking_templates
 from serve.note_spaces import space_name
 from serve.engine.last_answer import LastAnswer
-from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
+from serve.engine.lora import (MOST_PASSES, NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, loop_passes, loop_range,
+                               looped_value, parse_plan, quant_error)
 from serve.engine.lora_edit import Edits
 from serve.engine.lora_seats import DEFAULT_R_CAP, START_ZERO, Seats, file_modules
 from serve.engine.lora_trained import Trained
@@ -210,7 +211,7 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
         defaulted = {names[i]: strengths[i] for i in al.get("adapters", []) if i in strengths}
         if isinstance(w, dict) or (w is None and defaulted):
             w = {**defaulted, **{names.get(i, i): v for i, v in (w or {}).items()}}
-        aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": al.get("looped") is True}),   # (a listed alias: `:looped` only on opt-in)
+        aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": looped_value(al.get("looped"))}),   # (a listed alias: `:looped` only on opt-in)
                          **({"defaults": defaults} if defaults else {}),
                          **({"weights": w} if w is not None else {}),
                          **({"packs": packs} if (packs := alias_packs(reg, al)) else {})}
@@ -580,6 +581,7 @@ class LoraLibrary(Edits, Trained):
         self.seats = Seats(self)
         self._shown = LastAnswer(lambda: parse_pool(self.engine.lora_command("LORA", 120.0)))
         self.loop_guard = lambda: None        # the engine's loop guard now (Service.guard_mode), for the alias form
+        self.loop_choices = lambda: None      # the passes an alias can name and what runs (Service.loop_choices), for the alias form
         self.thinking_switch = lambda: False  # whether a chat of this model can change its thinking level without reading its prompt again
         self.folds = False            # the server folds long conversations (serve/folds.py)
         self.system_tools = None      # serve.system_tools.Tools: the switches an alias may set in `tools`
@@ -681,7 +683,7 @@ class LoraLibrary(Edits, Trained):
                                     "load_ms": None if eng is None else eng["load_ms"], "wait_ms": None if eng is None else eng["wait_ms"],
                                     "last_used": None if idle is None else round(self._clock() - idle)},
                          "aliases": aliases.get(ident, []), "loops": self._loops(reg, aliases.get(ident, [])),
-                         "looped": [an for an in aliases.get(ident, []) if reg["aliases"][an].get("looped") is True],   # (they serve NAME:looped too)
+                         "looped": [an for an in aliases.get(ident, []) if looped_value(reg["aliases"][an].get("looped"))],   # (they serve NAME:looped too)
                          "update": {"available": bool(upd.get("available")), "latest": upd.get("latest"),
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})
         seats = {"total": self.seats.capacity() if st else None,
@@ -737,10 +739,21 @@ class LoraLibrary(Edits, Trained):
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
                 "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "avatar": al.get("avatar") or "", "knowledge": list(al.get("knowledge") or []), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
-                "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
+                "looped": looped_value(al.get("looped")), "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
+                **({"loop_runs": held[1]} if (held := self._held(looped_value(al.get("looped")))) else {}),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
                 "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served and not refused, **({"refused": f"defaults.{refused}"} if refused else {}), "protected": alias_protection(reg, name),
                 **({"chat_template_problem": why} if self.chat_templates is not None and (why := self.chat_templates.problem((al.get("defaults") or {}).get("chat_template"))) else {})}
+
+    def _held(self, looped) -> tuple[int, int] | None:
+        """(the passes an alias with `looped` asks for, the passes the running engine gives its replies), when they differ; else None.
+        True asks for the passes of the setting `loop-depth`."""
+        least, most = loop_range(getattr(self.engine, "info", None) or {})
+        asked = (self.loop_choices() or {}).get("default") if looped is True else looped
+        if not most or type(asked) is not int or not asked:
+            return None
+        runs = loop_passes(asked, 0, least, most)
+        return (asked, runs) if runs != asked else None
 
     def _tool_defaults(self) -> dict[str, bool]:
         return self.system_tools.defaults() if self.system_tools is not None else {}
@@ -765,6 +778,7 @@ class LoraLibrary(Edits, Trained):
         info = getattr(self.engine, "info", None) or {}
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, "context_choices": context_size.choices(context_size.cells(self.engine), self.folds), **({"modes": True} if info.get("modes") else {}),
                 **({"missed_q2": True} if info.get("missed_q2") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}), **({"loop_guard": mode} if (mode := self.loop_guard()) else {}),
+                **({"loop": loop} if (loop := self.loop_choices()) else {}),
                 "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
 
     def note_spaces(self) -> dict[str, list[str]]:
@@ -997,11 +1011,11 @@ class LoraLibrary(Edits, Trained):
         if "looped" in spec:
             looped = spec["looped"]
         elif current is not None and status == "live":
-            looped = current.get("looped") is True
+            looped = looped_value(current.get("looped"))
         else:
             looped = False
-        if not isinstance(looped, bool):
-            errors.append("looped: true or false")
+        if looped_value(looped) is not looped:
+            errors.append(f"looped: false, true or a number of passes from 2 to {MOST_PASSES}")
             looped = False
         elif looped:
             if status != "live" or hidden:
@@ -1009,6 +1023,12 @@ class LoraLibrary(Edits, Trained):
             info = getattr(self.engine, "info", None) or {}
             if "loop" in info and loop_info(info) < 2:
                 errors.append("looped: the engine was started without the loop (loop depth 1)")
+            if type(looped) is int and looped > (top := getattr(self.engine, "loop_most", MOST_PASSES)):
+                errors.append(f"looped: the loop file of this model has no {looped} passes; {top} is the most")
+            elif held := self._held(looped):
+                asked, runs = held
+                warnings.append(f"looped: the engine runs {runs} passes, so the replies of :looped run {runs}, not {asked}"
+                                + (f"; {asked} counts from the engine's next start" if asked > runs else ""))
         # alias instructions (system prompt injection) and attached skills (lazy or force-loaded)
         if "instructions" in spec:
             raw_i = spec["instructions"]
@@ -1125,7 +1145,7 @@ class LoraLibrary(Edits, Trained):
             entry = {"adapters": list(unique), "hidden": hidden, "display": vals["display"], "purpose": vals["purpose"],
                      "status": status, "adapter_check": "OK", "routing_mode": "explicit", "auto_eligible": "no",
                      "about": vals["about"] or vals["purpose"], "trigger": vals["trigger"], "guard": "",
-                     "defaults": defaults, "looped": bool(looped), "prefill": "ucen" if "ucen" in unique else "base"}
+                     "defaults": defaults, "looped": looped, "prefill": "ucen" if "ucen" in unique else "base"}
             if instructions:
                 entry["instructions"] = instructions
             if clean_sk:
@@ -1139,7 +1159,7 @@ class LoraLibrary(Edits, Trained):
             for k in ("display", "purpose", "about", "trigger"):
                 entry[k] = vals[k]
             entry["status"] = status
-            entry["looped"] = bool(looped)
+            entry["looped"] = looped
             entry["defaults"] = defaults
             entry["prefill"] = "ucen" if "ucen" in unique else "base"
             if instructions:
@@ -1171,7 +1191,7 @@ class LoraLibrary(Edits, Trained):
             if tools := {k: on for k, on in tools.items() if k != "notes" or on}:
                 entry["tools"] = tools
         return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
-                "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": bool(looped),
+                "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": looped,
                 "instructions": instructions, "skills": clean_sk, "notes": notes, "note_space": note_space, "avatar": avatar, "knowledge": knowledge, "tools": tools,
                 "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
 

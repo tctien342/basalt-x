@@ -850,7 +850,7 @@ export interface LoraAliasRow {
   adapters?: unknown[]
   weights?: Record<string, number>
   protected?: boolean
-  looped?: boolean
+  looped?: boolean | number
   instructions?: string | null
   skills?: unknown[]
   [key: string]: unknown

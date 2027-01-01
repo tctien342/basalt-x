@@ -24,6 +24,7 @@ from serve.engine import lora, lora_experts
 from serve.engine.errors import AdapterNoRoom, EngineError
 
 SEATS = 29              # the bits a LORA ADD takes (the engine's kAddBits), less the engine's own hidden loop adapters
+LOOP_HIDDEN = 4         # the loop's own adapters with three passes: an alias or the Engine page can ask for them after the start set is chosen
 WAIT_S = 30.0           # how long a request waits for a seat before its 503
 POLL_S = 0.2
 RETIRE_S = 2.0          # a retiring adapter (a slot still runs it) is given this long before another one is retired too
@@ -108,7 +109,7 @@ def trim_start(args: list[str], files: dict[str, str], live: list[str]) -> list[
     pinned = {args[i + 1] for i, a in enumerate(args[:-1]) if a == "--lora-pin"}
     cap = next((int(v) for a, v in reversed(list(zip(args, args[1:]))) if a == "--lora-r-cap" and v.isdigit()), DEFAULT_R_CAP)
     keep = set(start_set(list(files), pinned, live, {n: file_modules(p) for n, p in files.items()}, cap,
-                         SEATS - args.count("--loop-lora")))
+                         SEATS - (LOOP_HIDDEN if "--loop-lora" in args else 0)))
     out, i = [], 0
     while i < len(args):
         if args[i] == "--lora" and i + 1 < len(args):

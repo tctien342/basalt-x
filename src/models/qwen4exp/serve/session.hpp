@@ -193,8 +193,10 @@ public:
     // Looped-Qwen4: the engine's seats (slots.cpp)
     bool has_loop() const override { return e_.loop_depth > 1; }
     bool loop_wake(std::string& err) override { return e_.loop_wake(err); }
-    basalt::model::Result set_loop(bool on) override {
-        if (e_.loop_bind(b_, on)) return {};
+    int loop_passes(int asked) const override { return e_.o.loop_passes(asked); }
+    uint32_t loop_profile_bits(int passes) const override { return e_.o.loop_all_depths && passes > 1 ? e_.o.loop_depth_bits(passes) : 0u; }
+    basalt::model::Result set_loop(int passes) override {
+        if (e_.loop_bind(b_, passes)) return {};
         // (the loop's device memory could not be taken: a refusal of this request; the engine serves on)
         return {basalt::model::Status::Refused,
                 e_.loop_short_why.empty() ? std::string("loop: model_busy: the loop's device memory could not be taken") : e_.loop_short_why};
@@ -202,8 +204,8 @@ public:
     bool looped() const override { return e_.slot_looped(b_); }
     bool loop_refused() const override { return e_.loop_short; }
     bool mode_refused() const override;
-    // (loop_p1 has no seats: the slot reports itself as the holder of one, so the program layer never waits or refuses)
-    std::vector<int> loop_seats() const override { return e_.loop_p1_ ? std::vector<int>{b_} : e_.seat_holder_; }
+    // (loop_p1 has no loop sessions: the slot reports itself as the holder of all it can need, so the program layer never waits or refuses)
+    std::vector<int> loop_holders() const override { return e_.loop_p1_ ? std::vector<int>((size_t) e_.loop_depth - 1, b_) : e_.loop_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
     // (commit_p1: none, so the disk store stays the one without the loop: plain conversations keep theirs; a looped conversation carries
     // the loop's identity in its own content digest, profile_content)

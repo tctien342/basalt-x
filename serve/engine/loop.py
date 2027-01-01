@@ -27,7 +27,9 @@ VERSION 2 (Looped Qwen3.8-Flash-Next, the v3 `gated_workspace` checkpoint `ckpt_
 has the same header fields and array order, with the FN geometry and one more header word:
 
     version = 2; core 16..32; hc 4; n_embd 2560; rank_entry = rank_mix = 128; n_mixers 16; mixer_layer[16] = 16..31;
-    omega (loop_cd_omega of the json, 0.0: a non-zero one is refused); reserved[0] = semantics = 2, reserved[1..2] = 0
+    omega (loop_cd_omega of the json, 0.0: a non-zero one is refused); reserved[0] = semantics = 2, reserved[2] = 0
+    reserved[1] = 1 above 2 passes: gs, gm, gamma and opd hold the rows of every depth T = 2..passes one after another (pass p of T: row
+        (T-1)(T-2)/2 + p - 1), so that one engine runs replies of any of them; the folds differ by depth, the matrices and norms do not
 
 `semantics` 2 is the reference's `HCPreFoldedWorkspaceEntry` / `HCPreFoldedCrossPassMixer` (layers.py), all math in FP32:
     norms: GroupedStandardRMSNorm, per stream row v / sqrt(mean(v*v) + 1e-6) * weight, the weight AS STORED in the file
@@ -45,7 +47,8 @@ Pass p = 1..T-1 folds, as stage_from_ckpt does (p_idx = p - 1, rem_idx = T - 1 -
     entry_b bf16[128][hc*n] = entry_b^T; gs, gm f32[T-1][hc*n]; per mixer (layer 16 + i): norm f32[hc*n], mix_a bf16[hc*n][128] = mix_a^T,
     mix_b bf16[128][hc*n] = mix_b^T, gamma, opd f32[T-1][hc*n]. 64-byte aligned, u64 size trailer, as version 1.
 
-The loop's LoRA pairs (rank 16, alpha 32) are written as BSLTLORA files by `fn_lora_modules` / `fn_files`: `pass{p}` for p = 1..T-1
+The loop's LoRA pairs (rank 16, alpha 32) are written as BSLTLORA files by `fn_lora_modules` / `fn_files`: `pass{p}` for p = 1..T-1, for
+each lesser depth k `d{k}-pass{p}` (the same folded for T = k)
 (the core layers' pairs at their PHYSICAL layer 16 + i with B_eff = B * (alpha/rank) * (1 + pass_delta[p_idx] + rem_delta[rem_idx])
 per rank column, the reference's `fold_lora_pair`) and `coda` (layers 32 + j, B_eff = B * (alpha/rank)). The whole scale is in B_eff
 (BF16, round to nearest even, exactly the reference's bf16 weights) and the file's `scale` field is 1.0. Kinds: q/k/v/o, in_proj_qkv/z/a/b,
@@ -232,9 +235,9 @@ def _arrays(src: Path, depth: int):
 
 # ---- the engine file ----
 
-def _layout(passes: int, mixers: tuple[int, ...] = MIXER_LAYERS, n_embd: int = N_EMBD):
+def _layout(passes: int, mixers: tuple[int, ...] = MIXER_LAYERS, n_embd: int = N_EMBD, every_depth: bool = False):
     """The arrays of the engine file in order: (key, dtype, shape); mixer arrays are keyed (layer, name)."""
-    hd, g = HC * n_embd, passes - 1
+    hd, g = HC * n_embd, passes * (passes - 1) // 2 if every_depth else passes - 1
     seq = [("norm_s", "f4", (hd,)), ("norm_a", "f4", (hd,)), ("entry_a", "bf16", (2 * hd, RANK_ENTRY)),
            ("entry_b", "bf16", (RANK_ENTRY, hd)), ("gs", "f4", (g, hd)), ("gm", "f4", (g, hd))]
     for m in mixers:
@@ -246,7 +249,8 @@ def _layout(passes: int, mixers: tuple[int, ...] = MIXER_LAYERS, n_embd: int = N
 def _header(passes: int, omega: float, version: int = FORMAT_VERSION) -> bytes:
     c0, c1, n_embd, mixers = VERSIONS[version]
     n = len(mixers)
-    reserved = (FN_SEMANTICS if version == FN_FORMAT_VERSION else 0, 0, 0)
+    fn = version == FN_FORMAT_VERSION
+    reserved = (FN_SEMANTICS if fn else 0, int(fn and passes > 2), 0)
     return (MAGIC + struct.pack("<9I", version, passes, c0, c1, HC, n_embd, RANK_ENTRY, RANK_MIX, n)
             + struct.pack(f"<{n}I", *mixers) + struct.pack("<f3I", omega, *reserved))
 
@@ -283,8 +287,9 @@ def engine_bytes(sidecar: dict[str, np.ndarray], passes: int) -> bytes:
     return _write(_header(passes, OMEGA[passes]), data, _layout(passes))
 
 
-def read_engine_file(path) -> dict:
-    """The engine file (version 1 or 2) as data: header fields, `omega`, `version`, `semantics` (1 for version 1) and float32
+def read_engine_file(path, depth: int | None = None) -> dict:
+    """The engine file (version 1 or 2) as data, of a file of every depth the gates of `depth` (None: its passes, and always
+    `passes` in the result): header fields, `omega`, `version`, `semantics` (1 for version 1) and float32
     arrays (BF16 widened exactly) shaped as laid out: norm_s, norm_a [hc*n_embd]; entry_a [2*hc*n_embd, rank],
     entry_b [rank, hc*n_embd]; gs, gm [passes-1, hc*n_embd]; mixers: {layer: {norm, mix_a, mix_b, gamma, opd}}.
     ValueError for anything malformed."""
@@ -305,15 +310,20 @@ def read_engine_file(path) -> dict:
         raise ValueError(f"{name}: {n_mix} mixers")
     mixers = struct.unpack_from(f"<{n_mix}I", raw, n_fixed)
     omega, *reserved = struct.unpack_from("<f3I", raw, n_fixed + 4 * n_mix)
-    if mixers != want_mixers or reserved != [FN_SEMANTICS if fn else 0, 0, 0]:
+    every = fn and reserved[1] == 1
+    if mixers != want_mixers or reserved != [FN_SEMANTICS if fn else 0, int(every), 0]:
         raise ValueError(f"{name}: unsupported mixer set or semantics")
+    depth = passes if depth is None else depth
+    if depth != passes and not (every and 2 <= depth < passes):
+        raise ValueError(f"{name}: no gates of {depth} passes")
+    rows = slice((depth - 1) * (depth - 2) // 2, depth * (depth - 1) // 2) if every else slice(None)
     if struct.unpack_from("<Q", raw, len(raw) - 8)[0] != len(raw):
         raise ValueError(f"{name}: size check failed (truncated or padded)")
-    out: dict = {"version": version, "semantics": FN_SEMANTICS if fn else 1, "passes": passes, "core_start": c0, "core_end": c1,
+    out: dict = {"version": version, "semantics": FN_SEMANTICS if fn else 1, "passes": depth, "core_start": c0, "core_end": c1,
                  "hc": hc, "n_embd": n_embd, "rank_entry": r_entry, "rank_mix": r_mix, "mixer_layers": list(mixers),
                  "omega": omega, "mixers": {}}
     pos = n_fixed + 4 * n_mix + 16
-    for key, kind, shape in _layout(passes, mixers, n_embd):
+    for key, kind, shape in _layout(passes, mixers, n_embd, every):
         pos += -pos % ALIGN
         n = int(np.prod(shape))
         size = n * (4 if kind == "f4" else 2)
@@ -321,6 +331,8 @@ def read_engine_file(path) -> dict:
             raise ValueError(f"{name}: file ends inside an array")
         a = np.frombuffer(raw, dtype="<f4" if kind == "f4" else "<u2", count=n, offset=pos).reshape(shape)
         a = a.copy() if kind == "f4" else _bf16_f32(a)
+        if (key[1] if isinstance(key, tuple) else key) in ("gs", "gm", "gamma", "opd"):
+            a = a[rows]
         if isinstance(key, tuple):
             out["mixers"].setdefault(key[0], {})[key[1]] = a
         else:
@@ -630,17 +642,24 @@ def fn_engine_bytes(t: dict[str, np.ndarray], passes: int, omega: float = 0.0) -
     """The version 2 loop file for a checked checkpoint (`_fn_arrays`)."""
     if not 2 <= passes <= FN_MAX_PASSES:
         raise ValueError(f"{passes} passes: 2..{FN_MAX_PASSES}")
-    folded = fn_fold(t, passes)
+    folds = [fn_fold(t, d) for d in range(2, passes + 1)]     # every depth's gates, one after another
     ws = "workspace_entry."
     data = {"norm_s": t[ws + "norm_s.weight"], "norm_a": t[ws + "norm_a.weight"],
             "entry_a": lora.to_bf16(t[ws + "entry_a"].T), "entry_b": lora.to_bf16(t[ws + "entry_b"].T),
-            "gs": folded["gs"], "gm": folded["gm"]}
+            "gs": np.concatenate([f["gs"] for f in folds]), "gm": np.concatenate([f["gm"] for f in folds])}
     for i, m in enumerate(FN_MIXER_LAYERS):
         q = f"core_steps.{i}.mixer."
         data[(m, "norm")] = t[q + "norm.weight"]
         data[(m, "mix_a")], data[(m, "mix_b")] = lora.to_bf16(t[q + "mix_a"].T), lora.to_bf16(t[q + "mix_b"].T)
-        data[(m, "gamma")], data[(m, "opd")] = folded["mixers"][m]["gamma"], folded["mixers"][m]["opd"]
-    return _write(_header(passes, omega, FN_FORMAT_VERSION), data, _layout(passes, FN_MIXER_LAYERS, FN_N_EMBD))
+        for k in ("gamma", "opd"):
+            data[(m, k)] = np.concatenate([f["mixers"][m][k] for f in folds])
+    return _write(_header(passes, omega, FN_FORMAT_VERSION), data, _layout(passes, FN_MIXER_LAYERS, FN_N_EMBD, passes > 2))
+
+
+def fn_lora_names(passes: int) -> dict[str, tuple[int, int]]:
+    """The hidden adapters of an engine of at most `passes` passes, in the engine's order: {name: (depth, pass)}; the coda is pass 0."""
+    return {**{f"pass{p}": (passes, p) for p in range(1, passes)},
+            **{f"d{d}-pass{p}": (d, p) for d in range(2, passes) for p in range(1, d)}, "coda": (passes, 0)}
 
 
 def _fn_geometry(geo: "lora.Geometry") -> None:
@@ -650,7 +669,7 @@ def _fn_geometry(geo: "lora.Geometry") -> None:
 
 
 def fn_lora_modules(t: dict[str, np.ndarray], passes: int, alpha: float, geo: "lora.Geometry") -> dict[str, list]:
-    """The loop's LoRA pairs as engine modules: {"pass1": [...], ..., "pass{T-1}": [...], "coda": [...]} at physical layers.
+    """The loop's LoRA pairs as engine modules, {name of `fn_lora_names`: [...]}, at physical layers.
     B carries the whole scale (alpha/rank, and for a pass 1 + pass_delta[p_idx] + rem_delta[rem_idx] per rank column, as
     fold_lora_pair); the module scale is 1.0. The GDN value heads are in the pack's order (lora.gdn_permute)."""
     _fn_geometry(geo)
@@ -669,27 +688,29 @@ def fn_lora_modules(t: dict[str, np.ndarray], passes: int, alpha: float, geo: "l
         return sorted(mods, key=lambda m: (m.layer, lora.LOOP_KIND[m.kind]))
 
     out = {}
-    for p in range(1, passes):
-        pi, ri = _clamp_slot(p - 1, slots), _clamp_slot(passes - 1 - p, slots)
+    for name, (d, p) in fn_lora_names(passes).items():
+        if p == 0:
+            out[name] = order([module(path, FN_CORE_END + j, f"coda.{j}", None)
+                               for j in range(FN_CODA_LAYERS) for path in _fn_module_dims(FN_CORE_END + j)])
+            continue
+        pi, ri = _clamp_slot(p - 1, slots), _clamp_slot(d - 1 - p, slots)
         gate = lambda base, pi=pi, ri=ri: f(1.0) + t[base + ".pass_delta"][pi].astype(f) + t[base + ".rem_delta"][ri].astype(f)  # noqa: E731
-        out[f"pass{p}"] = order([module(path, FN_CORE_START + i, f"core_steps.{i}.layer", gate)
-                                 for i in range(FN_CORE_END - FN_CORE_START) for path in _fn_module_dims(FN_CORE_START + i)])
-    out["coda"] = order([module(path, FN_CORE_END + j, f"coda.{j}", None)
-                         for j in range(FN_CODA_LAYERS) for path in _fn_module_dims(FN_CORE_END + j)])
+        out[name] = order([module(path, FN_CORE_START + i, f"core_steps.{i}.layer", gate)
+                           for i in range(FN_CORE_END - FN_CORE_START) for path in _fn_module_dims(FN_CORE_START + i)])
     return out
 
 
 def fn_files(ckpt: str, passes: int, geo: "lora.Geometry", cache_dir: str) -> tuple[str, dict[str, str]]:
-    """The engine's files for the checkpoint `ckpt` (`.safetensors`, its json beside it) at `passes` passes, converted once
-    under `cache_dir/loop/` and named by the hash of their inputs: the version 2 loop file, and one BSLTLORA file per pass
-    `pass1..` and `coda`. Returns (loop file path, {name: lora file path}). ValueError (naming the reason) for a
+    """The engine's files for the checkpoint `ckpt` (`.safetensors`, its json beside it) at up to `passes` passes, converted once
+    under `cache_dir/loop/` and named by the hash of their inputs: the version 2 loop file, and one BSLTLORA file per name of
+    `fn_lora_names`. Returns (loop file path, {name: lora file path}). ValueError (naming the reason) for a
     checkpoint the engine cannot run."""
     src = Path(ckpt)
     if not 2 <= passes <= FN_MAX_PASSES:
         raise ValueError(f"{passes} passes: 2..{FN_MAX_PASSES}")
     _fn_geometry(geo)
     js = src.with_suffix(".json")
-    h = hashlib.sha256(f"{CONVERTER_VERSION}|fn|{passes}|{geo.key()}|".encode())
+    h = hashlib.sha256(f"{CONVERTER_VERSION}|fn|{passes}|{geo.key()}|{'every depth|' if passes > 2 else ''}".encode())
     for part in (js, src):
         try:
             with open(part, "rb") as f:
@@ -700,7 +721,7 @@ def fn_files(ckpt: str, passes: int, geo: "lora.Geometry", cache_dir: str) -> tu
     key = h.hexdigest()[:24]
     base = Path(cache_dir) / "loop"
     engine = base / f"loop-fn-t{passes}-{key}.bsltloop"
-    loras = {name: base / f"lora-fn-t{passes}-{key}-{name}.bsltlora" for name in [*(f"pass{p}" for p in range(1, passes)), "coda"]}
+    loras = {name: base / f"lora-fn-t{passes}-{key}-{name}.bsltlora" for name in fn_lora_names(passes)}
     alpha, omega = _fn_json(js, passes)
     if _intact(engine, _header(passes, omega, FN_FORMAT_VERSION)) and all(p.is_file() for p in loras.values()):
         return str(engine), {k: str(v) for k, v in loras.items()}

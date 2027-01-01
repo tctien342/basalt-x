@@ -56,6 +56,7 @@ from serve.start_checks import check_model_cache, check_settings, check_start, m
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_int, flag_value  # noqa: E402
+from serve.engine.lora import MOST_PASSES  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.config_edit import ConfigEditor  # noqa: E402
 from serve.config_text import ConfigText
@@ -387,6 +388,24 @@ def loop_args(a, cfg: dict, depth: int) -> list[str]:
 def loop_of(a, cfg: dict) -> tuple | None:
     """What the Engine page's loop settings go by: (the config's passes, the words of another number of them); None: no loop file."""
     return (cfg.get("loop_depth") or 1, lambda depth: loop_args(a, cfg, depth)) if a.loop_dir is not None and not a.mock_engine else None
+
+
+def loop_most(a) -> int:
+    """The most passes an alias can name with this model: 3, or 2 when its loop files have no third (the Flash-Next json's
+    `max_passes`, the Adaptive-Looped `T_max`, a Looped Qwen4 folder without `default_t3`)."""
+    if a.loop_dir is None:
+        return MOST_PASSES
+    src = Path(a.loop_dir)
+    try:
+        if src.is_file():
+            top = json.loads(src.with_suffix(".json").read_text())["loop_config"].get("max_passes")
+        elif (src / "loop_sidecar.json").is_file():
+            top = json.loads((src / "loop_sidecar.json").read_text()).get("T_max")
+        else:
+            return 3 if (src / "default_t3").is_dir() else 2
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return 2                                   # a json that says nothing readable offers no third pass
+    return top if type(top) is int and 2 <= top < MOST_PASSES else MOST_PASSES
 
 
 def takes_adapters(a) -> bool:
@@ -896,8 +915,9 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None, helpe
     if svc.lora_library is not None:
         svc.lora_library.system_tools = svc.system_tools
         svc.lora_library.loop_guard = svc.guard_mode
+        svc.lora_library.loop_choices = svc.loop_choices
         svc.lora_library.thinking_switch = svc.can_switch_thinking      # asked later: the notes store comes below
-    svc.loop_depth, engine.loop_of = cfg.get("loop_depth") or 0, loop_of(a, cfg)
+    svc.loop_depth, engine.loop_of, engine.loop_most = cfg.get("loop_depth") or 0, loop_of(a, cfg), loop_most(a)
     svc.decisions = a.decisions
     svc.engine.own_slot = bool(a.decisions and a.decisions.own_slot)
     svc.idle_unload_s = a.idle_unload or 0
@@ -980,7 +1000,7 @@ def put_pack(a, cfg: dict, svc, known, logs) -> None:
         svc.vision.other_model(os.path.abspath(a.model))
     follow_log(logs, cfg["log"], engine, None)
     engine.other_command(start_words(a, cfg, known), cfg["log"], child_env(cfg))
-    svc.loop_depth, engine.loop_of = cfg.get("loop_depth") or 0, loop_of(a, cfg)
+    svc.loop_depth, engine.loop_of, engine.loop_most = cfg.get("loop_depth") or 0, loop_of(a, cfg), loop_most(a)
     svc.tok = Lazy(lambda: tokenizer_of(files))
     svc.dialect, svc.template = prompt_side(files, cfg)
     svc._prompt_prefix_cache = None

@@ -727,9 +727,9 @@ uint32_t Session::lora_kv_mask() const { return basalt::kernels::lora_kv_mask();
 
 uint64_t Session::profile_content(bool ucen, uint32_t lora, bool loop) const {
     uint64_t loop_id = 0;
-    if (loop) {   // the loop file, and a version 2 file's hidden adapters (in a looped conversation's rows, never in its profile)
+    if (loop) {   // the loop file, and a version 2 file's hidden adapters (a file of every depth: the profile names its passes', loop_profile_bits)
         loop_id = basalt::core::conversation_store_hash(e_.loop_identity_.data(), e_.loop_identity_.size(), 1);
-        for (int p = 0; e_.o.loop_lora_first >= 0 && p < e_.o.loop_depth; ++p) lora |= 1u << (e_.o.loop_lora_first + p);
+        if (!e_.o.loop_all_depths) lora |= e_.o.loop_hidden_bits();
     }
     return basalt::model::profile_content_digest(ucen ? e_.o.ucen_digest : 0, lora, e_.o.lora_digest, loop_id);
 }
@@ -750,10 +750,7 @@ void Session::set_rope_profile(int profile) {
 
 // (a Looped FN loop file's hidden adapters, the last bits, are the engine's: a request never names them)
 uint32_t Session::lora_runnable() const {
-    uint32_t hidden = 0;
-    if (e_.o.loop_lora_first >= 0)
-        for (int p = 0; p < e_.o.loop_depth; ++p) hidden |= 1u << (e_.o.loop_lora_first + p);
-    return basalt::kernels::lora_runnable_mask() & ~hidden;
+    return basalt::kernels::lora_runnable_mask() & ~e_.o.loop_hidden_bits();
 }
 
 void Session::set_lora(uint32_t mask, const float* weights) {

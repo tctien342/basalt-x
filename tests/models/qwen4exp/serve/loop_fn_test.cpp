@@ -8,6 +8,7 @@
 #include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "models/qwen4exp/adapter.hpp"
+#include "program/serve/loop_sessions.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -36,12 +37,17 @@ constexpr double MiB = 1048576.0;
 
 // a loop file with only the header the flags read (BSLTLOOP + nine u32; the body is loop_upload's)
 std::string loop_file(const std::filesystem::path& dir, const char* name, uint32_t version, uint32_t passes, uint32_t c0, uint32_t c1,
-                      uint32_t n_embd) {
+                      uint32_t n_embd, bool every = false) {
     const std::string path = (dir / name).string();
     std::ofstream f(path, std::ios::binary);
     f.write("BSLTLOOP", 8);
     const uint32_t w[9] = {version, passes, c0, c1, 4, n_embd, 128, 128, 16};
     f.write((const char*) w, sizeof w);
+    uint32_t rest[16 + 4] = {};   // mixer_layer[16], omega, reserved[3]
+    for (uint32_t m = 0; m < 16; ++m) rest[m] = c0 + m;
+    rest[17] = version == 2 ? 2 : 0;
+    rest[18] = every ? 1 : 0;
+    f.write((const char*) rest, sizeof rest);
     const std::string pad(1000, 'x');
     f.write(pad.data(), (std::streamsize) pad.size());
     return path;
@@ -136,6 +142,45 @@ int main() {
         check(!q::finish_flags(o).has_value(), "FN depth 3 flags accepted in any order");
         check(o.lora_files.size() == 5 && o.lora_files[2].first == "loop-pass1" && o.lora_files[3].first == "loop-pass2" &&
                   o.lora_files[4].first == "loop-coda" && o.lora_files[3].second == p2, "pass 1, pass 2, then the coda");
+    }
+    {   // a file of every depth: the lesser depth's own pass adapter after the greatest's, the coda shared and last
+        const std::string all3 = loop_file(dir, "fn-all3.bsltloop", 2, 3, 16, 32, 2560, true);
+        q::Options o = base(all3, 3);
+        o.loop_lora_files = {{"pass1", p1}, {"pass2", p2}, {"coda", co}};
+        check(q::finish_flags(o).value_or(0) == 2, "the lesser depth's adapter is missing: refused");
+        o = base(all3, 3);
+        o.loop_lora_files = {{"pass1", p1}, {"pass2", p2}, {"d2-pass1", p1}, {"coda", co}};
+        check(!q::finish_flags(o).has_value() && o.loop_all_depths, "a file of every depth accepted");
+        check(o.lora_files.size() == 6 && o.lora_files[4].first == "loop-d2-pass1" && o.lora_files[5].first == "loop-coda", "pass1, pass2, d2-pass1, coda");
+        check(o.loop_lora_bit(3, 1) == 2 && o.loop_lora_bit(3, 2) == 3 && o.loop_lora_bit(2, 1) == 4 && o.loop_lora_bit(2, 0) == 5 && o.loop_lora_bit(3, 0) == 5,
+              "each depth's pass has its own bit");
+        check(o.loop_hidden_bits() == 0x3c && o.loop_depth_bits(3) == 0x2c && o.loop_depth_bits(2) == 0x30, "the bits of a reply of 3 and of 2 passes");
+        check((o.loop_depth_bits(2) ^ o.loop_depth_bits(3)) != 0, "a conversation of 2 passes is never one of 3 (loop_profile_bits)");
+        check(o.loop_passes(1) == 3 && o.loop_passes(2) == 2 && o.loop_passes(3) == 3 && o.loop_passes(4) == 0 && o.loop_passes(0) == 0,
+              "loop=1 is the engine's own depth; 2 and 3 themselves; more is refused");
+        q::Options one = base(fn3, 3);   // the gates of 3 passes only
+        one.loop_lora_files = {{"pass1", p1}, {"pass2", p2}, {"coda", co}};
+        check(!q::finish_flags(one).has_value() && one.loop_passes(2) == 0 && one.loop_passes(1) == 3, "a file of one depth runs that one");
+        q::Options two = base(fn2, 2);
+        two.loop_lora_files = {{"pass1", p1}, {"coda", co}};
+        check(!q::finish_flags(two).has_value() && two.loop_passes(1) == 2 && two.loop_passes(2) == 2 && two.loop_passes(3) == 0 &&
+                  two.loop_hidden_bits() == 0xc && two.loop_depth_bits(2) == 0xc && two.loop_lora_bit(2, 1) == 2 && two.loop_lora_bit(2, 0) == 3,
+              "an engine of 2 passes: loop=1 and loop=2 are the same, the bits as before");
+        check(two.loop_passes(1) != 0 && q::Options{}.loop_passes(1) == 0 && q::Options{}.loop_hidden_bits() == 0, "no loop: nothing");
+    }
+    {   // whose loop sessions a request takes: one pool, a reply of N passes needs N - 1
+        using basalt::program::serve::loop_takes_from;
+        const double idle[6] = {5, 3, -1, 4, -1, 9};   // (below 0: it runs)
+        const auto since = [&](int b) { return idle[b]; };
+        using V = std::vector<int>;
+        check(loop_takes_from(V{-1, -1}, 0, 2, since) == V{}, "both free");
+        check(loop_takes_from(V{0, -1}, 0, 2, since) == V{}, "its own and a free one");
+        check(loop_takes_from(V{1, -1}, 0, 1, since) == V{}, "two passes beside two passes");
+        check(loop_takes_from(V{1, 3}, 0, 1, since) == V{1}, "the longest idle goes");
+        check(loop_takes_from(V{3, 1}, 0, 2, since) == (V{1, 3}), "three passes take both idle ones, the longest idle first");
+        check(loop_takes_from(V{3, 3}, 0, 1, since) == V{3}, "an idle reply of three passes gives both back");
+        check(!loop_takes_from(V{2, 3}, 0, 2, since).has_value(), "one runs: three passes wait, and nobody is sent away");
+        check(loop_takes_from(V{2, 3}, 0, 1, since) == V{3} && !loop_takes_from(V{2, 4}, 0, 1, since).has_value(), "two passes need one");
     }
     {   // Qwen4's file: core 12..28, no hidden adapters, seats left to sessions.cpp (4 at depth 2)
         q::Options o = base(q2, 2);

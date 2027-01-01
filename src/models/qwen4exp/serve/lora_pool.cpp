@@ -66,9 +66,7 @@ int Engine::init_lora_pool() {
     lora_t0_ = lora_tick_at_ = Clock::now();
     const std::vector<std::string> names = K::lora_names();
     const uint32_t runnable = K::lora_runnable_mask();
-    uint32_t hidden = 0;
-    if (o.loop_lora_first >= 0)
-        for (int p = 0; p < o.loop_depth; ++p) hidden |= 1u << (o.loop_lora_first + p);
+    const uint32_t hidden = o.loop_hidden_bits();
     uint64_t loaded_b = 0, unloaded_b = 0;
     for (size_t i = 0; i < names.size(); ++i) {
         const std::vector<K::LoraDevBytes> devs = K::lora_pool_devices((int) i);

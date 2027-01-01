@@ -32,22 +32,23 @@ basalt::core::SessionState& Engine::stage_state(size_t k, int b) {
 
 int Engine::stage_device(size_t k) const { return k == 0 ? 0 : stages[k - 1]->dev; }
 
-// ---- Looped-Qwen4 seats.  The loop sessions (depth - 1 per seat, per stage) follow the real slots in the stage lists: engine index
-// o.batch + seat * (depth - 1) + (pass - 1).  A slot holds at most one seat; every per-slot operation below that moves the slot's
+// ---- Looped-Qwen4.  The loop sessions (depth - 1 per seat, per stage) follow the real slots in the stage lists, engine index o.batch + i,
+// and are one pool: a slot of N passes holds N - 1 of them, its pass p the p-th.  Every per-slot operation below that moves the slot's
 // state or cells (zero, K/V backing and trim, copy-on-write, prefix fork, running state, saved cells) covers its loop sessions too, at
 // the same positions.  What stays the real slot's alone: the draft layer's K/V, the pictures, the PLE history, the slot's cap.
-int Engine::loop_index(int b, int p) const {
-    if (loop_p1_ || b < 0 || b >= (int) seat_of_.size() || seat_of_[(size_t) b] < 0 || p < 1 || p >= loop_depth) return -1;
-    return o.batch + seat_of_[(size_t) b] * (loop_depth - 1) + (p - 1);
-}
-
-bool Engine::slot_looped(int b) const { return b >= 0 && b < (int) seat_of_.size() && seat_of_[(size_t) b] >= 0; }
+int Engine::slot_passes(int b) const { return b >= 0 && b < (int) passes_.size() ? passes_[(size_t) b] : 1; }
 
 Engine::LoopSet Engine::loop_of(int b) const {
     LoopSet s;
-    for (int p = 1; p < loop_depth && s.n < 2; ++p)
-        if (const int i = loop_index(b, p); i >= 0) s.v[s.n++] = i;
+    if (slot_passes(b) < 2) return s;
+    for (size_t i = 0; i < loop_holder_.size(); ++i)   // (none with loop_p1)
+        if (loop_holder_[i] == b) s.v[s.n++] = o.batch + (int) i;
     return s;
+}
+
+int Engine::loop_index(int b, int p) const {
+    const LoopSet s = loop_of(b);
+    return p >= 1 && p <= s.n ? s.v[p - 1] : -1;
 }
 
 // the slot's sessions on every stage: its own, then each loop session's (the order its saved state is in)
@@ -67,43 +68,40 @@ void Engine::loop_flags(int b) {
         for (size_t k = 0; k <= stages.size(); ++k) stage_state(k, ls.v[i]).take_request(stage_state(k, b));
 }
 
-// on: slot b holds a seat (its own, else a free one: the program layer freed one beforehand); off: it gives its seat back
-bool Engine::loop_bind(int b, bool on) {
-    if (!on) {
+// passes >= 2: slot b holds a loop session for each pass past the first (its own, else free ones: the program layer freed them
+// beforehand); else it gives its own back.  Another number of passes is another conversation: the old one's sessions go back first
+bool Engine::loop_bind(int b, int passes) {
+    if (passes < 2) {
         loop_unbind(b);
         return true;
     }
-    if (loop_depth < 2 || b < 0 || b >= (int) seat_of_.size()) return false;
+    if (o.loop_passes(passes) != passes || loop_depth < 2 || b < 0 || b >= (int) passes_.size()) return false;
     if (loop_p1_) {   // commit_p1: no seat to take, the mark is all a looped slot has (and the loop's memory, loaded now if it is not)
         std::string e;
         if (!loop_wake(e)) return false;
-        seat_of_[(size_t) b] = 0;
+        passes_[(size_t) b] = passes;
         return true;
     }
-    if (seat_of_[(size_t) b] < 0) {
-        const auto free_seat = std::find(seat_holder_.begin(), seat_holder_.end(), -1);
-        if (free_seat == seat_holder_.end()) {
-            basalt::log::error("basalt serve", "loop: slot %d finds no free loop seat", b);
+    if (slot_passes(b) != passes) {
+        loop_unbind(b);
+        if (std::count(loop_holder_.begin(), loop_holder_.end(), -1) < passes - 1) {
+            basalt::log::error("basalt serve", "loop: slot %d finds no %d free loop sessions", b, passes - 1);
             return false;
         }
-        seat_of_[(size_t) b] = (int) (free_seat - seat_holder_.begin());
-        *free_seat = b;
+        for (int p = 1; p < passes; ++p) *std::find(loop_holder_.begin(), loop_holder_.end(), -1) = b;
+        passes_[(size_t) b] = passes;
     }
     loop_flags(b);
     return true;
 }
 
-// the seat goes back; the cells of its loop sessions go back to the pool with it (their state is garbage for the next holder)
+// the loop sessions go back, and their cells to the pool with them (their state is garbage for the next holder)
 void Engine::loop_unbind(int b) {
     if (!slot_looped(b)) return;
-    if (loop_p1_) {
-        seat_of_[(size_t) b] = -1;
-        return;
-    }
     const LoopSet ls = loop_of(b);
     for (int i = 0; i < ls.n; ++i) slot_kv_trim_one(ls.v[i], 0);
-    seat_holder_[(size_t) seat_of_[(size_t) b]] = -1;
-    seat_of_[(size_t) b] = -1;
+    std::replace(loop_holder_.begin(), loop_holder_.end(), b, -1);
+    passes_[(size_t) b] = 1;
 }
 
 basalt::core::SessionState& Engine::tp_slot_state(int b) {
@@ -514,9 +512,9 @@ bool Engine::shared_write_one(int b, int64_t first, int64_t end, std::string& e)
     return cow.has_value();
 }
 
-// the donor's loop sessions fork into the recipient's (a looped conversation is reused only by a looped request, so both hold seats)
+// the donor's loop sessions fork into the recipient's (a looped conversation is reused only by a request of as many passes)
 Result Engine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen) {
-    if (slot_looped(b) != slot_looped(donor)) return {Status::Refused, "shared host KV: donor and recipient differ in the loop"};
+    if (slot_passes(b) != slot_passes(donor)) return {Status::Refused, "shared host KV: donor and recipient differ in the loop"};
     // the donor may decode: its open windows land, and the solo windows' state goes back to its slot
     std::string le;
     solo_leave(le);
@@ -1103,14 +1101,14 @@ int Engine::slot_kv_fits_after(int b, int64_t positions, int freed_b) {
 // indexer tails and cells are saved and restored with the main card's, or a restore leaves them holding the conversation
 // the slot served last.
 
-// The most a slot's saved state holds: the checkpoint blocks are sized from it at start (session_engine.cpp), and a slot that is not
-// looped now may take a seat later, so it counts the state of seat 0's loop sessions too (a loop session's GDN rows of the core and
+// The most a slot's saved state holds: the checkpoint blocks are sized from it at start (session_engine.cpp), and a slot of fewer passes
+// now may run more later, so it counts the state of depth - 1 loop sessions, all alike (a loop session's GDN rows of the core and
 // the indexer tails of its QSA layers: on FN ~37 MiB + 4 tails over the real slot's ~113 MiB).
 size_t Engine::running_bytes(int b) {
     size_t bytes = kHeadBytes;
     std::vector<Shard> shards = slot_shards(b);
-    if (o.loop_depth > 1 && !loop_p1_ && !slot_looped(b))
-        for (int p = 1; p < o.loop_depth; ++p)
+    if (o.loop_depth > 1 && !loop_p1_)
+        for (int p = 1; p < o.loop_depth - loop_of(b).n; ++p)
             for (size_t k = 0; k < snapshot_stages(); ++k)
                 shards.push_back({k, &stage_state(k, o.batch + (p - 1)), false});
     for (const Shard& sh : shards) {   // (a loop session keeps no PLE history)

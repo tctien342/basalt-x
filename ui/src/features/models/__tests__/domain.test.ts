@@ -27,6 +27,10 @@ describe("alias form", () => {
     const a = alias({ adapters: ["a", "stem", "one"], weights: { one: 1 }, effective: { a: 1, stem: 0.5, one: 1 } })
     expect(a.adapters.map((id) => shownWeight(a, id))).toEqual([undefined, 0.5, 1])
   })
+  it("sends looped as it was saved: false, true or the passes", () => {
+    for (const looped of [false, true, 2, 3]) expect(draftBody(draftOf(alias({ looped }))).looped).toBe(looped)
+    expect(draftBody({ ...draftOf(alias({ looped: 3 })), status: "testing" }).looped).toBe(false)
+  })
   it("drops looped on a hidden alias, and sees no change in trailing spaces", () => {
     const d = draftOf(alias({ looped: true }))
     expect(draftBody({ ...d, status: "testing" }).looped).toBe(false)

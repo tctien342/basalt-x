@@ -190,16 +190,17 @@ public:
     int init_slots();
     int batch_check(basalt::model::Started& started);
 
-    // ---- Looped-Qwen4 (--loop-depth 2 or 3).  A looped slot (profile `loop=1`) holds one of the engine's loop seats while its conversation
+    // ---- Looped-Qwen4 (--loop-depth 2 or 3).  A looped slot (profile `loop=N`) holds one of the engine's loop sessions per pass past its first while its conversation
     // lives; a seat is depth - 1 extra sessions per stage after the real slots' (load/sessions.cpp), which carry the extra passes'
     // GDN rows and K/V over the core layers.  The seat table and the per-slot operations over the loop sessions are in slots.cpp,
     // the upload of the loop file and the verifiers' setup in verify.cpp.
     int loop_depth = 1;                                          ///< --loop-depth (1 = off)
     std::vector<const basalt::kernels::LoopDev*> loop_dev;       ///< per stage k (0 = CUDA0's), uploaded on that stage's device; empty when off
-    /// The engine slot index of real slot b's pass-p (1 .. depth - 1) loop session, the same on every stage; -1 when b holds no seat.
+    /// The engine slot index of real slot b's pass-p (1 .. slot_passes(b) - 1) loop session, the same on every stage; -1: b has no such pass.
     int loop_index(int b, int p) const;
-    /// Slot b's current profile is looped: it holds a seat.
-    bool slot_looped(int b) const;
+    /// The passes slot b's rows run over the core: 1 (plain) .. loop_depth.
+    int slot_passes(int b) const;
+    bool slot_looped(int b) const { return slot_passes(b) > 1; }
 
 private:
     friend class Session;
@@ -863,8 +864,8 @@ private:
     std::vector<basalt::kernels::LoopDev> loop_devs_{};   ///< the uploaded loop file, one per stage (freed with the engine)
     float* loop_back_host_ = nullptr;                    ///< the loop-back rows when they are in mapped host memory (else in link_vram)
     std::string loop_identity_{};                        ///< depth, the loop file's size and hash (the disk store's identity)
-    std::vector<int> seat_holder_{};                     ///< per seat, the real slot that holds it (-1: free)
-    std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none); under loop_p1 0 = the slot is looped
+    std::vector<int> loop_holder_{};                     ///< per loop session (engine index o.batch + i), the real slot that holds it (-1: free)
+    std::vector<int> passes_{};                          ///< per real slot, slot_passes
     std::vector<uint8_t> loop_file_{};                   ///< loop_p1: the loop file's bytes, uploaded by loop_wake
     std::vector<void*> loop_mem_{};                      ///< loop_p1: the device memory loop_wake took (weights, verifier buffers)
     bool loop_mem_arena_ = false;                        ///< loop_p1: loop_mem_ came from the LoRA arena (else cudaMalloc: no arena on)
@@ -878,9 +879,9 @@ private:
         int n = 0;
         int v[2] = {-1, -1};
     };
-    LoopSet loop_of(int b) const;                        ///< empty for a slot without a seat and for a loop session itself
-    bool loop_bind(int b, bool on);                      ///< on: the slot holds a seat (its own, else a free one); off: it gives its seat back
-    void loop_unbind(int b);                             ///< the slot gives its seat back, its loop sessions' cells go back to the pool
+    LoopSet loop_of(int b) const;                        ///< empty for a plain slot and for a loop session itself
+    bool loop_bind(int b, int passes);                   ///< the slot holds passes - 1 loop sessions (its own, else free ones); below 2: none
+    void loop_unbind(int b);                             ///< the slot gives its loop sessions back, their cells go back to the pool
     void loop_flags(int b);                              ///< the slot's ucen / LoRA / max-thinking flags onto its loop sessions
     void loop_free();                                    ///< the loop file's device copies and the loop-back rows
     bool loop_setup(std::string& e);                     ///< uploads the loop file per stage, the loop-back rows, the seat table (init_verify)

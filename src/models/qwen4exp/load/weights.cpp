@@ -402,9 +402,7 @@ int weights(Context& context) {
             return fatal_start_error(err);
         if (!layers.empty() && !basalt::kernels::lora_layer_set(std::move(layers), err)) return fatal_start_error(err);
         // a Looped FN loop file's hidden adapters (the last bits, Options::loop_lora_first) are the engine's: listed, never requestable
-        uint32_t hidden = 0;
-        if (o.loop_lora_first >= 0)
-            for (int p = 0; p < o.loop_depth; ++p) hidden |= 1u << (o.loop_lora_first + p);
+        const uint32_t hidden = o.loop_hidden_bits();
         basalt::kernels::lora_register(names, runnable & ~hidden);
         if (o.lora_lazy) {
             uint32_t pinned = hidden;   // (the loop's adapters run in every looped window: never unloaded)

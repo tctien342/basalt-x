@@ -504,7 +504,7 @@ export const ledShort = (l: Led): string => (l.pending ? "picking a template" : 
 
 export const lossyMode = (slot?: SlotRow, ended?: MetricsRequest): string => {
   const mode = slot?.quality_mode ?? ended?.quality_mode
-  return [mode && mode !== "quality" ? `${mode} mode` : "", slot?.loop ?? ended?.loop ? "looped" : ""].filter(Boolean).join(", ")
+  return [mode && mode !== "quality" ? `${mode} mode` : "", (slot?.loop ?? ended?.loop) ? `looped (${slot?.loop ?? ended?.loop} passes)` : ""].filter(Boolean).join(", ")
 }
 
 const LEFT: Record<string, string> = { adaptive_k: "experts for each word", quality_mode: "the quality mode", wide: "more than ten experts", expert_prior: "the preference for experts on a card", missed_q2: "the 2-bit copies while it ran alone or looped" }
