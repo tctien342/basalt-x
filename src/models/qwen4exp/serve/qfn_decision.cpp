@@ -7,6 +7,7 @@
 #include "embed_pool.hpp"
 
 #include "basalt/core/checkpoint_transfer.hpp"
+#include "basalt/core/vmm.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -183,15 +184,19 @@ bool Engine::decision_init(std::string& e) {
             decision_release(*kit);
             return false;
         }
-        if (cudaMalloc((void**) &sk.mem, sk.pocket_bytes * (size_t) kit->n) != cudaSuccess ||
-            cudaMalloc((void**) &sk.gdn_work, DecisionKit::kGdnRows * floats * 4) != cudaSuccess) {
-            e = std::string("CUDA") + std::to_string(sk.dev) + ": " + cudaGetErrorString(cudaGetLastError());
-            (void) cudaGetLastError();
+        // one range of addresses for all of it, with memory behind it only while a pass runs (decision_borrow)
+        const uint64_t gran = basalt::core::vmm::supported() ? basalt::core::vmm::granularity() : 0;
+        sk.bytes = gran == 0 ? 0 : (want + 8 * 256 + gran - 1) / gran * gran;
+        sk.mem = gran == 0 ? nullptr : basalt::core::vmm::reserve(sk.bytes);
+        if (sk.mem == nullptr || (sk.backing = basalt::core::vmm::map(sk.mem, sk.bytes)) == 0) {
+            e = "CUDA" + std::to_string(sk.dev) + ": no memory of its own for the pockets";
             decision_release(*kit);
             return false;
         }
-        (void) cudaMemset(sk.mem, 0, sk.pocket_bytes * (size_t) kit->n);
-        (void) cudaMemset(sk.gdn_work, 0, DecisionKit::kGdnRows * floats * 4);
+        (void) cudaMemset(sk.mem, 0, sk.bytes);
+        uint8_t* at = sk.mem + (sk.pocket_bytes * (uint64_t) kit->n + 255) / 256 * 256;
+        const auto take = [&at](uint64_t bytes) { uint8_t* const p = at; at += (bytes + 255) / 256 * 256; return p; };
+        sk.gdn_work = (float*) take(DecisionKit::kGdnRows * floats * 4);
         sk.pocket.resize((size_t) kit->n);
         sk.view.resize((size_t) kit->n);
         for (int i = 0; i < kit->n; ++i) {
@@ -206,15 +211,17 @@ bool Engine::decision_init(std::string& e) {
         if (last) {
             DecisionKit::Head& h = kit->head;
             h.dev = sk.dev;
-            if (cudaMalloc((void**) &h.logits, (size_t) kit->n * (size_t) n_vocab * 4) != cudaSuccess ||
-                cudaMalloc((void**) &h.lp, (size_t) kit->n * basalt::kernels::kLogprobStride * 4) != cudaSuccess ||
-                cudaMalloc((void**) &h.scratch, basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4) != cudaSuccess ||
-                cudaMalloc((void**) &h.picks, (size_t) kit->n * 4) != cudaSuccess ||
-                cudaMemset(h.picks, 0, (size_t) kit->n * 4) != cudaSuccess ||
-                cudaHostAlloc((void**) &h.h_logits, (size_t) kit->n * (size_t) n_vocab * 4, cudaHostAllocPortable) != cudaSuccess ||
+            h.logits = (float*) take((uint64_t) kit->n * (uint64_t) n_vocab * 4);
+            h.lp = (float*) take((uint64_t) kit->n * basalt::kernels::kLogprobStride * 4);
+            h.scratch = (float*) take(basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4);
+            h.picks = (int32_t*) take((uint64_t) kit->n * 4);
+            if (emb_bytes > 0) {
+                h.emb = (float*) take((uint64_t) kEmbedBlockRows * emb_row);
+                h.emb_work = (float*) take(emb_work);
+            }
+            if (cudaHostAlloc((void**) &h.h_logits, (size_t) kit->n * (size_t) n_vocab * 4, cudaHostAllocPortable) != cudaSuccess ||
                 cudaHostAlloc((void**) &h.h_lp, (size_t) kit->n * basalt::kernels::kLogprobStride * 4, cudaHostAllocPortable) != cudaSuccess ||
-                (emb_bytes > 0 && (cudaMalloc((void**) &h.emb, (uint64_t) kEmbedBlockRows * emb_row) != cudaSuccess || cudaMalloc((void**) &h.emb_work, emb_work) != cudaSuccess ||
-                                   cudaHostAlloc((void**) &h.h_emb, (uint64_t) (o.embed_batch * std::min<int64_t>(o.embed_cap, kit->cap)) * emb_row, cudaHostAllocPortable) != cudaSuccess))) {
+                (emb_bytes > 0 && cudaHostAlloc((void**) &h.h_emb, (uint64_t) (o.embed_batch * std::min<int64_t>(o.embed_cap, kit->cap)) * emb_row, cudaHostAllocPortable) != cudaSuccess)) {
                 e = std::string("the head's buffers: ") + cudaGetErrorString(cudaGetLastError());
                 (void) cudaGetLastError();
                 decision_release(*kit);
@@ -231,8 +238,41 @@ bool Engine::decision_init(std::string& e) {
     decision_long_pocket(*kit);
     basalt::log::info("basalt serve", "decision pockets: %d x %lld cells or 1 x %lld on %zu card(s), %.1f MiB of VRAM (GDN state: one layer of scratch)",
                       kit->n, (long long) kit->cap, (long long) kit->long_cap, n_stages, (double) kit->bytes / 1048576.0);
+    if (!decision_return(*kit, e)) {
+        decision_release(*kit);
+        return false;
+    }
     dec_ = std::move(kit);
     return true;
+}
+
+// The pockets' memory for one pass: behind the same addresses each time, so that the states laid out over them stay as they are.  What was in it is gone.
+bool Engine::decision_borrow(std::string& e) {
+    for (DecisionKit::Stage& sk : dec_->stage) {
+        const basalt::core::OnDevice on(sk.dev);
+        if (sk.backing == 0 && (sk.backing = basalt::core::vmm::map(sk.mem, sk.bytes)) == 0) {
+            e = "no memory for the pockets now";
+            std::string ignored;
+            (void) decision_return(*dec_, ignored);
+            return false;
+        }
+    }
+    const basalt::core::OnDevice on(dec_->head.dev);
+    if (cudaMemset(dec_->head.picks, 0, (size_t) dec_->n * 4) == cudaSuccess) return true;
+    e = std::string("the pockets' memory: ") + cudaGetErrorString(cudaGetLastError());
+    return false;
+}
+
+bool Engine::decision_return(DecisionKit& kit, std::string& e) {
+    bool ok = true;
+    for (DecisionKit::Stage& sk : kit.stage) {
+        if (sk.backing == 0) continue;
+        const basalt::core::OnDevice on(sk.dev);
+        ok = cudaDeviceSynchronize() == cudaSuccess && basalt::core::vmm::unmap(sk.mem, sk.bytes, sk.backing) && ok;
+        sk.backing = 0;
+    }
+    if (!ok) e = "the pockets' memory did not go back";
+    return ok;
 }
 
 // The pockets' memory as one pocket of more cells, as many as it holds.  A pass has the one or the others, and keeps nothing in them.
@@ -281,26 +321,16 @@ void Engine::decision_release(DecisionKit& kit) {
         }
         sk.pocket.clear();
         sk.view.clear();
-        if (sk.mem != nullptr) (void) cudaFree(sk.mem);
-        if (sk.gdn_work != nullptr) (void) cudaFree(sk.gdn_work);
+        if (sk.backing != 0) (void) basalt::core::vmm::unmap(sk.mem, sk.bytes, sk.backing);
+        if (sk.mem != nullptr) (void) basalt::core::vmm::release_range(sk.mem, sk.bytes);
+        sk.backing = 0;
         sk.mem = nullptr;
         sk.gdn_work = nullptr;
     }
     DecisionKit::Head& h = kit.head;
-    if (h.logits != nullptr || h.h_logits != nullptr) {
-        const basalt::core::OnDevice on(h.dev);
-        (void) cudaDeviceSynchronize();
-        if (h.logits != nullptr) (void) cudaFree(h.logits);
-        if (h.lp != nullptr) (void) cudaFree(h.lp);
-        if (h.scratch != nullptr) (void) cudaFree(h.scratch);
-        if (h.picks != nullptr) (void) cudaFree(h.picks);
-        if (h.h_logits != nullptr) (void) cudaFreeHost(h.h_logits);
-        if (h.h_lp != nullptr) (void) cudaFreeHost(h.h_lp);
-        if (h.emb != nullptr) (void) cudaFree(h.emb);
-        if (h.emb_work != nullptr) (void) cudaFree(h.emb_work);
-        if (h.h_emb != nullptr) (void) cudaFreeHost(h.h_emb);
-        h = DecisionKit::Head{};
-    }
+    for (float* p : {h.h_logits, h.h_lp, h.h_emb})
+        if (p != nullptr) (void) cudaFreeHost(p);
+    h = DecisionKit::Head{};
 }
 
 void Engine::decision_free() {
@@ -459,6 +489,14 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         rows.push_back(sg);
         for (int64_t t = root_len; t < d.n; ++t) tok.push_back((int64_t) d.ids[t]);
     }
+    if (!decision_borrow(e)) return false;
+    struct Return {
+        Engine& rt;
+        ~Return() {
+            std::string why;
+            if (!rt.decision_return(*rt.dec_, why)) basalt::log::warn("basalt serve", "decision pass: %s", why.c_str());
+        }
+    } back{*this};
     // from here on the prompt paths' bindings are undone on every exit
     struct Rebind {
         Engine& rt;
@@ -541,6 +579,8 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         std::memcpy(reads[i].keep->blob.data(), dec_->stage[0].view[i].ple_prev, 2 * sizeof(int32_t));   // (the head, as Engine::running_head writes it)
         for (size_t k = 0; ok && k < dec_->stage.size(); ++k) ok = decision_keep(*reads[i].keep, k, pocket(dec_->stage[k], i), reads[i].n, e);
     }
+    // the pockets' memory goes back before the loan does: both wait for an idle card, and the loan's copies may outlast the pass
+    if (std::string why; ok && !decision_return(*dec_, why)) basalt::log::warn("basalt serve", "decision pass: %s", why.c_str());
     res_audit("pocket-read-done");
     std::string fe;
     const bool fin = PromptRead(*this, nullptr, nullptr, 0).finish({}, fe);   // the read's loan goes back; a window waits for what is still on its way

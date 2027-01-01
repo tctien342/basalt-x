@@ -988,6 +988,8 @@ private:
     std::unique_ptr<DecisionKit> dec_;                       ///< the pockets (--decision-batch), made at the start
     bool decision_init(std::string& e);
     void decision_long_pocket(DecisionKit& kit);
+    bool decision_borrow(std::string& e);
+    static bool decision_return(DecisionKit& kit, std::string& e);
     static bool decision_pocket_ok(const basalt::core::SessionState& p, std::string& e);
     static void decision_release(DecisionKit& kit);
     void decision_free();                                    ///< the pockets and the roots, before the devices go

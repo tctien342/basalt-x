@@ -38,14 +38,16 @@ struct DecisionRoot {
 };
 
 /// The device memory a decision pass runs on, per stage (the main card first): `n` pockets (a sequence's state without GDN rows: its K/V
-/// cells and indexer state for `cap` cells, its PLE history) and one layer of GDN scratch that they share (Prefill::SegGdn).  Made once at start; a pass restores
+/// cells and indexer state for `cap` cells, its PLE history) and one layer of GDN scratch that they share (Prefill::SegGdn).  Laid out once at start; a pass borrows the memory for it, restores
 /// the roots into the pockets it uses and nothing is kept in them (they hold no lease of the shared pool: nothing to give back).
 struct DecisionKit {
     static constexpr size_t kGdnRows = 2;
     static constexpr int64_t kLongCells = 4096;
     struct Stage {
         int dev = 0;
-        uint8_t* mem = nullptr;                          ///< the pockets' memory, `pocket_bytes` each
+        uint8_t* mem = nullptr;                          ///< a range of `bytes` addresses: the pockets, `pocket_bytes` each, then the GDN rows and the head's buffers
+        uint64_t bytes = 0;
+        unsigned long long backing = 0;                  ///< the memory behind it, only while a pass runs (Engine::decision_borrow)
         uint64_t pocket_bytes = 0;
         float* gdn_work = nullptr;                       ///< kGdnRows x gdn_state_floats: the scratch, then the root's rows
         std::vector<basalt::core::SessionState> pocket;  ///< n
@@ -71,7 +73,7 @@ struct DecisionKit {
         float* emb_work = nullptr;   ///< the output mix's scratch (lm_head_mix_rows) and
         float* h_emb = nullptr;      ///< the pass's rows, pinned host memory
     } head;
-    uint64_t bytes = 0;                                  ///< device memory taken, all stages
+    uint64_t bytes = 0;                                  ///< device memory a pass borrows, all stages
 };
 
 /// One decision of a pass: the prompt (`ids`, `n` tokens) and the root its first `root->ids.size()` tokens are (null: an EMB text, read from
