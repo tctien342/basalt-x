@@ -32,6 +32,16 @@ def title_of(prompt: str) -> str:
     return line if len(line) <= 80 else line[:79].rstrip() + "…"
 
 
+def alias_fault(alias, served) -> str | None:
+    """Why this cannot be one of the aliases; None when it can. `served`: as of `checked`."""
+    if not isinstance(alias, dict) or set(alias) - {"model", "effort"} or not isinstance(alias.get("model"), str):
+        return 'each as {"model": NAME, "effort"?: LEVEL}'
+    if alias.get("effort") is not None and alias["effort"] not in ALIAS_EFFORT:
+        return f"{alias['model']}: effort is one of " + ", ".join(ALIAS_EFFORT)
+    why = served(alias["model"])
+    return f"{alias['model']}: {why}" if why else None
+
+
 def checked(spec, served) -> dict:
     """`spec` with every default filled in, its files as they came. `served(name)`: why an alias cannot be asked, None when it can. Invalid names the fields."""
     if not isinstance(spec, dict):
@@ -59,12 +69,8 @@ def checked(spec, served) -> dict:
         wrong["aliases"] = f"{ALIASES[0]} to {ALIASES[1]} aliases"
     else:
         for a in aliases:
-            if not isinstance(a, dict) or set(a) - {"model", "effort"} or not isinstance(a.get("model"), str):
-                wrong["aliases"] = 'each as {"model": NAME, "effort"?: LEVEL}'
-            elif a.get("effort") is not None and a["effort"] not in ALIAS_EFFORT:
-                wrong["aliases"] = f"{a['model']}: effort is one of " + ", ".join(ALIAS_EFFORT)
-            elif why := served(a["model"]):
-                wrong["aliases"] = f"{a['model']}: {why}"
+            if why := alias_fault(a, served):
+                wrong["aliases"] = why
     by = spec.get("by") or {"who": "hand"}
     if not isinstance(by, dict) or set(by) - {"who", "chat"} or by.get("who") not in ("hand", "agent") or not (by.get("chat") is None or isinstance(by["chat"], str) and len(by["chat"]) <= 80):
         wrong["by"] = '{"who": "hand" or "agent", "chat"?: the id of the chat}'

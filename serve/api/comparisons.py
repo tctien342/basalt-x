@@ -4,6 +4,7 @@ sends otherwise. The whole contract: serve/compare/README.md.
     GET  /v1/comparisons?limit=&before=&q= | ?ids=a,b      {comparisons: [row], next}, the newest first
     POST /v1/comparisons                                   a spec -> the whole comparison; {comparisons: [spec]} -> {comparisons: [row]}, all or none
     GET  /v1/comparisons/<id>[/events | /files/<k>]        one whole; its live events; the bytes of a file
+    POST /v1/comparisons/<id>/aliases                      {model, effort?}: one alias more, the answers that are there stay
     POST /v1/comparisons/<id>/pause | resume | stop | move | set | delete, /v1/comparisons/<id>/answers/<n>/stop | again | mend
     GET  /v1/comparisons/queue, POST /v1/comparisons/queue/pause | resume | skip
     GET  /v1/comparisons/setting, POST the same            what all comparisons do while another request runs
@@ -22,7 +23,7 @@ SETTING = PREFIX + "/setting"
 OWN_WHAT = "comparisons can be read and changed"
 OFF = "this server keeps no comparisons"
 IDS_MAX, LIST_MAX = 100, 100
-ONE = re.compile(r"/v1/comparisons/([0-9a-f]{12})(?:/(pause|resume|stop|move|set|delete)|/answers/(\d{1,3})/(stop|again|mend))?")
+ONE = re.compile(r"/v1/comparisons/([0-9a-f]{12})(?:/(pause|resume|stop|move|set|delete|aliases)|/answers/(\d{1,3})/(stop|again|mend))?")
 EVENTS, FILE = re.compile(r"/v1/comparisons/([0-9a-f]{12})/events"), re.compile(r"/v1/comparisons/([0-9a-f]{12})/files/(\d{1,2})")
 __all__ = ["BODY_MAX", "OWN_WHAT", "PREFIX", "events", "file", "get", "owns", "post"]
 
@@ -102,6 +103,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             if set(req) - {"said"}:
                 raise Invalid({k: "unknown field" for k in set(req) - {"said"}})
             center.mend(ident, int(m[3]), req.get("said", ""))
+        elif what == "aliases":
+            center.extend(ident, req)
         elif what == "set":
             center.set(ident, req)
         elif what == "move":

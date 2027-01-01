@@ -23,7 +23,7 @@ The browser is the first one there of `check.BROWSERS`, `/opt/basalt-browser/chr
 
 Without a browser, or when it fails, only the text is looked at and the answer says so.
 
-Side effects: requests to this server's own port, and the two paths above. Tests: `serve/tests/test_compare.py`, `test_compare_patch.py`, `test_compare_speed.py`, `test_compare_check.py` (with `BASALT_BROWSER=<path>` also the pages of `compare_pages.py` in that browser; with chrome-headless-shell also what a page cannot reach and what is left behind, `BASALT_BROWSER_CHECKS=50` for a long row), `test_background_share.py`.
+Side effects: requests to this server's own port, and the two paths above. Tests: `serve/tests/test_compare.py`, `test_compare_patch.py`, `test_compare_speed.py`, `test_compare_add.py`, `test_compare_check.py` (with `BASALT_BROWSER=<path>` also the pages of `compare_pages.py` in that browser; with chrome-headless-shell also what a page cannot reach and what is left behind, `BASALT_BROWSER_CHECKS=50` for a long row), `test_background_share.py`.
 
 # The API
 
@@ -43,6 +43,7 @@ Times (`at`, `started`, `ended`) are seconds since 1970 (float), for order and h
     POST /v1/comparisons/<id>/pause | /resume | /stop         {} -> the whole comparison
     POST /v1/comparisons/<id>/move                            {"to": "first"|"up"|"down"|"last"} or {"before": "<id>"} -> QUEUE
     POST /v1/comparisons/<id>/set                             {"title": "…"} -> the whole comparison
+    POST /v1/comparisons/<id>/aliases                         {"model": "coder", "effort"?: "high"} -> the whole comparison: one alias more (see "One alias more")
     POST /v1/comparisons/<id>/delete                          {} -> {"id": "…", "deleted": true}; stops it first; its files go too
     POST /v1/comparisons/<id>/answers/<n>/stop | /again       {} -> the whole comparison (n = the answer's `n`)
     POST /v1/comparisons/<id>/answers/<n>/mend                {"said": "…"} -> the whole comparison: one try more, asked for by hand (see "Mending by hand")
@@ -86,16 +87,17 @@ In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 4821
      "why": null,                   // of paused: "hand" | "request" (every answer under way stands still for a request)
                                     // of queued: "queue" (another one is before it) | "hand" (the queue is paused) | "model" (its model is not in use; it goes on when that is back)
                                     // of queued and running: "engine" (the server takes no requests now: put to sleep by hand, paused, changing its pack; it goes on by itself)
+     "waits_for": null,             // with why "model": the model that is not in use
      "place": null,                 // 1, 2, … while queued, else null
      "at": 1767150000.1, "started": 1767150001.0, "ended": null,
      "by": {"who": "hand", "chat": null},
      "seq": 57,                     // number of the last change that is in here
-     "base": "qwen38-flash-next", "pack": "….gguf",      // the served model when it was added
+     "base": "qwen38-flash-next", "pack": "….gguf",      // the served model when it was added. A column of an alias that came later has a "base" or "pack" of its own where that was another
      "asked": {…the SPEC with every default filled in, without "by"; "files" as above…},
      "columns": [{"model": "coder", "effort": "high",     // effort null = the alias's own
                   "was": {"display": "Coder", "about": "…", "purpose": "…", "avatar": "mug/teal", "adapters": [{"id": "coder-lora", "strength": 1.0}],
                           "defaults": {"temperature": 0.6, "reasoning_effort": "medium", …}, "instructions": "…"}}],
-     "answers": [ANSWER, …]}        // in the order they are asked: all columns of repeat 1, then repeat 2, …
+     "answers": [ANSWER, …]}        // in the order they are asked: all columns of repeat 1, then repeat 2, …; those of an alias that came later at the end
 
 `was` is the alias as it was when the comparison was added; a key that does not apply is left out or empty. `avatar` "" = the one that follows from the name.
 
@@ -170,6 +172,15 @@ The form of a patch, any number of these:
     what takes their place
     >>>>>>> REPLACE
 
+### One alias more
+
+`POST …/aliases` adds an alias to a comparison, whether it runs, waits or is over, also after a restart. It gets a column behind the others and as many answers as they have, asked the same: prompt, instruction, files, temperature, seeds, retries and order. They come after all that is not asked yet.
+
+- What is there is not touched. `columns`, `asked.aliases` and `answers` grow at their ends, so every `n` stays what it was; `answers` is then no longer round after round: go by `column` and `repeat`. Whoever watches gets a new `snapshot`.
+- `was` is the alias as it is now. One that was over is queued again, next in line, as with `again`.
+- 400 with `fields.aliases` when the alias is not served, 409 when there are 6.
+- With another model in use than the one of the others, its column has its `base` and `pack`. Each answer is asked only while the model of its column is in use: when what is left is for another one, the comparison goes back into the queue (`why` "model", `waits_for`) and lets the others by. With the order `measured`, `measured_on.mixed` says that the speeds are not measured alike.
+
 ### SETTING
 
     {"when_busy": "share",          // share (default) | pause: what comparisons do while another request runs
@@ -185,7 +196,7 @@ Until then the answers have `why` "limit" with their state as it is, and the com
 
 ### ROW
 
-    {"id", "title", "kind", "state", "why", "place", "at", "started", "ended", "by", "base", "repeats", "retries", "temperature": null,      // null: each alias kept its own
+    {"id", "title", "kind", "state", "why", "waits_for", "place", "at", "started", "ended", "by", "base", "repeats", "retries", "temperature": null,      // null: each alias kept its own
      "files": 1,                   // how many
      "prompt": "the first 300 characters",
      "columns": [{"model", "effort", "display", "avatar"}],
@@ -200,7 +211,7 @@ Until then the answers have `why` "limit" with their state as it is, and the com
 ### Live events
 
 `GET …/events` with the key in the header, read as the chat's stream is. Each event has `event:`, `id:` (= `seq`) and a JSON `data:`.
-**Every connection starts with one `snapshot`; put it in the place of what you have.** After it come changes only, `seq` always rising (with gaps: small changes are put together, at most about 20 a second). A page that comes back simply connects again: nothing is missed or doubled. No `Last-Event-ID` is needed.
+**Every connection starts with one `snapshot`; put it in the place of what you have.** Another one comes when an alias was added. After it come changes only, `seq` always rising (with gaps: small changes are put together, at most about 20 a second). A page that comes back simply connects again: nothing is missed or doubled. No `Last-Event-ID` is needed.
 
     event: snapshot     data: {"seq": 57, "comparison": {…whole, with texts…}}
     event: comparison   data: {"seq": 60, "comparison": {…as whole, without "answers"…}}       state, why, place, title, ended

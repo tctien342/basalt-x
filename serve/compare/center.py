@@ -75,7 +75,7 @@ class Center:
                 for a in live.answers:
                     if a["state"] in ("reading", "writing"):
                         self._anew(live, a, "restart")
-                if live.head["state"] == "running" and self.running is None and self._mine(live):
+                if live.head["state"] == "running" and self.running is None and self._can(live):
                     self.running = live
                 elif live.head["state"] == "running":
                     live.head["state"] = "queued"
@@ -105,8 +105,19 @@ class Center:
             live = self.known[ident] = Live(*self.store.get(ident))
         return live
 
-    def _mine(self, live: Live) -> bool:
-        return live.head["base"] == self.svc.model
+    @staticmethod
+    def _base(head: dict, a: dict) -> str:
+        """The model of the alias of an answer; one that was added later may be of another."""
+        return head["columns"][a["column"]].get("base", head["base"])
+
+    def _can(self, live: Live) -> bool:
+        """Whether the model in use can go on with it."""
+        left = [a for a in live.answers if a["state"] not in OVER]
+        return not left or any(self._base(live.head, a) == self.svc.model for a in left)
+
+    def _waits_for(self, head: dict, answers: list[dict], why: str | None) -> str | None:
+        """The model that is not in use."""
+        return next((self._base(head, a) for a in answers if a["state"] not in OVER), None) if why == "model" else None
 
     def _touch(self, live: Live, a: dict | None = None) -> None:
         self.seq += 1
@@ -196,7 +207,7 @@ class Center:
         if state == "queued":
             line = [x for x in self.queue if x is not self.running]
             place = line.index(live) + 1 if live in line else None
-            why = "hand" if self.paused else "model" if not self._mine(live) else "queue" if self.running is not None or place != 1 else "engine" if self.closed() else None
+            why = "hand" if self.paused else "model" if not self._can(live) else "queue" if self.running is not None or place != 1 else "engine" if self.closed() else None
             return "queued", why, place
         return state, None, None
 
@@ -219,7 +230,7 @@ class Center:
     def _whole(self, live: Live, answers: bool = True) -> dict:
         state, why, place = self._whole_state(live)
         out = {**{k: v for k, v in live.head.items() if k != specs.GONE}, "columns": [{**c, "speed": self._speeds(live.head, live.answers, i)} for i, c in enumerate(live.head["columns"])],
-               "state": state, "why": why, "place": place, "seq": max(live.at, *live.seqs)}
+               "state": state, "why": why, "waits_for": self._waits_for(live.head, live.answers, why), "place": place, "seq": max(live.at, *live.seqs)}
         return {**out, "answers": [self._answer(live, a, True) for a in live.answers]} if answers else out
 
     @staticmethod
@@ -230,7 +241,7 @@ class Center:
         """`answers` as they are shown."""
         asked, over = head["asked"], [a for a in answers if a["check"] is not None and a["state"] in ("done", "failed")]
         counts = {"all": len(answers), **{s: sum(a["state"] == s for a in answers) for s in ("waiting", "reading", "writing", "checking", "paused", "done", "stopped", "failed")}}
-        return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "base")}, "order": asked["order"], "state": shown[0], "why": shown[1], "place": shown[2],
+        return {**{k: head[k] for k in ("id", "title", "kind", "at", "started", "ended", "by", "base")}, "order": asked["order"], "state": shown[0], "why": shown[1], "place": shown[2], "waits_for": self._waits_for(head, answers, shown[1]),
                 "repeats": asked["repeats"], "retries": asked["retries"], "temperature": asked["temperature"], "files": len(asked["files"]), "prompt": asked["prompt"][:300],
                 "columns": [{"model": c["model"], "effort": c["effort"], "display": c["was"].get("display", ""), "avatar": c["was"].get("avatar", ""),
                              "speed": self._speeds(head, answers, i)} for i, c in enumerate(head["columns"])], "counts": counts,
@@ -293,8 +304,7 @@ class Center:
             seed, answers = spec["seed"], []
             every = [(column, repeat) for repeat in range(1, spec["repeats"] + 1) for column in range(len(spec["aliases"]))]
             for column, repeat in sorted(every) if spec["order"] == "measured" else every:
-                answers.append({"n": len(answers), "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
-                                "by": None, "patch": "", "places": None, "left_out": None, "said": None, "retries": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None})
+                answers.append(self._blank(len(answers), column, repeat, seed))
             made.append((head, answers, parts))
         try:
             with self.cv:
@@ -315,6 +325,38 @@ class Center:
                     self.store.drop_files(head["id"])
             raise
         return [head["id"] for head, _, _ in made]
+
+    @staticmethod
+    def _blank(n: int, column: int, repeat: int, seed: int | None) -> dict:
+        """An answer that was not asked yet. `seed`: of the comparison."""
+        return {"n": n, "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
+                "by": None, "patch": "", "places": None, "left_out": None, "said": None, "retries": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None}
+
+    def extend(self, ident: str, alias) -> None:
+        """One alias more, asked as the others were and after them. What is there is not touched; a comparison that was over is next in the queue."""
+        if why := specs.alias_fault(alias, self.served):
+            raise Invalid({"aliases": why})
+        with self.cv:
+            live = self._live(ident)
+            head, asked, line = live.head, live.head["asked"], list(self.queue)
+            if len(head["columns"]) >= specs.ALIASES[1]:
+                raise Conflict(f"a comparison has at most {specs.ALIASES[1]} aliases")
+            alias = {"model": alias["model"], "effort": alias.get("effort")}
+            here = {k: v for k, v in (("base", self.svc.model), ("pack", self._pack())) if head.get(k) not in (None, v)}      # where it is not as with the others
+            new = [self._blank(len(live.answers) + r, len(head["columns"]), r + 1, asked["seed"]) for r in range(asked["repeats"])]
+            more = {"columns": [*head["columns"], {**alias, "was": self._was(alias["model"]), **here}], "asked": {**asked, "aliases": [*asked["aliases"], alias]}}
+            if live not in line:
+                more.update(state="queued", ended=None)
+                line.insert(1 if self.running is not None else 0, live)
+            self.store.add([({**head, **more}, new)], [x.head["id"] for x in line])      # the disk first: when it is full nothing has changed
+            head.update(more)
+            self.queue = line
+            live.answers += new
+            live.seqs += [0] * len(new)
+            live.lives += [0] * len(new)
+            live.states += [None] * len(new)
+            self._touch(live)
+            self._look()
 
     def _pack(self) -> str:
         return getattr(getattr(self.svc, "benchmarks", None), "pack", "") or ""
@@ -368,7 +410,7 @@ class Center:
     def skip(self) -> None:
         """The next one goes on in place of the one that runs, which comes behind it."""
         with self.cv:
-            live, after = self.running, next((x for x in self.queue if x is not self.running and self._mine(x)), None)
+            live, after = self.running, next((x for x in self.queue if x is not self.running and self._can(x)), None)
             if live is None or after is None:
                 raise Conflict("nothing waits behind it" if live is not None else "no comparison runs")
             for n in list(live.runs):
@@ -514,8 +556,8 @@ class Center:
                 raise Conflict("only a page or a drawing can be mended")
             if not text and not a["earlier"]:
                 raise Conflict("there is no file that could be mended; it can be run again")
-            if not self._mine(live):
-                raise Conflict(f"{live.head['base']} wrote it, and another model is in use now")
+            if (base := self._base(live.head, a)) != self.svc.model:
+                raise Conflict(f"{base} wrote it, and another model is in use now")
             if why := self.served(model):
                 raise Conflict(f"{model}: {why}")
             if not said and not ((a if text else a["earlier"][-1])["check"] or {}).get("errors"):
@@ -576,7 +618,7 @@ class Center:
         """Starts what can be started; how long to wait for the next look."""
         self._look()
         if self.running is None and not self.paused:
-            if (live := next((x for x in self.queue if self._mine(x)), None)) is None:
+            if (live := next((x for x in self.queue if self._can(x)), None)) is None:
                 return None
             if self.closed():
                 return 1.0
@@ -590,12 +632,17 @@ class Center:
         if all(a["state"] in OVER for a in live.answers):
             self._leave(live, "done")
             return 0.0
+        if not live.runs and not self._can(live):       # what is left is for another model
+            live.head["state"], self.running = "queued", None
+            self._save(live)
+            self._order()
+            return 0.0
         if self.paused:
             return LOOK_S if live.runs else None
         if self.closed():
             return LOOK_S if live.runs else 1.0
         for a in sorted(live.answers, key=lambda a: (a["try"] == 1, a["n"])):       # one that is mended goes before those not begun
-            if a["n"] in live.runs or a["state"] not in ("waiting", "checking"):
+            if a["n"] in live.runs or a["state"] not in ("waiting", "checking") or self._base(live.head, a) != self.svc.model:
                 continue
             asks = a["state"] == "waiting"
             if asks and live.failed.get(a["n"], (0, 0.0))[1] > self.clock():
@@ -805,8 +852,8 @@ class Center:
                     return
                 elif live.gone:
                     out = [(live.at, "gone", {})]
-                elif told is None or any(a["try"] not in (t[1], t[1] + 1) or a["try"] == t[1] + 1 and live.lives[a["n"]] != t[0] + 1 for a, t in zip(live.answers, told)):
-                    seen, told = newest(), now()                # at the start, and when more has happened than changes can say
+                elif told is None or len(told) != len(live.answers) or any(a["try"] not in (t[1], t[1] + 1) or a["try"] == t[1] + 1 and live.lives[a["n"]] != t[0] + 1 for a, t in zip(live.answers, told)):
+                    seen, told = newest(), now()                # at the start, when an alias was added, and when more has happened than changes can say
                     out = [(seen, "snapshot", {"comparison": self._whole(live)})]
                 else:
                     if live.at > seen:
