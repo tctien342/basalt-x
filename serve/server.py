@@ -714,13 +714,12 @@ def guard_of(a, svc) -> None:
     """What looks at the pages that an alias reads (serve/web_guard.py); it judges by this server's own decisions."""
     if a.mock_engine or not a.decisions:
         return
-    from serve import dream, thinking_circles, web_guard
+    from serve import dream, web_guard
     from serve.api.systemone import BUILT_IN
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     job = svc.helper.job("web-guard", lambda: None)        # nobody, until the owner chooses
     ask = dream.http_ask(host, a.port, job.turn, lambda: a.api_key, max_tokens=web_guard.TOKENS, effort="none", temperature=0.0, own=job.own)
     svc.system_tools.guard = web_guard.Guard(job, ask, web_guard.http_decide(host, a.port, lambda: a.api_key, decider="web-check"))
-    svc.decides = web_guard.http_decide(host, a.port, lambda: a.api_key, seconds=thinking_circles.WAIT_S)
     for key in ("web-check", "agent-check"):
         svc.helper.job(key, lambda: BUILT_IN)
     svc.helper.job("thinking-pick", lambda: svc.decision_choice()[0] or BUILT_IN)
