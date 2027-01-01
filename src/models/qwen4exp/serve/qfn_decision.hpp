@@ -27,7 +27,8 @@ struct DecisionRoot {
     int runs = 0;                                      ///< read with this many of the repeated runs (SessionState::runs, 0: all): never read on with another count
     bool cards = false;                                ///< read in performance mode: only decisions of that mode resume from it
     bool pinned = false;                               ///< `blob` is page-locked: the passes read its GDN rows from the device
-    mutable uint64_t stamp = 0;                        ///< when it was captured or last found for a prompt (the engine's decision clock): the oldest goes first
+    mutable uint32_t uses = 0;                         ///< the prompts read on from it lately (root_victim)
+    mutable uint64_t stamp = 0;                        ///< when it was captured or last found for a prompt (the engine's decision clock)
     /// Read with these settings: what a prompt must ask for to be read on from it, and every prompt of one pass alike.
     bool read_with(bool u, uint32_t l, const std::remove_cvref_t<decltype(lora_w.w)>& w, int r) const { return ucen == u && lora == l && lora_w.w == w && runs == r; }
     DecisionRoot() = default;

@@ -98,8 +98,11 @@ void Engine::decision_store(std::unique_ptr<DecisionRoot> root) {
     root->stamp = ++dec_clock_;
     if (dec_roots_.size() >= kMaxRoots) {
         std::vector<uint64_t> stamps;
-        for (const std::unique_ptr<DecisionRoot>& r : dec_roots_) stamps.push_back(r->stamp);
-        dec_roots_.erase(dec_roots_.begin() + (std::ptrdiff_t) lru_victim(stamps));
+        std::vector<uint32_t> uses;
+        for (const std::unique_ptr<DecisionRoot>& r : dec_roots_) { stamps.push_back(r->stamp); uses.push_back(r->uses); }
+        const size_t gone = root_victim(stamps, uses);
+        for (size_t i = 0; i < uses.size(); ++i) dec_roots_[i]->uses = uses[i];
+        dec_roots_.erase(dec_roots_.begin() + (std::ptrdiff_t) gone);
     }
     basalt::log::info("basalt serve", "decision root: %lld tokens kept (%.1f MiB running state, %.2f MiB cells)", (long long) root->ids.size(),
                       (double) root->blob.size() / 1048576.0, (double) std::accumulate(root->kv.begin(), root->kv.end(), (size_t) 0,
@@ -129,6 +132,7 @@ const DecisionRoot* Engine::decision_root_for(const int32_t* ids, int64_t n, int
 // A prompt was read on from `r`: the shared prefix read last is stored the second time that happens (RootSeen), a prompt's own part is done with.
 // `r` without a state (DecisionRead::as): its prefix was read with the prompt and is told, so that the next prompt with it has it kept.
 void Engine::decision_used(const DecisionRoot* r) {
+    ++r->uses;
     if (r->blob.empty()) (void) dec_seen_.again(key_of(r->ids.data(), (int64_t) r->ids.size(), r->ucen, r->lora, r->lora_w, r->runs, r->cards));
     else if (r == dec_part_.get()) dec_part_.reset();
     else if (r == dec_new_.get() && dec_seen_.again(key_of(r->ids.data(), (int64_t) r->ids.size(), r->ucen, r->lora, r->lora_w, r->runs, r->cards)))
@@ -583,7 +587,7 @@ bool Engine::decision_grow(const basalt::model::ModelSession::DecisionPrompt& p,
     next->cards = next->cards || p.cards;   // (a part read with every expert goes on in performance mode: only that mode may use it then)
     if (!pocket_read({{r, p.ids, to, p.cards, false, next.get()}}, stop, 0, true,
                      [](const float*, int64_t, const std::vector<basalt::model::RowSegment>&, std::string&) { return true; }, e)) return false;
-    if (r != next.get()) decision_used(r);
+    if (r != nullptr && r != next.get()) decision_used(r);
     next->ids.assign(p.ids, p.ids + to);
     (to == p.mark ? dec_new_ : dec_part_) = std::move(next);
     return true;
@@ -651,11 +655,11 @@ int64_t Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool
     const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora, lora_w, cards, runs);
     const int64_t have = r == nullptr ? 0 : (int64_t) r->ids.size();
     if (have >= mark) return n - have <= decision_rows() ? n - have : 0;
-    // a prefix that shows for the first time may never come again: read with the rest, in one pass and not two
+    // a short prefix, or one that shows for the first time and may never come again, is read with the rest: one pass and not two
     if (have > 0 || n > decision_rows() || emb_gdn0_ == nullptr) return 0;
     basalt::model::LoraWeights w;
     if (lora_w != nullptr) std::copy_n(lora_w, w.w.size(), w.w.begin());
-    return dec_seen_.has(key_of(ids, mark, ucen, lora, w, runs, cards)) ? 0 : n;
+    return prefix_first(mark, n, dec_seen_.has(key_of(ids, mark, ucen, lora, w, runs, cards))) ? 0 : n;
 }
 
 // the rows one pass takes in all: one chunk of the prompt path
