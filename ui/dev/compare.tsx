@@ -4,6 +4,7 @@
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
  * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `limit=10`: percent of the engine's time, `rate=10`: tokens a second, `unable`: the engine cannot keep to one; `rests` with `go`: all rest after a moment; `anew`: the first answer was asked again;
  * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `misfit` with `faulty`: a part of each patch does not fit; `away`: the server is lost after a moment, for some seconds;
+ * `other`: another model is in use once it was started, so an alias that is added is of that one;
  * `grounds`: three own backgrounds are there, `gone`: the alias for them is not there any more, `poor`: what is written has faults that never go.
  */
 import { StrictMode } from "react"
@@ -101,6 +102,7 @@ if (query.has("go")) {
   compare.write(query.has("long") ? Array(9).fill(EXAMPLES[compare.get().kind][0].prompt).join(" ") : EXAMPLES[compare.get().kind][0].prompt)
   const id = (await compare.start())!
   if (query.has("hide")) compare.hide(true)
+  if (query.has("other")) server.serve("agnes-3.1-pro")
   for (let i = 0; i < Number(query.get("queue") ?? 0); i++) { const k = (["html", "svg", "text"] as const)[i % 3]; server.add({ prompt: EXAMPLES[k][(i + 1) % 4].prompt, title: EXAMPLES[k][(i + 1) % 4].title, kind: k, instruction: NOTES[k], repeats: 1 + (i % 3), aliases: NAMES.slice(0, 2 + (i % 4)).map(([model]) => ({ model })), by: i === 1 ? { who: "agent", chat: "tea" } : undefined }) }
   if (!query.has("stay")) location.hash = `#/compare/${id}`
   if (query.has("anew")) soon(2500, () => server.cut(id, 0, "restart"))

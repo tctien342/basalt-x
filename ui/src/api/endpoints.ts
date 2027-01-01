@@ -249,7 +249,7 @@ export const url = {
     /** What all of them do while another request runs. */
     setting: () => "/v1/comparisons/setting",
     file: (id: string, k: number) => `/v1/comparisons/${encodeURIComponent(id)}/files/${k}`,
-    one: (id: string, verb?: "events" | "pause" | "resume" | "stop" | "move" | "set" | "delete") => `/v1/comparisons/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`,
+    one: (id: string, verb?: "events" | "pause" | "resume" | "stop" | "move" | "set" | "delete" | "aliases") => `/v1/comparisons/${encodeURIComponent(id)}${verb ? `/${verb}` : ""}`,
     answer: (id: string, n: number, verb: "stop" | "again" | "mend") => `/v1/comparisons/${encodeURIComponent(id)}/answers/${n}/${verb}`,
   },
 

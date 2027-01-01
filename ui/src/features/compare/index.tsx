@@ -14,6 +14,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { Pop } from "@/features/chat/send-while"
 import type { Width } from "@/features/chat/live-page"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
+import { AddAlias } from "./AddAlias"
 import { Column, Head, whosOf, type Who } from "./Column"
 import { Composer, Strip } from "./Composer"
 import { codeOf, EXAMPLES, isOpen, isOver, measuredOn, scaleOf, sideAt, tallyOf, withFile, type Run } from "./domain"
@@ -46,7 +47,7 @@ export default function ComparePage() {
   return (
     <Page fill title="Comparison" note={id ? <span className="flex min-w-0 flex-wrap items-center gap-x-3">{BACK}{run && !run.prompt.startsWith(run.title.replace(/\s*…$/, "")) ? <span className="min-w-0 truncate">{run.title}</span> : null}</span> : "One prompt, several aliases, side by side"} className="flex flex-col gap-3"
       actions={<>{id ? <Button variant="ghost" onClick={() => void go("/compare")}><IconPlus /><span className="max-sm:sr-only">New</span></Button> : null}<Button variant="ghost" onClick={() => setList("top")}><IconHistory /><span className="max-sm:sr-only">Queue and history</span>{open ? <span className="num rounded-full bg-raised px-1.5 text-sm text-fg-2">{open}</span> : null}</Button></>}>
-      {run && !form ? <Strip run={run} onOpen={() => { compare.reuse(run); setAsks(id) }} onRepeat={() => tried(compare.repeat().then((to) => { if (to) show(to) }))} /> : form ? <Composer small={!!id} onSetting={() => setList("setting")} onRun={(to) => { setAsks(""); show(to) }} /> : null}
+      {run && !form ? <Strip run={run} onOpen={() => { compare.reuse(run); setAsks(id) }} onRepeat={() => tried(compare.repeat().then((to) => { if (to) show(to) }))} /> : form ? <Composer from={id ? run : null} onSetting={() => setList("setting")} onRun={(to) => { setAsks(""); show(to) }} onClose={() => setAsks("")} /> : null}
       {!id ? <Welcome onAll={() => setList("top")} /> : run ? <Results key={id} run={run} onSetting={() => setList("setting")} /> : link === "missing"
         ? <Empty title="This comparison is not there" action={<Button onClick={() => void go("/compare")}>Make a new one</Button>}>It was deleted, or its address is not whole.</Empty>
         : <><Skeleton className="h-12 shrink-0" /><div className="grid min-h-0 flex-1 gap-3 md:grid-cols-2"><Skeleton className="min-h-40" /><Skeleton className="min-h-40 max-md:hidden" /></div>{link === "away" ? <p role="status" className="text-sm text-warn">The server does not answer. It is asked again.</p> : null}</>}
@@ -58,7 +59,7 @@ export default function ComparePage() {
 /** How it goes on, in one line. */
 function Course({ run, onSetting }: { run: Run; onSetting(): void }) {
   const away = useCompare((s) => s.link === "away"), over = run.sides.filter((s) => isOver(s.state)).length, all = run.sides.length, failed = run.sides.filter((s) => s.state === "failed").length, lost = run.sides.filter((s) => s.state === "failed" && !s.faulty).length, sound = tallyOf(run.sides), done = `${over} of ${all} done`
-  const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
+  const said = run.state === "queued" ? run.why === "hand" ? `The queue is paused. Place ${run.place ?? 1}` : run.why === "model" ? `Waits until ${run.waitsFor ?? run.model ?? "its model"} is in use again` : run.why === "engine" ? "The engine takes no requests now. It goes on by itself" : `In the queue, place ${run.place ?? 1}`
     : run.state === "paused" ? `${run.why === "hand" ? "Paused" : "Paused while a request runs"}. ${done}` : run.state === "running" ? run.why === "engine" ? `The engine takes no requests now. ${done}` : run.why === "busy" ? `Waits until the engine is free. ${done}` : run.why === "limit" ? `Rests to keep to the limit. ${done}` : done : run.state === "stopped" ? "Stopped" : sound ? `All done: ${sound}${lost ? `, ${lost} without an answer` : ""}` : failed ? `Finished, ${failed} of ${all} failed` : "All done"
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 max-lg:basis-full lg:basis-72">
@@ -73,23 +74,29 @@ function Course({ run, onSetting }: { run: Run; onSetting(): void }) {
 /** Side by side while each stays readable; the grid asks for the room it has, not for the window. */
 const GRID: Record<number, string> = {
   2: "@2xl:grid-cols-2", 3: "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:last-child]:col-span-full", 4: "@2xl:grid-cols-2 @min-[96rem]:grid-cols-4",
-  5: "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:last-child]:col-span-full", 6: "@2xl:grid-cols-2 @5xl:grid-cols-3",
+  6: "@2xl:grid-cols-2 @5xl:grid-cols-3",
 }
 
 /** The round button of the chat stands over the last corner: the figures there keep clear of it. */
 const CORNER = "[&>:last-child_[data-foot]]:pr-16"
+/** With five the last cell of three columns is free: the place for a sixth, which takes no room from the others. It is the last child there, so the rules for the last answer name the fifth. */
+const FIVE = "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:nth-child(5)]:col-span-full @max-5xl:[&>:nth-child(5)_[data-foot]]:pr-16"
+/** An empty place for one alias more. */
+const PLACE = "grid place-items-center content-center gap-1.5 rounded-lg border border-dashed border-line-strong text-sm font-medium text-fg-3 transition-colors hover:border-ember hover:text-fg [&_svg]:size-5"
 
 function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
-  const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [large, setLarge] = useState<At | null>(null), [shares, setShares] = useState(false), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
+  const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [opened, setLarge] = useState<{ column: number; round: number } | null>(null), [shares, setShares] = useState<{ run: Run; whos: Who[] } | null>(null), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
   useNoGround()
   useEffect(() => { scrolls.turn(together) }, [scrolls, together])
   const whos = useMemo<Who[]>(() => whosOf(run, models ?? []), [models, run.order, run.hidden, run.columns])
+  // the large one is kept by its column, as the columns may be mixed anew
+  const large = opened && { place: run.order.indexOf(opened.column), round: opened.round }, see = (at: At) => setLarge({ column: compare.get().run!.order[at.place], round: at.round })
   const over = run.sides.every((s) => isOver(s.state)), n = run.order.length, times = run.times, scale = scaleOf(run), [chosen, setRound] = useState<"all" | number>(() => (matchMedia("(max-width: 47.99rem)").matches ? 0 : "all")), round = times === 1 ? 0 : chosen
   // kept as they are while it goes on, so that only a column with news is drawn anew
-  const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), mend: (place: number, round: number, said: string) => compare.mend(place, round, said), large: (place: number, round: number) => setLarge({ place, round }) }), [])
+  const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), mend: (place: number, round: number, said: string) => compare.mend(place, round, said), large: (place: number, round: number) => see({ place, round }) }), [])
   const cell = (place: number, r: number, className: string) => {
     const k = sideAt(run, place, r)
-    return <div key={k} className={className}><Column kind={run.kind} title={run.title} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onMend={acts.mend} onLarge={acts.large} /></div>
+    return <div key={run.sides[k].n} className={className}><Column kind={run.kind} title={run.title} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onMend={acts.mend} onLarge={acts.large} /></div>
   }
   const scrolling = run.kind === "text" || view === "code"
   // the history shows them small: which they are is noted once it is over
@@ -104,31 +111,36 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
         {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={setView} />}
         {run.kind === "html" && view === "shown" ? <WidthChoice value={width} onChange={setWidth} /> : null}
         <Button size="sm" className="ml-auto" aria-pressed={run.hidden} onClick={() => compare.hide(!run.hidden)}>{run.hidden ? <><IconEye />Show names</> : <><IconEyeOff />Hide names</>}</Button>
-        {over ? <Button size="sm" onClick={() => setShares(true)}><IconPhotoShare />Share your comparison</Button> : null}
+        {over ? <Button size="sm" onClick={() => setShares({ run, whos })}><IconPhotoShare />Share your comparison</Button> : null}
       </div>
       <Together value={scrolls}>
-      <Covered value={!!large || shares}>
+      <Covered value={!!large || !!shares}>
+      <div className="flex min-h-0 flex-1 gap-3">
         {round === "all" ? (
-          <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
+          <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
             <div className={cn("grid min-h-full gap-3", CORNER)} style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
               {whos.map((w, place) => <div key={run.order[place]} className="sticky top-0 z-10 min-w-0"><Head kind={run.kind} who={w} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} sides={Array.from({ length: times }, (_, r) => run.sides[sideAt(run, place, r)])} onStop={acts.stop} onAgain={acts.again} /></div>)}
               {Array.from({ length: times }, (_, r) => run.order.map((_, place) => cell(place, r, "min-h-0 min-w-0")))}
             </div>
           </div>
         ) : (
-          <>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
             <Dots run={run} whos={whos} row={row} />
             <div className="@container min-h-0 flex-1 overflow-y-auto @max-2xl:overflow-hidden">
-              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full", n === 4 && run.kind === "html" && width === "desktop" ? "md:auto-rows-[minmax(clamp(20rem,calc(25cqw+9.5rem),32rem),1fr)]" : "md:auto-rows-[minmax(20rem,1fr)]", GRID[n], CORNER)}>
+              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full", n === 4 && run.kind === "html" && width === "desktop" ? "md:auto-rows-[minmax(clamp(20rem,calc(25cqw+9.5rem),32rem),1fr)]" : "md:auto-rows-[minmax(20rem,1fr)]", n === 5 ? FIVE : cn(GRID[n], CORNER))}>
                 {run.order.map((_, place) => cell(place, round, "min-h-0 min-w-0 max-md:w-full max-md:shrink-0 max-md:snap-center"))}
+                {n === 5 ? <AddAlias run={run} trigger={<button type="button" className={cn(PLACE, "hidden @5xl:grid")}><IconPlus aria-hidden="true" />Add alias</button>} /> : null}
               </div>
             </div>
-          </>
+          </div>
         )}
+        {n < 4 ? <AddAlias run={run} trigger={<button type="button" className={cn(PLACE, "w-16 shrink-0 max-xl:hidden")}><IconPlus aria-hidden="true" />Add alias</button>} /> : null}
+      </div>
       </Covered>
       </Together>
-      {shares ? <Share run={run} whos={whos} width={width} onClose={() => setShares(false)} /> : null}
-      {large === null ? null : <Large run={run} whos={whos} at={large} onAt={setLarge} view={view} onView={setView} width={width} onWidth={setWidth} onMend={acts.mend} onClose={() => setLarge(null)} />}
+      {/* as it was when it was opened: an alias that comes meanwhile is not in it */}
+      {shares ? <Share run={shares.run} whos={shares.whos} width={width} onClose={() => setShares(null)} /> : null}
+      {large === null ? null : <Large key={run.hidden ? run.order.join() : n} run={run} whos={whos} at={large} onAt={see} view={view} onView={setView} width={width} onWidth={setWidth} onMend={acts.mend} onClose={() => setLarge(null)} />}
     </>
   )
 }

@@ -4,7 +4,8 @@ import { isText, textOf, type Attachment } from "./attach"
 import { heard, type Said } from "./web"
 
 type Obj = Record<string, unknown>
-const FEWEST = 2, MOST = 6, REPEATS_MAX = 3, RETRIES_MAX = 5
+export const MOST = 6
+const FEWEST = 2, REPEATS_MAX = 3, RETRIES_MAX = 5
 export interface Refused { error: string; [more: string]: unknown }
 export const refused = <T extends object>(r: T | Refused): r is Refused => "error" in r
 
@@ -145,9 +146,9 @@ export interface Asked { model: string; effort?: string }
 const bare = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/đ/g, "d").replace(/[^\p{L}\p{N}]/gu, "")
 
 /** The aliases a call names, as they are served. One that is unknown, or fits several, is not chosen here: the user is asked. */
-export function aliasesOf(given: unknown, served: Served[]): Asked[] | Refused {
+export function aliasesOf(given: unknown, served: Served[], fewest = FEWEST, most = MOST): Asked[] | Refused {
   const names = Array.isArray(given) ? given : []
-  if (names.length < FEWEST || names.length > MOST) return { error: `aliases: ${FEWEST} to ${MOST}. For more answers of one alias use repeats.`, served: served.map((s) => s.id) }
+  if (names.length < fewest || names.length > most) return { error: `aliases: ${fewest} to ${most}. For more answers of one alias use repeats.`, served: served.map((s) => s.id) }
   const out: Asked[] = [], wrong: string[] = [], maybe: Record<string, string[]> = {}
   for (const n of names) {
     const row = n && typeof n === "object" ? (n as Obj) : {}, name = (typeof n === "string" ? n : str(row.name)).trim(), effort = str(row.effort)

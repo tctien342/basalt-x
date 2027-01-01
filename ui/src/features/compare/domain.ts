@@ -38,10 +38,17 @@ export interface Side extends Mended { /** What its changes had led to, when the
 export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
   id: string; title: string; state: RunState; why: Why; /** In the queue; null when it does not wait. */ place: number | null; by: By; /** Seconds. */ at: number; kind: Kind; prompt: string; /** What went behind the prompt. */ note: string; files: Kept[]
-  /** How often each alias was asked. */ times: number; way: Order; /** With `way` "measured": of each alias, in the order of `columns`. */ speeds: (Speeds | null)[]; measured: Measured | null; temperature: number | null; seed: number | null; /** How often a faulty page or drawing goes back to its alias. */ retries: number; /** The model that was served, for the signature of its picture. */ model?: string
-  /** The aliases as they were asked, with the avatar they had. */ columns: (Pick & { avatar?: string; was?: Was })[]
+  /** How often each alias was asked. */ times: number; way: Order; /** With `way` "measured": of each alias, in the order of `columns`. */ speeds: (Speeds | null)[]; measured: Measured | null; temperature: number | null; seed: number | null; /** How often a faulty page or drawing goes back to its alias. */ retries: number; /** The model that was served, for the signature of its picture. */ model?: string; pack?: string; /** The model it waits for, when that is not in use. */ waitsFor?: string
+  /** The aliases as they were asked, with the avatar they had. `base`, `pack`: of one that was added while another was in use. */ columns: (Pick & { avatar?: string; was?: Was; base?: string; pack?: string })[]
   /** Round after round: the first answer of every alias, then the second ones. */ sides: Side[]
   /** The columns from left to right, by the place of their alias in a round. */ order: number[]; hidden: boolean
+}
+/** The model that wrote the answers of a column, and its pack. */
+export const writerOf = (run: globalThis.Pick<Run, "columns" | "model" | "pack">, column: number) => { const { base = run.model ?? "", pack = run.pack ?? "" } = run.columns[column]; return { base: base.split("/").at(-1)!, pack: pack.split("/").at(-1)!.replace(/\.(gguf|basalt)$/, "") } }
+/** What tells them apart: for each its model, or its pack where the model is the same; "" when nothing does. */
+export function apartBy(all: ReturnType<typeof writerOf>[]): string[] {
+  const k = (["base", "pack"] as const).find((k) => new Set(all.map((w) => w[k])).size > 1)
+  return all.map((w) => (k ? w[k] : ""))
 }
 /** It goes on by itself, now or when its turn comes. */
 export const isOpen = (s: RunState): boolean => s === "queued" || s === "running" || s === "paused"

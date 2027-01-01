@@ -1,7 +1,7 @@
 // What the shared picture says of each alias and of all of them: only what differs stands at a card, what is the same is said once. No React, no canvas.
 import type { Who } from "../Column"
 import { int } from "@/lib/format"
-import { levelName, measuredOn, rateSaid, spread, verdictOf, type Run, type Side, type Verdict } from "../domain"
+import { apartBy, levelName, measuredOn, rateSaid, spread, verdictOf, writerOf, type Run, type Side, type Verdict } from "../domain"
 
 /** An alias of a comparison with those of its answers that are in the picture, by their place in `sides`. */
 export interface Picked { run: Run; who: globalThis.Pick<Who, "hidden">; /** Of its column, from the left. */ place: number; ats: number[] }
@@ -46,14 +46,15 @@ export function saidOf(cards: Picked[]): Said {
     const t = hidden[i] ? null : tokensOf(s), rate = s.speed?.rate
     return { tokens: t, verdict: run.kind === "text" ? null : verdictOf(s), line: [run.way !== "measured" || hidden[i] ? "" : rate == null ? "no speed" : rateSaid(rate), t ? `${int(t.all)} tokens${s.cut ? ", cut" : ""}` : ""].filter(Boolean) }
   }))
-  const set = open.map((c) => settings(c.run.columns[c.run.order[c.place]], c.run.temperature)), keys = Object.keys(set[0] ?? {}), same = cards.length > 1 && !shy ? keys.filter((k) => set.every((s) => s[k] === set[0][k])) : []
+  const wrote = apartBy(open.map((c) => writerOf(c.run, c.run.order[c.place])))
+  const set = open.map((c, i): Record<string, string> => ({ writer: wrote[i] && `written by ${wrote[i]}`, ...settings(c.run.columns[c.run.order[c.place]], c.run.temperature) })), keys = Object.keys(set[0] ?? {}), same = cards.length > 1 && !shy ? keys.filter((k) => set.every((s) => s[k] === set[0][k])) : []
   const mean = sides.map((all, i) => { const known = all.map((s) => s.figures.tokens); return hidden[i] || known.some((v) => v === undefined) ? undefined : spread(known) })
   // an answer that ended too early, or is no good, is no fair one to have the fewest
   const least = fair ? only(mean.map((m) => m?.mean)) : -1, fewest = least >= 0 && sides[least].every((s) => s.state === "done" && !s.cut && !s.faulty) ? least : -1
   const speedOf = (c: Picked) => (c.run.way === "measured" ? c.run.speeds[c.run.order[c.place]] ?? null : undefined), speeds = cards.map((c, i) => (hidden[i] ? undefined : speedOf(c))), timed = speeds.some((v) => v !== undefined)
   // speeds are alike only on the same cards, pack and release
   const on = (c: Picked) => (c.run.measured ? measuredOn(c.run.measured) : ""), by = open.find((c) => c.run.way === "measured"), other = cards.map((c, i) => !!by && speeds[i] !== undefined && on(c) !== on(by))
-  const fastest = fair && timed && !other.some(Boolean) && !cards.some((c) => c.run.measured?.mixed) ? only(speeds.map((v) => (v?.median == null ? undefined : -v.median))) : -1
+  const fastest = fair && timed && !wrote.some(Boolean) && !other.some(Boolean) && !cards.some((c) => c.run.measured?.mixed) ? only(speeds.map((v) => (v?.median == null ? undefined : -v.median))) : -1
   const counted = open.some((c) => c.run.sides.some((s) => s.figures.tokens !== undefined))
   return {
     cards: cards.map((c, i): Card => {

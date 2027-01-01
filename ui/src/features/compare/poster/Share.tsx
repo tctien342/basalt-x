@@ -15,7 +15,7 @@ import { paint } from "@/features/picture/paint"
 import { PictureDialog, type Making, type Shape } from "@/features/picture/PictureDialog"
 import { COLOURS, hash, partsOf } from "@/lib/avatar"
 import { whosOf, type Who } from "../Column"
-import { codeOf, MOST, sideAt, slug, withFile, type Run, type Side } from "../domain"
+import { codeOf, MOST, sideAt, slug, withFile, writerOf, type Run, type Side } from "../domain"
 import { picture as pictureOf } from "../pictures"
 import { useCompare } from "../store"
 import { Add } from "./Add"
@@ -94,7 +94,7 @@ export function Share({ run: given, whos, width, onClose }: { run: Run; whos: Wh
           return { ...told, shown: of, why: who.hidden && g.why === side.why ? "It was not finished." : g.why, size: kind === "html" && of ? `${of.w} px` : kind === "svg" ? /viewBox\s*=\s*["']\s*\S+?[\s,]+\S+?[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(side.text)?.slice(1).join(" × ") ?? "" : "" }
         }) }
     }))
-    const runs = [...new Set(cards.map((c) => c.run))], times = Math.min(...runs.map((r) => r.times)), made = [...new Set(runs.map((r) => (r.model ?? "").split("/").at(-1)!))]
+    const runs = [...new Set(cards.map((c) => c.run))], times = Math.min(...runs.map((r) => r.times)), made = [...new Set(cards.flatMap((c) => (c.who.hidden ? c.run.order : [c.run.order[c.place]]).map((at) => writerOf(c.run, at).base)))]
     const about = [{ text: "Text", html: "HTML", svg: "SVG" }[kind], alone ? "" : `${cards.length} aliases`, alone ? (cards[0].ats.length > 1 ? `${cards[0].ats.length} answers` : "") : times > 1 && runs.every((r) => r.times === times) ? `${times} answers each` : "", runs.length > 1 ? `from ${runs.length} comparisons` : ""].filter(Boolean).join(", ")
     // a name that somebody gave it; without one the server has the beginning of the prompt there
     const plain = (t: string) => t.replace(/[\s…]+/g, " ").trim(), title = plain(lead.prompt).startsWith(plain(lead.title)) ? "" : lead.title

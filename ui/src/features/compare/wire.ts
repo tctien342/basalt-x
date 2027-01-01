@@ -20,7 +20,7 @@ export type Why = "hand" | "request" | "busy" | "limit" | "queue" | "model" | "e
 export interface By { who: "hand" | "agent"; chat: string | null }
 /** An alias as it was when it was asked. */
 export interface Was { display?: string | null; avatar?: string | null; defaults?: Record<string, unknown>; adapters?: { id: string; strength: number }[] }
-interface Head { id: string; title: string; kind: Kind; state: RunState; why: Why; place: number | null; by: By; at: number; started: number | null; ended: number | null; base?: string | null }
+interface Head { id: string; title: string; kind: Kind; state: RunState; why: Why; place: number | null; by: By; at: number; started: number | null; ended: number | null; base?: string | null; /** With `why` "model": the one that is not in use. */ waits_for?: string | null }
 /** One in the history. */
 export interface Row extends Head { prompt: string; repeats: number; /** Set by hand for all; null: each alias kept its own. */ temperature: number | null; columns: { model: string; effort: string | null; display?: string | null; avatar?: string | null; speed?: Speeds | null }[]; order?: Order; counts: Record<Answer["state"] | "all", number>; /** Of those that are over; null for text. `retries`: all that were used. */ checked: { at_once: number; mended: number; faulty: number; partly: number; no_browser: number; retries: number } | null; /** How many. */ files: number; /** Why the first one failed. */ error: string | null }
 /** One runs, the others wait in this order. */
@@ -44,7 +44,7 @@ export interface Answer extends How {
   thinking: string; text: string; finish: string | null; error: string | null; /** It was cut and asked again from its start. */ anew: { why: "restart" | "dropped" | "skipped"; at: number; times: number } | null; /** What of its alias was not any more as in `was`. */ changed?: string[]
   started: number | null; ended: number | null; figures: Counts; /** Of its first try, and only with `order` "measured". */ speed?: { rate: number | null; why: string | null; interrupted: number; first_s: number | null; read: number | null; reused: number | null } | null
 }
-export interface Whole extends Head { seq: number; measured_on?: Measured | null; asked: Asked; columns: { model: string; effort: string | null; was: Was; speed?: Speeds | null }[]; /** In the order they are asked, which `order` decides: go by `column` and `repeat`. */ answers: Answer[] }
+export interface Whole extends Head { seq: number; pack?: string | null; measured_on?: Measured | null; asked: Asked; columns: { model: string; effort: string | null; was: Was; speed?: Speeds | null; /** Of an alias that was added while another model or pack was in use. */ base?: string; pack?: string }[]; /** In the order they are asked, which `order` decides: go by `column` and `repeat`. */ answers: Answer[] }
 
 const STATE: Record<Answer["state"], State> = { waiting: "waits", reading: "reads", writing: "writes", checking: "checks", paused: "paused", done: "done", stopped: "stopped", failed: "failed" }
 const known = (v: number | null | undefined) => v ?? undefined
@@ -71,16 +71,16 @@ export function sideOf(a: Head_, { text, thinking, patch }: Words, earlier: Try[
 type Told = Omit<Run, "order" | "hidden">
 const head = (w: Omit<Whole, "answers">): Omit<Told, "sides" | "columns"> => ({
   id: w.id, title: w.title, state: w.state, why: w.why, place: w.place ?? null, by: w.by ?? { who: "hand", chat: null }, at: w.at, kind: w.kind, prompt: w.asked.prompt, note: w.asked.instruction ?? "", files: w.asked.files ?? [], times: w.asked.repeats, way: w.asked.order, speeds: w.columns.map((c) => c.speed ?? null), measured: w.measured_on ?? null,
-  temperature: w.asked.temperature ?? null, seed: w.asked.seed ?? null, retries: w.asked.retries ?? 0, model: w.base ?? undefined,
+  temperature: w.asked.temperature ?? null, seed: w.asked.seed ?? null, retries: w.asked.retries ?? 0, model: w.base ?? undefined, pack: w.pack ?? undefined, waitsFor: w.waits_for ?? undefined,
 })
 /** A whole one, in the place of what the page had. A page or drawing that did not merely grow since then is drawn from its beginning. */
 export function toldOf(w: Whole, had?: Told | null): Told {
   const same = had?.id === w.id ? had : null
   return {
-    ...head(w), columns: same?.columns ?? w.columns.map((c) => ({ model: c.model, effort: c.effort ?? "", avatar: c.was?.avatar ?? undefined, was: c.was })),
+    ...head(w), columns: same && same.columns.length === w.columns.length ? same.columns : w.columns.map((c) => ({ model: c.model, effort: c.effort ?? "", avatar: c.was?.avatar ?? undefined, was: c.was, base: c.base, pack: c.pack })),
     // round after round, whatever the order they are asked in
-    sides: [...w.answers].sort((a, b) => a.repeat - b.repeat || a.column - b.column).map((a, i) => {
-      const was = same?.sides[i], earlier = a.earlier.map((t) => triedOf(t, { ...t, patch: t.patch ?? "" })), first = a.earlier[0]?.text ?? a.text
+    sides: [...w.answers].sort((a, b) => a.repeat - b.repeat || a.column - b.column).map((a) => {
+      const was = same?.sides.find((s) => s.n === a.n), earlier = a.earlier.map((t) => triedOf(t, { ...t, patch: t.patch ?? "" })), first = a.earlier[0]?.text ?? a.text
       return sideOf(a, { ...a, patch: a.patch ?? "" }, earlier, !was ? 0 : first.startsWith(was.earlier[0]?.text ?? was.text) ? was.go : was.go + 1)
     }),
   }

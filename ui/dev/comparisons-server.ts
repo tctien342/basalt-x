@@ -63,6 +63,13 @@ export function comparisonsServer(answerOf: (model: string, repeat: number, kind
       if (!c) return no(404, "There is no such comparison.")
       if (action === "delete") { all.splice(all.indexOf(c), 1); settle(); return ok({ id, deleted: true }) }
       if (action === "stop") { for (const a of c.answers) if (a.state !== "done") a.state = "stopped"; c.state = "stopped"; settle() }
+      if (action === "aliases") {
+        const n = c.answers.length, column = c.columns.length
+        c.columns.push({ model: body.model, effort: body.effort ?? null, display: "", avatar: "", speed: null })
+        for (let r = 0; r < c.asked.repeats; r++) c.answers.push({ n: n + r, column, repeat: r + 1, speed: null, state: "waiting", text: "", figures: {}, changed: [], try: 1, check: null, earlier: [], total: null })
+        if (c.state === "done" || c.state === "stopped") c.state = "queued"
+        settle()
+      }
       if (action === "pause" || action === "resume") {
         if (!["running", "paused"].includes(c.state)) return no(409, "This comparison does not run.")
         return this.ask("POST", `/v1/comparisons/queue/${action}`, {}) && ok(c)

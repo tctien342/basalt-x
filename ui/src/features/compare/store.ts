@@ -31,7 +31,7 @@ export interface Compare {
 }
 type Choice = globalThis.Pick<Compare, "kind" | "picks" | "times" | "way" | "temperature" | "seed" | "retries" | "notes">
 /** How this browser shows one: whether the names are hidden, and its columns from left to right. */
-type View = globalThis.Pick<Run, "hidden" | "order">
+type View = globalThis.Pick<Run, "hidden" | "order"> & { /** An alias came while they were hidden: at work it shows which it is, so they are mixed once more when all is over. */ came?: boolean }
 
 function kept<T>(key: string): Partial<T> { try { return JSON.parse(localStorage.getItem(key) ?? "{}") as Partial<T> } catch { return {} } }
 const keep = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)) } catch { /* full or shut: it is chosen again next time */ } }
@@ -55,23 +55,24 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     const { kind, picks, times, way, temperature, seed, retries, notes } = state
     keep(KEY, { kind, picks, times, way, temperature, seed, retries, notes })
   }
-  function viewOf(id: string, columns: number): View {
-    const v = views.get(id)
-    if (v && v.order?.length === columns) return v
-    const plain = { hidden: false, order: Array.from({ length: columns }, (_, i) => i) }
-    views.set(id, plain)
-    return plain
+  function viewOf(id: string, columns: number, over: boolean): View {
+    const v = views.get(id), plain = Array.from({ length: columns }, (_, i) => i), had = v?.order?.length ?? 0
+    if (v && had === columns && !(v.came && over)) return v
+    if (!v || had > columns) { const all = { hidden: false, order: plain }; views.set(id, all); return all }
+    const order = [...v.order, ...plain.slice(had)], now = v.hidden ? { hidden: true, order: shuffled(order, random), came: !over } : { hidden: false, order }
+    look(id, now)
+    return now
   }
   function look(id: string, v: View) {
     views.delete(id)
     views.set(id, v)
     keep(VIEWS, Object.fromEntries([...views].filter(([, w]) => w.hidden || w.order.some((x, i) => x !== i)).slice(-VIEWS_KEPT)))
   }
-  const shown = (told: Omit<Run, keyof View>): Run => { const { hidden, order } = viewOf(told.id, told.columns.length); return { ...told, hidden, order } }
+  const shown = (told: Omit<Run, "hidden" | "order">): Run => { const { hidden, order } = viewOf(told.id, told.columns.length, told.sides.every((s) => isOver(s.state))); return { ...told, hidden, order } }
 
   /** Goes on until `signal`: a connection that is lost is made again, and begins with all there is. */
   async function follow(id: string, signal: AbortSignal) {
-    let now: Omit<Run, keyof View> | null = state.run, wait = again
+    let now: Omit<Run, "hidden" | "order"> | null = state.run, wait = again
     const draw = () => { if (now && !signal.aborted) set({ run: shown(now), link: "" }) }
     let drawn = paced(draw, DRAW_MS.text)
     while (!signal.aborted) {
@@ -191,6 +192,18 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     async enqueue(): Promise<number | null> { const w = whole() ? await send(form()) : null; return w && (w.place ?? 0) },
     /** The one on the page once more, as a new one. */
     repeat: async (): Promise<string | null> => (state.run ? showNow(await send(same(state.run))) : null),
+    /** More aliases for the one on the page, one call each. Its answers stay; the new ones come with its events. Throws why not. */
+    async extend(picks: readonly Pick[]) {
+      const id = state.run?.id
+      if (!id) return
+      try { for (const { model, effort } of picks) await calls.extend(id, { model, ...(effort ? { effort } : {}) }) }
+      finally { void Promise.all([queue(), rows()]).catch(() => { /* they are read again soon */ }) }
+    },
+    /** The aliases that the form has more than `run`, when nothing else in it is changed. */
+    extra(run: Run): readonly Pick[] {
+      const { title: _, aliases: had, ...asked } = same(run), { aliases, ...now } = form(), n = had.length
+      return aliases.length > n && !state.reading && JSON.stringify([asked, had]) === JSON.stringify([now, aliases.slice(0, n)]) ? state.picks.slice(n) : []
+    },
     /** What runs and what waits; with `verb` it is paused, goes on, or lets the next one go first. */
     queue: (verb?: "pause" | "resume" | "skip") => queue(verb && calls.queue(verb)),
     move: (id: string, to: "first" | "up" | "down") => queue(calls.move(id, to)),

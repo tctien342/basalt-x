@@ -1,6 +1,6 @@
 // What is asked, and whom: the prompt, the kind, the aliases with their thinking, and how it is run.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
-import { IconAdjustmentsHorizontal, IconPencil, IconPaperclip, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlayerStopFilled, IconPlaylistAdd, IconPlus, IconReload, IconX } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconCopyPlus, IconPaperclip, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlayerStopFilled, IconPlaylistAdd, IconPlus, IconReload, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { Avatar } from "@/components/avatar"
@@ -10,32 +10,34 @@ import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { Sideways } from "@/components/ui/sideways"
 import { toast } from "@/components/ui/toast"
-import { baseOf, effortsOf, type Model, modelLooks } from "@/features/chat/store"
+import { baseOf, type Model, modelLooks } from "@/features/chat/store"
 import { Attach, DropHere, Files } from "@/features/chat/files"
 import { Pop } from "@/features/chat/send-while"
 import type { Attachment } from "@/features/chat/attach"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
+import { AddAlias } from "./AddAlias"
 import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, RETRIES, TIMES, type Kind, type Run } from "./domain"
-import { KIND_ICON } from "./choices"
+import { AliasList, KIND_ICON, Levels } from "./choices"
 import { Holds } from "./Setting"
 import { compare, FILES_MOST, useCompare } from "./store"
 import type { Order } from "./wire"
 
 const PLACEHOLDER: Record<Kind, string> = { text: "Ask all of them the same", html: "Describe a page to build", svg: "Describe a picture to draw" }
 
-/** Over the results: one line that says what was asked, so that they have the room. A press on it brings the form back. */
+/** Over the results: one line that says what was asked, so that they have the room, and what can be done: one alias more here, or another comparison like it. A press on the prompt is "Edit as new". */
 export function Strip({ run, onOpen, onRepeat }: { run: Run; onOpen(): void; onRepeat(): void }) {
   const looks = modelLooks(useCompare((s) => s.models) ?? []), Icon = KIND_ICON[run.kind], open = isOpen(run.state), held = run.state === "paused" && run.why === "hand"
   return (
     <div className="arrive flex shrink-0 items-center gap-1.5 hud hud-solid pr-1.5">
-      <button type="button" onClick={onOpen} aria-label={`Change the prompt: ${run.prompt}`} className="flex h-12 min-w-0 flex-1 items-center gap-2.5 pl-3.5 text-left hover:bg-hover">
+      <button type="button" onClick={onOpen} aria-label={`Edit as new: ${run.prompt}`} title="Edit as new" className="flex h-12 min-w-0 flex-1 items-center gap-2.5 pl-3.5 text-left hover:bg-hover">
         <Icon aria-hidden="true" className="size-4 shrink-0 text-fg-3" />
         <span className="min-w-0 flex-1 truncate text-lg">{run.prompt}</span>
         {run.hidden ? null : <span className="flex shrink-0 -space-x-1.5 pr-1 max-sm:hidden">{run.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={22} />)}</span>}
         {run.times > 1 ? <span className="num shrink-0 pr-1 text-sm text-fg-3">{run.times}x</span> : null}
       </button>
       {run.files.length ? <With run={run} /> : null}
+      <AddAlias run={run} trigger={<Button size="sm" variant="primary"><IconPlus />Add alias</Button>} />
       {open ? (
         <>
           {run.state === "queued" ? null : <Button size="sm" title={held ? undefined : "The queue stands still too"} onClick={() => tried(compare.act(run.id, held ? "resume" : "pause"))}>{held ? <><IconPlayerPlayFilled />Resume</> : <><IconPlayerPauseFilled /><span className="max-sm:sr-only">Pause</span></>}</Button>}
@@ -43,8 +45,8 @@ export function Strip({ run, onOpen, onRepeat }: { run: Run; onOpen(): void; onR
         </>
       ) : (
         <>
-          <Button size="sm" variant="ghost" onClick={onRepeat}><IconReload /><span className="max-sm:sr-only">Run again</span></Button>
-          <Button size="sm" onClick={onOpen}><IconPencil />Change</Button>
+          <Button size="sm" variant="ghost" title="Opens the form with all of this, for a new comparison" onClick={onOpen}><IconCopyPlus /><span className="max-sm:sr-only">Edit as new</span></Button>
+          <Button size="sm" variant="ghost" title="All aliases once more, as a new comparison" onClick={onRepeat}><IconReload /><span className="max-sm:sr-only">Run again</span></Button>
         </>
       )}
     </div>
@@ -57,8 +59,9 @@ function With({ run }: { run: Run }) {
   return <Pop open={open} onOpenChange={show} className="w-84 p-3.5" trigger={<Button size="sm" variant="ghost"><IconPaperclip /><span className="num">{n}</span><span className="max-sm:sr-only">{n === 1 ? "file" : "files"}</span></Button>}><Files files={files ?? []} reading={files ? 0 : n} className="[&_img]:max-h-40" /></Pop>
 }
 
-/** `small`: results stand below. `onRun`: one was started, with its id. `onSetting`: what all comparisons do beside other requests is to be changed. */
-export function Composer({ small, onRun, onSetting }: { small: boolean; onRun(id: string): void; onSetting(): void }) {
+/** `from`: its results stand below, and the form was filled from it. `onRun`: one was started, with its id. `onSetting`: what all comparisons do beside other requests is to be changed. */
+export function Composer({ from, onRun, onSetting, onClose }: { from: Run | null; onRun(id: string): void; onSetting(): void; onClose(): void }) {
+  const small = !!from
   const alone = useCompare((s) => s.way === "measured")
   const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), files = useCompare((s) => s.files), reading = useCompare((s) => s.reading), starting = useCompare((s) => s.starting), queued = useCompare((s) => !!s.queue && (!!s.queue.running || !!s.queue.waiting.length)), noModels = useCompare((s) => s.noModels), alike = useCompare((s) => (s.temperature === 0 && s.times > 1 ? s.times : 0))
   const ready = useCompare((s) => s.picks.length >= FEWEST && !!s.models?.length && !!s.prompt.trim() && !s.reading && !s.starting)
@@ -78,6 +81,7 @@ export function Composer({ small, onRun, onSetting }: { small: boolean; onRun(id
   }
   return (
     <form onSubmit={submit} className="arrive relative hud hud-solid shrink-0 transition-colors has-[textarea:focus-visible]:border-ember">
+      {from ? <AsNew from={from} onClose={onClose} /> : null}
       <textarea ref={box} aria-label="Prompt" rows={small ? 2 : 3} value={prompt} placeholder={PLACEHOLDER[kind]} onChange={(e) => compare.write(e.target.value)} onKeyDown={keys}
         onPaste={(e) => { const got = [...e.clipboardData.files]; if (got.length && !e.clipboardData.types.includes("text/plain")) { e.preventDefault(); void compare.attach(got) } }}
         className={cn("block w-full resize-none overflow-y-auto bg-transparent px-3.5 pt-3 pb-1.5 text-lg outline-none [overflow-wrap:anywhere] placeholder:text-fg-3", "max-h-[30dvh]")} />
@@ -91,7 +95,7 @@ export function Composer({ small, onRun, onSetting }: { small: boolean; onRun(id
           <More />
           <Times />
           {queued ? <Button disabled={!ready} onClick={enqueue}><IconPlaylistAdd />Add to queue</Button> : null}
-          <Button type="submit" variant="primary" disabled={!ready} aria-busy={starting}><IconPlayerPlayFilled />Run</Button>
+          <Button type="submit" variant="primary" disabled={!ready} aria-busy={starting}><IconPlayerPlayFilled />{from ? "Run as new" : "Run"}</Button>
         </div>
       </div>
       {alone ? null : <Holds onChange={onSetting} className="px-3.5 pb-2.5" />}
@@ -99,6 +103,19 @@ export function Composer({ small, onRun, onSetting }: { small: boolean; onRun(id
       {noModels ? <p role="alert" className="border-t border-line px-3.5 py-2 text-sm text-err">The list of aliases did not come: {noModels} <button type="button" className="font-medium underline underline-offset-3" onClick={() => void compare.open()}>Ask again</button></p> : null}
       <DropHere take={take} />
     </form>
+  )
+}
+
+/** What the form does while the results of another one stand under it, and the other way when that is what was meant. */
+function AsNew({ from, onClose }: { from: Run; onClose(): void }) {
+  const more = useCompare(() => compare.extra(from).length), [busy, setBusy] = useState(false)
+  const add = () => { setBusy(true); tried(compare.extend(compare.extra(from)).then(onClose).finally(() => setBusy(false))) }
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line py-1.5 pr-1.5 pl-3.5 text-sm text-fg-2">
+      <p className="min-w-0 max-sm:basis-full">This makes a new comparison. The one you came from stays.</p>
+      {more ? <Button size="sm" disabled={busy} onClick={add}><IconPlus />{more === 1 ? "Only add the new alias to that one" : `Only add the ${more} new aliases to that one`}</Button> : null}
+      <Button size="sm" variant="ghost" className="ml-auto" onClick={onClose}>Cancel</Button>
+    </div>
   )
 }
 
@@ -131,7 +148,7 @@ function Note({ kind }: { kind: Kind }) {
 }
 
 function Picks() {
-  const picks = useCompare((s) => s.picks), models = useCompare((s) => s.models), about = useCompare((s) => s.about), [open, setOpen] = useState(false), [added, setAdded] = useState(-1)
+  const picks = useCompare((s) => s.picks), models = useCompare((s) => s.models), [open, setOpen] = useState(false), [added, setAdded] = useState(-1)
   if (!models) return <span className="sweep h-9 w-64 rounded-md bg-raised" aria-hidden="true" />
   const looks = modelLooks(models), base = baseOf(models), of = (id: string) => models.find((m) => m.id === id)
   return (
@@ -151,13 +168,7 @@ function Picks() {
       </Sideways>
       {picks.length < MOST && models.length ? (
         <Pop open={open} onOpenChange={setOpen} className="max-h-96 w-80 overflow-y-auto p-1" trigger={<Button variant="ghost" className="shrink-0 px-2.5" aria-label="Add alias"><IconPlus /><span className="max-md:hidden">Add alias</span></Button>}>
-          {models.map((m) => (
-            <button key={m.id} type="button" onClick={() => { setAdded(picks.length); compare.add(m.id); setOpen(false) }} className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-raised">
-              <Avatar look={lookOf(looks, m.id)} size={28} className="mt-0.5" />
-              <span className="min-w-0 flex-1"><span className="block font-medium [overflow-wrap:anywhere]">{aliasName(m.id, base)}{picks.some((p) => p.model === m.id) ? <span className="font-normal text-fg-3">, once more</span> : null}</span>
-                {about[m.id] ? <span className="line-clamp-2 text-sm text-pretty text-fg-3">{about[m.id]}</span> : null}</span>
-            </button>
-          ))}
+          <AliasList there={picks.map((p) => p.model)} onPick={(id) => { setAdded(picks.length); compare.add(id); setOpen(false) }} />
         </Pop>
       ) : null}
     </div>
@@ -166,19 +177,11 @@ function Picks() {
 
 /** How much it thinks, on its chip. */
 function Level({ model, value, name, onChange }: { model: Model | undefined; value: string; name: string; onChange(v: string): void }) {
-  const [open, setOpen] = useState(false), levels = effortsOf(model, value)
-  const choices = [{ value: "", title: "As the alias has it", about: model?.usual ? levelName(model.usual) : "" }, ...levels.map((v) => ({ value: v, title: levelName(v), about: "" }))]
+  const [open, setOpen] = useState(false)
   return (
     <Pop open={open} onOpenChange={setOpen} className="w-60 p-1"
       trigger={<button type="button" aria-label={`Thinking of ${name}: ${value ? levelName(value) : "as the alias has it"}`} className={cn("mx-1 h-6.5 rounded-sm px-1.5 text-sm whitespace-nowrap hover:bg-raised hover:text-fg", value ? "bg-raised text-fg" : "text-fg-3")}>{value ? levelName(value) : "Usual"}</button>}>
-      <p className="px-2.5 pt-1.5 pb-1 text-sm text-fg-3">Thinking</p>
-      <div role="radiogroup" aria-label={`Thinking of ${name}`}>
-        {choices.map((c) => (
-          <button key={c.value} type="button" role="radio" aria-checked={c.value === value} onClick={() => { onChange(c.value); setOpen(false) }} className={cn("flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 text-left hover:bg-hover", c.value === value && "bg-raised font-medium")}>
-            <span className="flex-1">{c.title}</span>{c.about ? <span className="text-sm font-normal text-fg-3">{c.about}</span> : null}
-          </button>
-        ))}
-      </div>
+      <Levels model={model} value={value} name={name} onChange={(v) => { onChange(v); setOpen(false) }} />
     </Pop>
   )
 }

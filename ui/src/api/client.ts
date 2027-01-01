@@ -285,6 +285,8 @@ export interface Api {
     /** One of the files that go with its prompt. */
     file(id: string, k: number): Promise<Blob>
     set(id: string, body: { title?: string }): Promise<unknown>
+    /** One alias more, asked as the others were. 404 from a server that cannot do it yet, too. */
+    extend(id: string, alias: { model: string; effort?: string }): Promise<unknown>
     /** What all of them do while another request runs; with `change` it is changed, and what is left out stays. */
     setting(change?: object): Promise<unknown>
     remove(id: string): Promise<unknown>
@@ -742,6 +744,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
         return response.blob()
       },
       set: (id, body) => post(url.comparisons.one(id, "set"), body),
+      extend: (id, alias) => post(url.comparisons.one(id, "aliases"), alias),
       setting: (change) => (change ? post(url.comparisons.setting(), change) : get(url.comparisons.setting())),
       remove: (id) => post(url.comparisons.one(id, "delete"), {}),
       answer: (id, n, verb, body) => post(url.comparisons.answer(id, n, verb), body ?? {}),

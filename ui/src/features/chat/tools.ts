@@ -21,7 +21,7 @@ import { driftOf, signatureOf } from "@/features/tools/signature"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 import { NOTES } from "@/features/compare/kinds"
 import { partOf, type Attachment } from "./attach"
-import { aliasesOf, OVERVIEW, partOfText, refused, repeatsOf, retriesOf, shortened, testsOf, type Test } from "./comparing"
+import { aliasesOf, MOST, OVERVIEW, partOfText, refused, repeatsOf, retriesOf, shortened, testsOf, type Served, type Test } from "./comparing"
 import { answersOf, OPTIONS_MAX, QUESTIONS_MAX, questionsOf, type Answer, type Question } from "./ask"
 import { NOT_READ, reading, roomy, strangers, WEB_CALLS, type Said } from "./web"
 
@@ -309,8 +309,8 @@ export const TOOLS = [
     when_busy: { type: "string", enum: ["share", "pause"], description: "share: they go on beside it; pause: they stand still" },
     limit: { type: "string", enum: ["percent", "tokens", "none"], description: "for all together, with share. percent: of the engine's time, reading their prompts counts too; tokens: written a second, thinking included. \"at most 10%\" is percent with value 10" },
     value: { type: "integer", description: "with percent 1 to 50, with tokens 1 to 1000" } }),
-  fn("control_comparison", "Ask the user to approve pausing, resuming, stopping or deleting a comparison. pause and resume without id: the whole queue. Pausing the one that runs pauses the queue too.", {
-    action: { type: "string", enum: ["pause", "resume", "stop", "delete"], description: "stop: ends one that runs, or takes one that waits out of the queue; it stays in the history. delete: it is gone with its answers" }, id: S("as list_comparisons gives it") }, ["action"]),
+  fn("control_comparison", "Ask the user to approve adding aliases to a comparison that is there, or pausing, resuming, stopping or deleting one. pause and resume without id: the whole queue. Pausing the one that runs pauses the queue too.", {
+    action: { type: "string", enum: ["add_aliases", "pause", "resume", "stop", "delete"], description: "add_aliases: each answers the same test as the others, whose answers stay. stop: ends one that runs, or takes one that waits out of the queue; it stays in the history. delete: it is gone with its answers" }, id: S("as list_comparisons gives it"), aliases: { type: "array", minItems: 1, maxItems: 4, description: "with add_aliases: as in add_comparisons", items: { type: "object", required: ["name"], properties: { name: { type: "string" }, effort: { type: "string" } } } } }, ["action"]),
   fn("thinking_list", "List the saved thinking templates: name, title, about, target_tokens, headings, used_by (the aliases that think by it) and stats since the server started (replies, median of thinking tokens, inserts, defers, capped). Read-only."),
   fn("thinking_read", "Read one thinking template: by name a saved one with its figures; without a name the one that the user has open on the Thinking page, as it stands in the editor.", { name: S("as thinking_list names it") }),
   fn("thinking_write", "Change the template that is open in the editor. The user sees that it was changed and accepts or undoes it; nothing is saved by this. Give only what changes; phases is the whole list, 1 to 6 (2 to 4 are best), with shares that sum to 1. " +
@@ -1283,6 +1283,12 @@ const besideOf = (s: Obj): string | null => {
   if (s.when_busy !== "share" && s.when_busy !== "pause") return null
   return s.when_busy === "pause" ? "Comparisons stand still while another request runs" : `Beside other requests comparisons share the engine, ${!most ? "with no limit" : s.can_limit === false ? `without the limit that is set (${most}): this engine cannot hold to one` : `${most} for all together`}`
 }
+/** The aliases that can be asked now, as the names of a user are looked up among them. */
+const servedOf = (models: Obj, named: Obj): Served[] => {
+  const shown = new Map(list(named.aliases).map(obj).map((x) => [x.name, x]))
+  return list(models.data).map(obj).map((m) => ({ id: String(m.id), display: String(shown.get(m.id)?.display ?? ""), efforts: Array.isArray(obj(m.reasoning).supported_efforts) ? (obj(m.reasoning).supported_efforts as string[]) : undefined }))
+}
+const withLevel = (x: { model: string; effort?: string }) => `${x.model}${x.effort ? ` (${x.effort})` : ""}`
 const addComparisons: Run = async (a, { signal, approve, said = [], chat }) => {
   const tests = list(a.tests).map(obj)
   if (!tests.length) return { error: "tests is required" }
@@ -1296,8 +1302,7 @@ const addComparisons: Run = async (a, { signal, approve, said = [], chat }) => {
   if (refused(got)) return { ...got, error: `${got.error} Nothing was added.` }
   const [models, named, set] = await Promise.all([http(url.models(), undefined, signal), http("/v1/lora/aliases", undefined, signal).catch(() => null), fast ? null : http(url.comparisons.setting(), undefined, signal).catch(() => null)])
   if (!models.ok) return bad(models)
-  const shown = new Map(list(obj(named?.data).aliases).map(obj).map((x) => [x.name, x])), beside = set?.ok ? besideOf(obj(set.data)) : null
-  const served = list(obj(models.data).data).map(obj).map((m) => ({ id: String(m.id), display: String(shown.get(m.id)?.display ?? ""), efforts: Array.isArray(obj(m.reasoning).supported_efforts) ? (obj(m.reasoning).supported_efforts as string[]) : undefined }))
+  const beside = set?.ok ? besideOf(obj(set.data)) : null, served = servedOf(obj(models.data), obj(named?.data))
   if (!served.length) return { error: "the engine serves no alias now" }
   const aliases = aliasesOf(a.aliases, served)
   if (refused(aliases)) return aliases
@@ -1306,7 +1311,7 @@ const addComparisons: Run = async (a, { signal, approve, said = [], chat }) => {
     ...(t.files.length ? { files: t.files.map(partOf) } : {}), by: { who: "agent", ...(chat ? { chat } : {}) } }))
   const body = { comparisons: specs }
   if (JSON.stringify(body).length > MAX_BODY) return { error: "these files are too large together, at most about 23 MB: add fewer comparisons at once" }
-  const who = aliases.map((x) => `${x.model}${x.effort ? ` (${x.effort})` : ""}`), often = ["", "once", "twice", "three times"][repeats], n = specs.length, out = got.flatMap((t) => t.out)
+  const who = aliases.map(withLevel), often = ["", "once", "twice", "three times"][repeats], n = specs.length, out = got.flatMap((t) => t.out)
   const from = (t: Test) => (t.own ? "written by the assistant" : `word for word from ${t.source}`), one = new Set(got.map(from)).size === 1
   const change: Change = { what: `Add ${n === 1 ? "a comparison" : `${n} comparisons`} ${fast ? `that measure${n === 1 ? "s" : ""} speed ` : ""}to the queue: ${who.slice(0, -1).join(", ")} and ${who.at(-1)} answer ${n === 1 ? "this test" : "each test"} ${often}.`,
     details: [`${int(n * aliases.length * repeats)} answers${n > 1 ? ", one comparison after another" : ""}`, ...(fast ? ["Measures tokens a second: one answer at a time, alias by alias, only while the engine does nothing else. Takes longest"] : beside ? [beside] : []),
@@ -1392,9 +1397,28 @@ const COMPARE_ACTS: Record<string, [one: (title: string) => string, all?: string
   pause: [(t) => `Pause the comparison ${t}, and the queue with it.`, "Pause the queue of comparisons."], resume: [(t) => `Let the comparison ${t} go on, and the queue with it.`, "Let the queue of comparisons go on."],
   stop: [(t) => `Stop the comparison ${t}.`], delete: [(t) => `Delete the comparison ${t}. This cannot be undone.`],
 }
+async function addToComparison(id: string, names: unknown, signal: AbortSignal | undefined, approve: Parameters<Run>[1]["approve"]): Promise<Obj> {
+  if (!id) return { error: "id is required" }
+  const [found, models, named] = await Promise.all([http(url.comparisons.list({ ids: id }), undefined, signal), http(url.models(), undefined, signal), http("/v1/lora/aliases", undefined, signal).catch(() => null)])
+  if (!found.ok) return found.status === 404 ? NO_COMPARISONS : bad(found)
+  if (!models.ok) return bad(models)
+  const row = obj(list(obj(found.data).comparisons)[0]), had = list(row.columns).map(obj), room = MOST - had.length
+  if (!row.id) return { error: `there is no comparison ${id}: list_comparisons has them` }
+  if (!room) return { error: `it has ${MOST} aliases, the most there can be` }
+  const aliases = aliasesOf(names, servedOf(obj(models.data), obj(named?.data)), 1, room)
+  if (refused(aliases)) return aliases
+  const who = aliases.map(withLevel), repeats = Number(row.repeats) || 1, paths = url.comparisons.one(id, "aliases")
+  if (!(await approve({ what: `Add ${who.join(" and ")} to the comparison ${String(row.title)}.`, details: [`${int(aliases.length * repeats)} new answer${aliases.length * repeats === 1 ? "" : "s"} to the same test; the ${int(Number(obj(row.counts).all) || 0)} that are there stay`, `In it now: ${had.map((c) => withLevel({ model: String(c.model), effort: c.effort ? String(c.effort) : "" })).join(", ")}`], path: paths, body: aliases.length === 1 ? { ...aliases[0] } : { each: aliases } }))) return DECLINED
+  for (const [i, alias] of aliases.entries()) {
+    const r = await http(paths, alias, signal)
+    if (!r.ok) return { ...(r.status === 404 ? { error: "this server cannot add an alias to a comparison yet" } : bad(r)), ...(i ? { added: who.slice(0, i) } : {}) }
+  }
+  return { ok: true, action: "add_aliases", id, title: row.title, added_aliases: who, message: "They answer on the server, and the user sees the progress under this call. Say what was added and end your answer." }
+}
 const controlComparison: Run = async (a, { signal, approve }) => {
   const action = String(a.action) as "pause" | "resume" | "stop" | "delete", id = typeof a.id === "string" ? a.id : ""
-  if (!Object.hasOwn(COMPARE_ACTS, action)) return { error: "action: pause, resume, stop or delete" }
+  if (a.action === "add_aliases") return addToComparison(id, a.aliases, signal, approve)
+  if (!Object.hasOwn(COMPARE_ACTS, action)) return { error: "action: add_aliases, pause, resume, stop or delete" }
   const [one, all] = COMPARE_ACTS[action]
   if (!id && !all) return { error: "id is required" }
   const found = id ? await http(url.comparisons.list({ ids: id }), undefined, signal) : null

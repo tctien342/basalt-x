@@ -9,7 +9,8 @@
 | `wire.ts` | The shapes of the server, and how `Run` is made of a snapshot and goes on with each event (`after`) |
 | `store.ts` | The form, the one that is watched, the queue and the history. Outside React |
 | `index.tsx` | The page: form, course in one line, grid of answers, one round at a time, the empty page |
-| `Composer.tsx`, `choices.tsx` | The form, its settings, and the line over the results |
+| `Composer.tsx`, `choices.tsx` | The form, its settings, and the line over the results with the ways to go on from one |
+| `AddAlias.tsx` | "Add alias": one more for the comparison on the page |
 | `Column.tsx`, `Output.tsx`, `Large.tsx` | An answer, the head over the answers of an alias, what is shown of it, one with the whole window |
 | `Page.tsx`, `pictures.ts` | A page or drawing in its card: as far as it is written, then a picture of it, and "Run". Makes and keeps the pictures, and says which page runs |
 | `Thumbs.tsx` | The same pictures small, in the history and under the large view |
@@ -19,6 +20,9 @@
 | `poster/` | "Share your comparison": `Share.tsx` the view, `poster.ts` plans the picture and draws what stands on the ground, `said.ts` has its words and figures. Its order: see below. Dialog, backgrounds, letters: `features/picture` |
 
 - `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it. Which ones are hidden is kept in this browser only (`basalt.compare.views`).
+- Three ways to go on: *Add alias* asks one more in this comparison (`compare.extend`, one call each), *Edit as new* opens the form filled from it and makes another, *Run again* asks all aliases once more in another. When the form has only more aliases than the one it came from (`compare.extra`), it offers to add them there.
+- A column that is added comes by itself, as a new snapshot with more answers, on every page that is open; the sides that were there stay the same objects. It stands last in `order`. With hidden names the last one would be the new one, so the columns are mixed when it comes, and once more when all is over, as the one at work is known until then. Each browser mixes for itself.
+- An alias can be added while another model is in use. Its column then has its own `base` and `pack`; `writerOf` and `apartBy` say "Written by ..." at each column and card where they are not all alike, and then no speed is the highest.
 - Each connection begins with a snapshot, so after a lost one nothing is missed or doubled. An answer without news stays the same object and its column is not drawn again.
 - `go` counts the beginnings of an answer, a retry is one more in `earlier`. Both name the frame of a page: the newest try that was seen stays until a newer one shows something, also when that takes two retries.
 - When a part of the changes did not fit (`leftOut`) and the page is still faulty, the same retry goes on with the whole file: what the changes led to is kept as `drawn`, only so that it stays to be seen until then.

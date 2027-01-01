@@ -250,6 +250,20 @@ test("pause, stop and delete: a card each, and Auto never deletes alone", async 
   expect(await call("control_comparison", { action: "stop", id: ids[0] })).toMatchObject({ error: expect.stringContaining("no comparison") })
 })
 
+test("an alias is added to one that is there: looked up like the others, one card, and no more than six", async () => {
+  said = [user("a riddle")]
+  const id = (await call("add_comparisons", { tests: [{ title: "One", from: "message" }], aliases: two })).added[0].id, answers = () => server.all[0].answers.length, before = answers(), add = (names: string[], yes = true) => call("control_comparison", { action: "add_aliases", id, aliases: names.map((name) => ({ name })) }, yes)
+  expect(await call("control_comparison", { action: "add_aliases", aliases: two })).toEqual({ error: "id is required" })
+  expect(await add(["nobody"])).toMatchObject({ error: expect.stringContaining("nobody") })
+  expect(await add(["Gia sư"], false)).toMatchObject({ declined: true })
+  expect(answers()).toBe(before)
+  expect(await add(["Gia sư"])).toMatchObject({ ok: true, title: "One", added_aliases: ["tutor-vn"] })
+  expect(answers()).toBe(before + 1)
+  expect(posts.at(-1)).toEqual({ path: `/v1/comparisons/${id}/aliases`, body: { model: "tutor-vn" } })
+  expect(cards.at(-1)!.what).toBe("Add tutor-vn to the comparison One.")
+  expect(await add(Array(5).fill("coder"))).toMatchObject({ error: expect.stringContaining("1 to 3") })
+})
+
 test("beside other requests: one setting for all, a limit after the yes, and it is read back", async () => {
   const set = (args: Obj, yes = true) => call("set_comparisons_beside_requests", args, yes)
   expect(await set({ limit: "percent", value: 10 }, false)).toEqual({ declined: true, message: "declined by user" })

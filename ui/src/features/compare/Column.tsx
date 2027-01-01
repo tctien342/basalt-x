@@ -12,7 +12,7 @@ import type { Width } from "@/features/chat/live-page"
 import { baseOf, modelLooks, type Model } from "@/features/chat/store"
 import { lookOf } from "@/lib/avatar"
 import { aliasName, int } from "@/lib/format"
-import { atTry, codeOf, fileOf, interruptedSaid, isOver, letter, levelName, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, type Kind, type Run, type Side, type Speeds, type State } from "./domain"
+import { apartBy, atTry, codeOf, fileOf, interruptedSaid, isOver, letter, levelName, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, writerOf, type Kind, type Run, type Side, type Speeds, type State } from "./domain"
 import { Mend } from "./Mend"
 import { Output, type View } from "./Output"
 import type { Fault } from "./wire"
@@ -22,12 +22,12 @@ const SAID: Record<State, { word: string; tone: Tone; live?: boolean }> = {
   writes: { word: "Writes", tone: "ember", live: true }, checks: { word: "Checking", tone: "read", live: true }, done: { word: "Done", tone: "ok" }, stopped: { word: "Stopped", tone: "neutral" }, failed: { word: "Failed", tone: "err" },
 }
 /** Who a column is, as far as it may be said. */
-export interface Who { name: string; look?: string; level: string; /** The names are hidden: `name` is a letter and nothing else tells who it is. */ hidden: boolean; place: number }
+export interface Who { name: string; look?: string; level: string; /** The names are hidden: `name` is a letter and nothing else tells who it is. */ hidden: boolean; place: number; /** The model or pack that wrote it, where the columns differ in that. */ on?: string }
 
 /** Who the columns are, from left to right. `from`: the letters begin behind so many others, where several comparisons stand together. */
 export function whosOf(run: Run, models: readonly Model[], from = 0): Who[] {
-  const looks = modelLooks(models), base = baseOf(models)
-  return run.order.map((at, place) => { const c = run.columns[at]; return run.hidden ? { name: letter(from + place), level: "", hidden: true, place } : { name: aliasName(c.model, base), look: c.avatar || lookOf(looks, c.model), level: c.effort ? levelName(c.effort) : "", hidden: false, place } })
+  const looks = modelLooks(models), base = baseOf(models), on = apartBy(run.columns.map((_, i) => writerOf(run, i)))
+  return run.order.map((at, place) => { const c = run.columns[at]; return run.hidden ? { name: letter(from + place), level: "", hidden: true, place } : { name: aliasName(c.model, base), look: c.avatar || lookOf(looks, c.model), level: c.effort ? levelName(c.effort) : "", hidden: false, place, on: on[at] || undefined } })
 }
 
 /** What it does now. With the names hidden, reading and thinking are not told apart: an alias that never thinks would show itself. */
@@ -48,6 +48,9 @@ export function Name({ who, size = 26 }: { who: Who; size?: number }) {
     </span>
   )
 }
+
+/** Said only where the columns differ in it: speeds and words of different models are not to be taken for those of one. */
+export const WrittenBy = ({ who }: { who: Who }) => (who.on ? <p className="truncate border-t border-line px-3 py-1.5 text-sm text-fg-2" title={who.on}>Written by {who.on}</p> : null)
 
 const HELD = { hand: "Paused by you. It goes on from here.", request: "Stands still while a request has its place. It goes on from here.", busy: "Waits until the engine is free. It goes on from here.", limit: "Rests to keep to the limit beside other requests. It goes on by itself." }
 const ANEW = { restart: "the server was restarted.", dropped: "it stood still too long, or the model was changed.", skipped: "another comparison went first." }
@@ -78,6 +81,7 @@ export const Column = memo(function Column({ kind, title: of, side, who, round, 
       {side.held && has && (side.state === "paused" || side.held === "limit") ? <p role="status" className="border-t border-line px-3 py-1.5 text-sm text-fg-2">{HELD[side.held]}</p> : null}
       {side.anew ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Asked again from its start: {ANEW[side.anew]}</p> : null}
       {side.changed && !who.hidden ? <p className="border-t border-line px-3 py-1.5 text-sm text-pretty text-fg-3">Changed on the alias after this was added: {side.changed.join(", ").replaceAll("_", " ")}.</p> : null}
+      {bare ? null : <WrittenBy who={who} />}
       {who.hidden ? null : <Foot side={side} scale={scale} speeds={speeds} bare={bare} />}
     </section>
   )
@@ -134,6 +138,7 @@ export function Head({ kind, sides, who, scale, speeds, onStop, onAgain }: { kin
         </span>
       </div>
       {sound ? <p className="num border-t border-line px-3 py-1.5 text-sm font-medium">{sound}</p> : null}
+      <WrittenBy who={who} />
       {who.hidden ? null : (
         <div className="border-t border-line px-3 pt-2 pb-1.5">
           {speeds === undefined ? null : <p className="num mb-1.5 flex flex-wrap items-baseline gap-x-2.5"><span className="text-3xl font-semibold">{speeds?.median == null ? <span className="text-fg-3">– t/s</span> : rateSaid(speeds.median)}</span><span className="text-sm text-fg-3">{speeds?.median == null ? over ? "No speed" : "Not measured yet" : `${range(speeds)}of ${speeds.of}`}</span></p>}

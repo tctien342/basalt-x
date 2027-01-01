@@ -44,6 +44,7 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onMen
           <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5">
             <Dialog.Title asChild><h2 className="flex min-w-0 items-center"><Name who={whos[at.place]} /></h2></Dialog.Title>
             <Doing side={side} hidden={run.hidden} retries={run.retries} />
+            {whos[at.place].on ? <span className="text-sm text-fg-2 max-md:hidden">Written by {whos[at.place].on}</span> : null}
             {run.hidden || side.figures.tokens === undefined ? null : <span className="num text-sm text-fg-2 max-md:hidden">{side.speed?.rate == null ? null : <span className="mr-2.5 font-semibold text-fg">{rateSaid(side.speed.rate)}</span>}{int(side.figures.tokens)} tokens{side.figures.thought ? <span className="text-fg-3">, {int(side.figures.thought)} of them thinking</span> : null}{side.figures.prompt === undefined ? null : <span className="text-fg-3">, prompt {int(side.figures.prompt)}</span>}{side.cut ? <span className="text-warn">, cut at the limit</span> : null}</span>}
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={onView} />}

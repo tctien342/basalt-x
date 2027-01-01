@@ -27,6 +27,13 @@ test("with hidden names nothing tells who it is", () => {
   expect(r).toEqual({ same: [], measured: "", scale: 0, cards: [0, 1].map(() => ({ note: "", apart: "", figures: [], outs: [{ tokens: null, verdict: null, line: [] }] })) })
 })
 const measured = (pack: string) => ({ cards: ["a card"], pack, release: "r1", mixed: false }), speed = (median: number) => ({ median, low: median, high: median, of: 1 })
+test("an alias of another model, or of another pack: each says by what it was written, no speed is the highest; alike, nothing is said", () => {
+  const two = (column: object, more: Partial<Run> = {}) => say(run([side(100), side(90)], [{}, column], { way: "measured", speeds: [speed(40), speed(50)], model: "qwen/flash-next", pack: "DQ8.gguf", measured: { ...measured("DQ8"), mixed: true }, ...more })).cards
+  const notes = (cards: ReturnType<typeof two>) => cards.map((c) => c.note), best = (cards: ReturnType<typeof two>) => cards.some((c) => c.figures[0].best)
+  const agnes = two({ base: "agnes-3.1-pro", pack: "agnes.gguf" }), pack = two({ pack: "IQ4_XS.gguf" }), alike = two({}, { measured: measured("DQ8") })
+  expect([notes(agnes), notes(pack), notes(alike)]).toEqual([["Written by flash-next", "Written by agnes-3.1-pro"], ["Written by DQ8", "Written by IQ4_XS"], ["", ""]])
+  expect([best(agnes), best(pack), best(alike)]).toEqual([false, false, true])
+})
 test("one alone is held against nothing: no fewest, no highest, all its settings at the card", () => {
   const one = say(run([side(100)], [{ was: was({ reasoning_effort: "high", temperature: 0.6 }) }], { way: "measured", speeds: [speed(41)], measured: measured("iq4") }))
   expect([one.same, one.cards[0].note, one.cards[0].figures.map((f) => [f.labels.at(-1), f.best]), one.scale]).toEqual([[], "High thinking, temperature 0.6", [["t/s", false], ["tokens", false]], 100])

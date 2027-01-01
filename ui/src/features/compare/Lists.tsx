@@ -120,7 +120,7 @@ export function QueueList({ onOpen }: { onOpen?(): void }) {
               <span className="num w-5 shrink-0 text-right text-fg-3">{i + 1}</span>
               <div className="min-w-0 flex-1">
                 <Link to={`/compare/${r.id}`} onClick={onOpen} className="line-clamp-1 font-medium [overflow-wrap:anywhere] after:absolute after:inset-0 after:content-['']">{r.title || r.prompt}</Link>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-fg-3">{r.why === "model" ? <span>Waits for {r.base ?? "its model"}</span> : null}<Whom row={r} /></div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-fg-3">{r.why === "model" ? <span>Waits for {r.waits_for ?? r.base ?? "its model"}</span> : null}<Whom row={r} /></div>
               </div>
               <span className="relative flex shrink-0">
                 {n > 2 ? <IconButton label="To the front" size="sm" disabled={!i} onClick={() => tried(compare.move(r.id, "first"))}><IconArrowBarToUp /></IconButton> : null}
