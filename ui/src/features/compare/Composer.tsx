@@ -99,7 +99,7 @@ export function Composer({ from, onRun, onSetting, onClose }: { from: Run | null
         </div>
       </div>
       {alone ? null : <Holds onChange={onSetting} className="px-3.5 pb-2.5" />}
-      {alike ? <p className="px-3.5 pb-2.5 text-sm text-fg-3">At temperature 0 the answers of an alias will be much alike, so {alike}x shows little.</p> : null}
+      {alike ? <p className="px-3.5 pb-2.5 text-sm text-pretty text-fg-3">Temperature 0 always takes the likeliest word. Two runs can still part where two words are close, as experts are computed in different places.</p> : null}
       {noModels ? <p role="alert" className="border-t border-line px-3.5 py-2 text-sm text-err">The list of aliases did not come: {noModels} <button type="button" className="font-medium underline underline-offset-3" onClick={() => void compare.open()}>Ask again</button></p> : null}
       <DropHere take={take} />
     </form>
@@ -200,7 +200,7 @@ function More() {
           <Segmented label="Temperature" value={warmth} onChange={(v) => compare.choose({ temperature: v === "alias" ? null : v === "zero" ? 0 : FIRST_OWN })} options={[{ value: "alias", label: "As each alias has it" }, { value: "zero", label: "0" }, { value: "own", label: "Own" }]} />
           {warmth === "own" ? <Input key={temperature} aria-label="Own temperature" type="number" min={0} max={2} step={0.1} defaultValue={temperature ?? ""} className="num h-8 min-w-0 flex-1 px-2" onBlur={(e) => compare.choose({ temperature: num(e.target.value, 0, 2) })} /> : null}
         </div>
-        <p className="mt-1.5 text-sm text-pretty text-fg-3">{warmth === "own" ? "The same for every alias, from 0 to 2. Higher: more varied words." : "0: the likeliest word each time. For fair tests of facts and code; with 2x or 3x the answers will be much alike."}</p>
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">{warmth === "own" ? "The same for every alias, from 0 to 2. Higher: more varied words." : "0: the likeliest word each time. For fair tests of facts and code; long answers can still differ from run to run."}</p>
       </div>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Order</p>
