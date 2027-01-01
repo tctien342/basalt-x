@@ -58,7 +58,7 @@ static void hc_pf_next(basalt::kernels::HcFusedArgs& h, const WeightRef* wd, con
 bool Verifier::WindowRecorder::pre(int64_t l) {
     using namespace basalt::kernels;
     const int n = T;
-    const bool project = v_.ucen_rows_d_ != nullptr && ucen_covers(l, N);
+    const bool ucen = v_.ucen_rows_d_ != nullptr && ucen_covers(l, N), project = ucen || gained(l);
     stamp(l, 0);
     const LayerView v(wt, l);
     const char* pfx[2] = {"hc_attn_", "hc_ffn_"};
@@ -222,7 +222,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     {
         // the read's first kernel follows a combine, copy or wait: a plain launch, except after the device-planned
         // tail's combine kernel (PDL2) or the tensor-core experts' last kernel (down, or the window's combine)
-        const bool projected_prev = v_.ucen_rows_d_ != nullptr && ucen_covers(l - 1, N);
+        const bool projected_prev = (v_.ucen_rows_d_ != nullptr && ucen_covers(l - 1, N)) || gained(l - 1);
         const bool after_tiles = l > a_ && !dm && v_.ar_on() && v_.tile_layer(l - 1) && !cvec().covers(l - 1) && !steered(l - 1);
         // (a piece's first read follows a copy, and a read after a loop op follows that op: neither is a combine kernel)
         const bool after_kernel = pdl && (dm || after_tiles) && dec_hc && l > a_ && !after_loop_op_ && !(l == 1 && ple_on) && !projected_prev;
@@ -315,7 +315,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             PdlScope ptp(pdl);
             tp_allreduce_f32(v_.bo_, v_.bo_, n * (int) N, *v_.tp_sync_, cs);
         }
-        if (project) ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
+        if (ucen) ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
+        if (gained(l)) run_gain(l);
     } catch (const std::exception& e) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
         return false;
@@ -342,7 +343,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const WeightRef* w_gi = v.get("ffn_gate_inp_shexp.weight");
     sh_read = glue_on && w_gi != nullptr && w_gi->bytes == (uint64_t) N * 2 && ((uintptr_t) w_gi->data & 15u) == 0;
     {
-        PdlScope ps(pdl, project);   // a plain HC read if the ucen projection follows the mixer
+        PdlScope ps(pdl, project);   // a plain HC read if the ucen projection or a run's gain follows the mixer
         if (dec_hc) {
             HcFusedArgs h = hc_args(1, true, v_.inj_, v_.inj2_);
             // the router's launch follows (PDL, its blocks wait for the read): its blocks start with the read

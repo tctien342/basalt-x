@@ -190,6 +190,14 @@ Flow Request::restore() {
         }
         req_loop = passes;
     }
+    if (req_runs != 0) {
+        const int made = runtime_.slot_session(0).runs_made();
+        if (req_runs > made) {
+            std::printf("ERR runs=%d: this model has %d repeated runs\n", req_runs, made);
+            return Flow::next;
+        }
+        if (req_runs == made) req_runs = 0;   // the whole model: the same conversation as a request without the key
+    }
     want_cvec = cvec_wanted();
     want_wtag = wtag_wanted();
     want_adapter = adapter_wanted();

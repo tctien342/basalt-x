@@ -77,6 +77,16 @@ struct ModelGeometry {
     int64_t ple_dim = 160;
     int64_t ple_eos = 248044;
 
+    /// Repeated runs: layers [run_first, run_first + run_len) stand `runs_made` times one after the other in the pack, the same weights
+    /// each time (load/repeats.hpp finds them there).  0: the model has none.  A request may run fewer (SessionState::runs).
+    int64_t run_first = 0, run_len = 0;
+    int runs_made = 0;
+    static constexpr int kMaxRuns = 4;
+    /// The run of layer l, from 0; -1 outside them.
+    int run_of(int64_t l) const {
+        return runs_made > 0 && l >= run_first && l < run_first + run_len * runs_made ? (int) ((l - run_first) / run_len) : -1;
+    }
+
     /// The adapters served beside the weights (adapters.hpp), null: none, and nothing of them exists. `adapter_rank`: their
     /// highest rank, at least 1 with any, by which the windows' and the prompt's buffers for them are sized.
     const adapter::Bank* adapters = nullptr;

@@ -72,6 +72,8 @@ protected:
     bool req_expreads = true;   ///< expreads=0: with a set, the prompt is read with all experts and only the reply is held to it
     std::string req_lweights_text;           ///< the raw key (parsed after the whole line)
     int req_rope = 0;        ///< rope_profile=0|1|2: the RoPE context profile (part of the conversation identity)
+    int req_runs = 0;        ///< runs=N: fewer repeated runs than the model was made with (ModelSession::runs_made), 0: all
+    float req_run_scale = 0; ///< rscale=F, with --exp given=1: a test's factor on the runs kept, 0: the engine's
     int req_loop = 0;        ///< loop=N: Looped-Qwen4, the rows run the core layers N times (1: --loop-depth times; request_restore.cpp puts the number here); its own conversation profile
     uint64_t req_adapter{};        ///< the adapter it runs with (ModelSession::adapter_id)
     bool req_decode_only{};        ///< adapter applies only during decode (prompts run neutrally on base)

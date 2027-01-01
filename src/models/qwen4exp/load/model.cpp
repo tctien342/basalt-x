@@ -4,6 +4,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "context.hpp"
+#include "repeats.hpp"
 #include "../serve/tier_rank.hpp"
 
 namespace basalt::models::qwen4exp::generate {
@@ -38,6 +39,7 @@ int model(Context& context) {
                 g.native_dense = o.native_dense;
                 g.hc_bf16 = o.hc_bf16;
                 K = g.n_expert_used;
+                find_runs(model_gguf, g);
                 keys = basalt::model::rope_keys(model_gguf, "qwen4exp");
             } catch (const std::exception& e) {
                 basalt::log::error("basalt generate", "reading the model's expert shape from %s: %s",

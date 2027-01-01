@@ -161,6 +161,25 @@ __global__ void ucen_kernel(E* bo, const float2* basis, const uint8_t* row_flags
     }
 }
 
+// One block per writer row (the grid's x: a prompt chunk may hold more rows than grid y takes).
+template <typename E>
+__global__ void run_gain_kernel(E* bo, const float* gains, int64_t stride, float gain, int width) {
+    const int64_t row = blockIdx.x;
+    const float f = gains != nullptr ? gains[row * stride] : gain;
+    if (f == 1.0f) return;
+    E* h = bo + row * width;
+    for (int i = threadIdx.x; i < width; i += THREADS) ucen_store(h, i, f == 0.0f ? 0.0f : f * ucen_load<E>(h, i));
+}
+
+template <typename E>
+void run_gain_rows(E* bo, int64_t rows, int64_t width, const float* gains, int64_t stride, float gain, cudaStream_t stream) {
+    if (rows < 1) return;
+    // A plain launch, as ucen's: it waits for the mixer or the combined experts.
+    run_gain_kernel<E><<<(unsigned) rows, THREADS, 0, stream>>>(bo, gains, stride, gain, (int) width);
+    const auto st = cudaGetLastError();
+    if (st != cudaSuccess) throw std::runtime_error(std::string("run gain: launch: ") + cudaGetErrorString(st));
+}
+
 int ucen_device() {
     int d = -1;
     return cudaGetDevice(&d) == cudaSuccess && d >= 0 && d < kDevices ? d : -1;
@@ -304,6 +323,14 @@ void ucen_project(float* bo, int64_t layer, int64_t rows, const uint8_t* row_fla
 
 void ucen_project_bf16(uint16_t* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream) {
     ucen_project_rows<uint16_t>(bo, layer, rows, row_flags, stream);
+}
+
+void run_gain(float* bo, int64_t rows, int64_t width, const float* gains, int64_t stride, cudaStream_t stream) {
+    run_gain_rows<float>(bo, rows, width, gains, stride, 1.0f, stream);
+}
+
+void run_gain_bf16(uint16_t* bo, int64_t rows, int64_t width, float gain, cudaStream_t stream) {
+    run_gain_rows<uint16_t>(bo, rows, width, nullptr, 0, gain, stream);
 }
 
 }  // namespace basalt::kernels

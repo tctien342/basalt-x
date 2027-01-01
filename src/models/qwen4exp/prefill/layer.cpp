@@ -242,13 +242,16 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         } else {
             if (!moe(l, v)) return false;
         }
-        if (owner.ucen_ && basalt::kernels::ucen_covers(l, N)) {
+        const bool ucen = owner.ucen_ && basalt::kernels::ucen_covers(l, N);
+        const float gain = m.ss->run_gain(g.run_of(l));   // (fewer repeated runs: a run's writes times its gain)
+        if (ucen || gain != 1.0f) {
             if (m.comb.Dm != nullptr) {   // the MoE half's combine is still pending: the projection reads bo
                 moe_combine16(m.comb.Dm, m.comb.slot, m.comb.w, m.comb.shared, m.comb.sg, m.bo, T, m.comb.k, m.cs);
                 m.comb = HcCombine{};
             }
             try {
-                basalt::kernels::ucen_project_bf16(m.bo, l, T, nullptr, m.cs);
+                if (ucen) basalt::kernels::ucen_project_bf16(m.bo, l, T, nullptr, m.cs);
+                if (gain != 1.0f) basalt::kernels::run_gain_bf16(m.bo, T, N, gain, m.cs);
             } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R

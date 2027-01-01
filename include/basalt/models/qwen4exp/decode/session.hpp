@@ -43,6 +43,11 @@ struct SessionState {
     void* qsa_state_arena = nullptr;
     // Owned by the real slot, never copied to solo/read views. Released with session_release.
     bool ucen = false;
+    /// Repeated runs (ModelGeometry::runs_made): how many of them this slot's rows run, 1 to made - 1; 0: all.  The write of each run
+    /// kept is times `run_scale`, a run left out writes nothing.
+    uint8_t runs = 0;
+    float run_scale = 1.0f;
+    float run_gain(int run) const { return runs == 0 || run < 0 ? 1.0f : run < runs ? run_scale : 0.0f; }
     /// The slot's LoRA adapters (one bit per --lora, kernels/lora.hpp); its verify rows carry it.
     uint32_t lora = 0;
     /// Per-adapter factors of this slot's request (the weight table's row); default 1.0.
@@ -144,6 +149,8 @@ struct SessionState {
     /// session (slot 0's own on one card) and must keep none of that one's.
     void take_request(const SessionState& r) {
         ucen = r.ucen;
+        runs = r.runs;
+        run_scale = r.run_scale;
         lora = r.lora;
         lora_w = r.lora_w;
         wide = r.wide;

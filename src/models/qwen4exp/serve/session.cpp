@@ -740,6 +740,15 @@ void Session::set_ucen(bool enabled) {
     e_.loop_flags(b_);
 }
 
+void Session::set_runs(int runs, float scale) {
+    const int made = e_.g.runs_made;
+    const uint8_t n = (uint8_t) (runs > 0 && runs < made ? runs : 0);
+    const float f = n == 0 ? 1.0f : scale > 0 ? scale : (float) made / (float) n;
+    const auto give = [&](basalt::core::SessionState& s) { s.runs = n; s.run_scale = f; };
+    for (size_t k = 0; k <= e_.stages.size(); ++k) give(e_.stage_state(k, b_));
+    if ((size_t) b_ < e_.rviews.size()) give(e_.rviews[(size_t) b_]);
+}
+
 void Session::set_rope_profile(int profile) {
     const uint8_t p = profile >= 0 && profile < rope_profile_count() ? (uint8_t) profile : 0;
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).rope_prof = p;

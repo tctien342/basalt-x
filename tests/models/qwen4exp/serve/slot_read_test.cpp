@@ -161,6 +161,8 @@ struct Weights {
 struct Packs { const int* packs = nullptr; };
 struct SlotSession {
     bool ucen = false;
+    uint8_t runs = 0;
+    float run_scale = 1.0f;
     Packs ple;
     uint32_t lora = 0;
     Weights lora_w;
@@ -195,6 +197,8 @@ bool check_stage_slot_state() {
     SplitStage stages[2];
     SlotSession slot;
     slot.ucen = true;
+    slot.runs = 2;
+    slot.run_scale = 1.5f;
     slot.lora = 6;
     slot.lora_w.w[1] = 0.25f;
     slot.rope_prof = 2;
@@ -205,14 +209,14 @@ bool check_stage_slot_state() {
             StageSlotState<SplitStage> bound;
             for (SplitStage& st : stages) {
                 bound.bind(st, slot, true, false);
-                if (!stage_has(st, true, 6, 0.25f, 2, true) || st.ss.ple.packs != &pack) return false;
+                if (!stage_has(st, true, 6, 0.25f, 2, true) || st.ss.ple.packs != &pack || st.ss.runs != 2 || st.ss.run_scale != 1.5f) return false;
                 if (success == 0) return false;   // the read fails with only some stages bound
             }
             return true;
         };
         if (read() != (success != 0)) return false;
         for (const SplitStage& st : stages)
-            if (!stage_has(st, false, 0, 1.0f, 0, false) || st.ss.ple.packs != nullptr) {
+            if (!stage_has(st, false, 0, 1.0f, 0, false) || st.ss.ple.packs != nullptr || st.ss.runs != 0) {
                 std::fprintf(stderr, "success=%d: a stage keeps the slot's state\n", success);
                 return false;
             }

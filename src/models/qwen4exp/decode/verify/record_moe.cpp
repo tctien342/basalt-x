@@ -311,11 +311,11 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             tp_allreduce_f32(v_.bo_, v_.bo_, n * (int) N, *v_.tp_sync_, cs);
         } catch (const std::exception& e) { err = "verify combine (tp2): " + std::string(e.what()); return false; }
     } else if (n <= comb_columns(l + 1) && l + 1 < b_ && !cvec().covers(l) && !steered(l) && dec_hc && K <= 16 && !wide_at(l) &&
-               !(v_.ucen_rows_d_ != nullptr && ucen_covers(l, N))) {
+               !(v_.ucen_rows_d_ != nullptr && ucen_covers(l, N)) && !gained(l)) {
         // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a
         // wide window keeps the kernel, whose work the read would repeat per token.  So does a max-thinking wide layer
         // (its picks a row are K = wide_k_, padded ones weighted 0): the read and flush_comb combine the model's K picks.
-        // A looped piece defers within its layers only (b_), and a loop op or a ucen projection reads the formed rows
+        // A looped piece defers within its layers only (b_), and a loop op, a ucen projection or a run's gain reads the formed rows
         comb_def = true;
     } else if (n > 1) {   // one launch for the window's rows
         try {
@@ -352,6 +352,9 @@ bool Verifier::WindowRecorder::layer_tail(int64_t l) {
         try {
             ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
         } catch (const std::exception& e) { err = "verify FFN: " + std::string(e.what()); return false; }
+    }
+    if (gained(l)) {
+        try { run_gain(l); } catch (const std::exception& e) { err = "verify FFN: " + std::string(e.what()); return false; }
     }
     if (l == g.n_layers - 1) {
         if (!fuse_head_gr) {

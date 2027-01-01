@@ -258,6 +258,8 @@ private:
     friend class Engine;
     bool has_ucen() const override;
     void set_ucen(bool enabled) override;
+    int runs_made() const override { return e_.g.runs_made; }
+    void set_runs(int runs, float scale) override;
     int rope_profile_count() const override { return basalt::kernels::rope_profile_count(); }
     int64_t rope_profile_context(int profile) const override { return basalt::kernels::rope_profile_context(profile); }
     void set_rope_profile(int profile) override;

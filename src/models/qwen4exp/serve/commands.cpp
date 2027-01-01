@@ -415,6 +415,7 @@ std::string Engine::info_words() {
     }
     return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") + (lora_pool_on_ ? "lora_lazy=1 " : "") +
            "loop=" + std::to_string(loop_depth) + " " + (loop_depth > 1 ? "loop_min=" + std::to_string(o.loop_all_depths ? 2 : loop_depth) + " " : "") +
+           (g.runs_made > 0 ? "runs=" + std::to_string(g.runs_made) + " " : "") +   // the repeated runs: a request may ask runs=1 .. made
            rope +
            // the slotless decision pass is on: decisions may come as BGEN <slot> with a number from --max-running up to 63
            (dec_ && o.decision_batch > 0 ? "decision_batch=" + std::to_string(dec_->n) + " " : "") +

@@ -70,6 +70,8 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         pick_trim_window(R, any_trim && pc == nullptr, true);
         prior_win_ = false;
         for (int s = 0; s < S; ++s) prior_win_ = prior_win_ || (slots_[(size_t) fs[s]]->prior != 0 && pc == nullptr && can_pick(R, true));
+        runs_win_ = false;
+        for (int s = 0; s < S; ++s) runs_win_ = runs_win_ || slots_[(size_t) fs[s]]->runs != 0;
         set_win_ = false;
         for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
         for (int s = 0; s < S; ++s) note_left_out(*slots_[(size_t) fs[s]], false, pc != nullptr);
@@ -173,6 +175,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             const int64_t pos = pos0[sg] + j;
             h_tok_[t] = tokens[t];
             if (ucen_rows_h_) ucen_rows_h_[t] = sf.ucen;
+            for (int r = 0; run_rows_h_ && r < ModelGeometry::kMaxRuns; ++r) run_rows_h_[t * ModelGeometry::kMaxRuns + r] = sf.run_gain(r);
             if (lora_rows_h_) lora_rows_h_[t] = sf.lora | piece_bits;
             if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) fs[sg];
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide || basalt::kernels::trim_ceiling(sf.adapt) > kTrimOwn;
@@ -212,6 +215,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     for (int t = R; t < Rb; ++t) {   // masked padding rows: valid token/pos for dense/MoE, slot -1 so GDN/QSA/PLE skip them
         h_tok_[t] = 0;
         if (ucen_rows_h_) ucen_rows_h_[t] = 0;
+        for (int r = 0; run_rows_h_ && r < ModelGeometry::kMaxRuns; ++r) run_rows_h_[t * ModelGeometry::kMaxRuns + r] = 1.0f;
         if (lora_rows_h_) lora_rows_h_[t] = 0;
         if (lora_slots_h_) lora_slots_h_[t] = 0;
         if (wide_rows_h_) wide_rows_h_[t] = 0;

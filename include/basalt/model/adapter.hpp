@@ -852,6 +852,11 @@ public:
     /// below 2.  A request's profile (`cvec_wanted`) carries the loop and `loop_profile_bits`, so a looped conversation is reused only by
     /// a request of as many passes.  A Refused error (the loop's device memory cannot be taken) ends just this request; the engine serves on.
     virtual Result set_loop(int passes) { (void) passes; return {}; }
+    /// Repeated runs (Agnes: layers 20 to 23 stand three times in the file): how many the model was made with, 0: it has none.  A request
+    /// may run fewer (`runs=`), 1 to made - 1; its cells are then another conversation's (the program's weight tag names the number).
+    virtual int runs_made() const { return 0; }
+    /// This slot's next rows run `runs` of them; 0: all.  `scale`: what each run kept writes is times this, 0: made / runs.
+    virtual void set_runs(int runs, float scale) { (void) runs; (void) scale; }
     /// The slot each loop session serves now (-1: free), empty without the loop.  `loop_release` (on a slot's session) takes them
     /// back from a slot that is not running: that slot's looped state is gone, its conversation must be dropped.
     virtual std::vector<int> loop_holders() const { return {}; }

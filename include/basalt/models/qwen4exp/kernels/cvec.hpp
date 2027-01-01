@@ -77,4 +77,9 @@ void ucen_project(float* bo, int64_t layer, int64_t rows, const uint8_t* row_fla
 /// The same over BF16 rows (the prompt path's writer rows): each row is read, projected in FP32 and rounded back to BF16.
 void ucen_project_bf16(uint16_t* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream);
 
+/// Repeated runs (core::ModelGeometry::runs_made): writer row t times gains[t * stride] (GPU-visible), or times `gain` for every row
+/// when `gains` is null.  A row times 1 is not touched; times 0 it is zero, so the layer's write adds nothing.
+void run_gain(float* bo, int64_t rows, int64_t width, const float* gains, int64_t stride, cudaStream_t stream);
+void run_gain_bf16(uint16_t* bo, int64_t rows, int64_t width, float gain, cudaStream_t stream);
+
 }  // namespace basalt::kernels

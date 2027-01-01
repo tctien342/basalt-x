@@ -421,7 +421,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
-    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expreads, req_expkeep.name())), basalt::core::written_mode(quality.written(), req_adaptk), req_pmode); }
+    uint32_t wtag_wanted() const override { return basalt::core::mode_tag(basalt::core::experts_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(req_lora, req_lora_w), req_packs), basalt::core::experts_name(req_experts, req_expreads, req_expkeep.name())), basalt::core::runs_name(req_runs, req_run_scale)), basalt::core::written_mode(quality.written(), req_adaptk), req_pmode); }
     uint32_t cvec_wanted() const override {
         if (const uint64_t a = adapter_wanted(); a != 0) return adapter_cvec(a);   // a model with upstream's adapters: the adapter is the profile
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
@@ -440,6 +440,7 @@ private:
         rt_.session().set_experts_kept(req_expkeep);
         (void) rt_.session().set_expert_set(req_experts, req_expreads);   // (there: asked for with the packs below)
         rt_.session().set_loop(rt_.session().has_loop() ? req_loop : 0);   // (bound by profile_bind: this only confirms)
+        rt_.session().set_runs(req_runs, req_run_scale);
         rt_.session().set_rope_profile(req_rope);
     }
     // ---- Looped-Qwen4: a looped slot holds a loop session (an extra pass's state) for each pass past its first, for as long as its

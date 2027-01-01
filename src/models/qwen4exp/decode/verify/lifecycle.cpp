@@ -197,7 +197,7 @@ Verifier::~Verifier() {
     }
     if (arena_) cudaFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, wide_rows_h_, mode_rows_h_, set_rows_h_, trim_rows_h_, prior_rows_h_, lora_rows_h_, lora_slots_h_};
+                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, run_rows_h_, wide_rows_h_, mode_rows_h_, set_rows_h_, trim_rows_h_, prior_rows_h_, lora_rows_h_, lora_slots_h_};
     for (void* h : hosts)
         if (h) cudaFreeHost(h);
 }
@@ -278,6 +278,19 @@ void Verifier::destroy_graphs(SoloGraphs& s) {
     for (auto& cls : s.exec_lw)
         for (auto& row : cls) kill(row);
     for (auto& row : s.commit) kill(row);
+}
+
+// The bound slot's solo graphs are all of one kind, with the repeated runs' gains or without: another kind captures them anew.
+void Verifier::pick_solo_runs() {
+    if (solo_runs_ == (ss_->runs != 0)) return;
+    solo_runs_ = ss_->runs != 0;
+    (void) cudaDeviceSynchronize();
+    auto drop = [](auto& row) { for (cudaGraphExec_t& e : row) { if (e) cudaGraphExecDestroy(e); e = nullptr; } };
+    drop(exec_);
+    drop(exec_nr_);
+    for (auto& cls : exec_lw_)
+        for (auto& row : cls) drop(row);
+    for (auto& row : commit_exec_) drop(row);
 }
 
 void Verifier::lora_drop_graphs() {
@@ -518,6 +531,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         return verify_detail::mapped(n, h, d, name, why);
     };
     bool ok = (!basalt::kernels::ucen_loaded() || mapped(T, (void**) &ucen_rows_h_, (void**) &ucen_rows_d_, "ucen", &err)) &&
+              (g.runs_made == 0 || mapped(T * ModelGeometry::kMaxRuns * 4, (void**) &run_rows_h_, (void**) &run_rows_d_, "runs", &err)) &&
               (wide_k_ <= 0 || mapped(T, (void**) &wide_rows_h_, (void**) &wide_rows_d_, "wide", &err)) &&
               mapped(T, (void**) &mode_rows_h_, (void**) &mode_rows_d_, "mode", &err) &&
               mapped(T, (void**) &prior_rows_h_, (void**) &prior_rows_d_, "prior", &err) &&

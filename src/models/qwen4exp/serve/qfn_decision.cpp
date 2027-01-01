@@ -46,7 +46,7 @@ bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, bool ca
         if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && r->lora_w.w == slot_state(b).lora_w.w &&
             (!r->cards || cards) && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
-    if (u.ple.packs != nullptr || u.experts != 0 || u.wide || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
+    if (u.ple.packs != nullptr || u.experts != 0 || u.wide || u.runs != 0 || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
     if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora, basalt::core::mode_tag(basalt::model::lora_weight_tag(u.lora, u.lora_w), cards ? 2 : 0)))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
@@ -305,6 +305,7 @@ void Engine::decision_view(basalt::core::SessionState& v, const basalt::core::Se
                            const basalt::model::LoraWeights& lora_w) {
     v = k == 0 ? ss : stages[k - 1]->ss;
     v.ucen = ucen;
+    v.runs = 0;   // (a decision or an embedding runs the whole model)
     v.rope_prof = 0;   // (the slotless pass reads with native RoPE: a nonzero profile never takes it)
     v.lora = lora;
     v.lora_w = lora_w;

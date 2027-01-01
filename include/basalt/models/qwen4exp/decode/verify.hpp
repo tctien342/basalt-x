@@ -653,7 +653,7 @@ private:
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
         return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) (lora_win_ & 7) << 59) | ((uint64_t) (lora_win_ >> 3) << 58) |
-               (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull) | (trim_win_ ? (1ull << 55) : 0ull) | (prior_win_ ? (1ull << 54) : 0ull) | (adapted_ ? 1ull : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56, one with adaptive K bit 55, one with a route prior bit 54)
+               (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull) | (trim_win_ ? (1ull << 55) : 0ull) | (prior_win_ ? (1ull << 54) : 0ull) | (runs_win_ ? (1ull << 53) : 0ull) | (adapted_ ? 1ull : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56, one with adaptive K bit 55, one with a route prior bit 54, one of fewer runs bit 53)
     }
     static int rows_of(uint64_t key) { return (int) (key >> 32 & 0xffff); }   ///< the row count in a key of bkey or of lkey_of(bkey): bits 32-47
     // an adapted window's own graphs and buffers (with a bank only)
@@ -930,6 +930,7 @@ private:
         cudaGraphExec_t exec[basalt::kernels::kVerifySegMaxT + 1] = {}, exec_nr[basalt::kernels::kVerifySegMaxT + 1] = {}, exec_lw[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {}, commit[2][kCommitBuckets] = {};
         bool stale[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_nr[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_lw[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {}, stale_commit[2][kCommitBuckets] = {};   // still pointed at an earlier session
         std::vector<uint8_t> in_place[2];   // in_place_
+        bool runs = false;                  // solo_runs_
         uint64_t bound = 0;   // when its session was last bound (bind_tick_)
     };
     static void destroy_graphs(SoloGraphs& s);
@@ -955,6 +956,12 @@ private:
 
     // mapped staging (host pointer, device alias)
     uint8_t* ucen_rows_h_ = nullptr;
+    float* run_rows_h_ = nullptr;      // per row: its slot's gain for each repeated run (kMaxRuns), mapped; null without them
+    float* run_rows_d_ = nullptr;
+    /// The window has a row of fewer runs (SessionState::runs): its graphs multiply the runs' writes by the row's gains.  A graph of its own
+    /// in a batch window's key; a slot's solo graphs are of one kind (solo_runs_) and captured again when it changes.
+    bool runs_win_ = false, solo_runs_ = false;
+    void pick_solo_runs();
     uint8_t* wide_rows_h_ = nullptr;   // per row: its slot thinks (set_wide), mapped
     uint8_t* wide_rows_d_ = nullptr;
     /// Rows without their light experts (kernels/route_mode.hpp): the window has a row whose slot asks for a quality mode or for adaptive K's faster (SessionState::quality,

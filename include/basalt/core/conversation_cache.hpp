@@ -13,6 +13,7 @@
 #include <atomic>
 #include <memory>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -58,6 +59,10 @@ inline uint32_t experts_tag(uint32_t wtag, uint64_t digest) {
         for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (8 * i)) & 0xFFu)) * 1099511628211ull;
     const uint32_t t = (uint32_t) (h ^ h >> 32);
     return t != 0 ? t : 1u;
+}
+/// What `experts_tag` takes for a request of fewer repeated runs (0: all of them, no name): its number, and the scale of a test's.
+inline uint64_t runs_name(int runs, float scale) {
+    return runs <= 0 ? 0 : 0x52554E5300000000ull ^ (uint64_t) runs << 40 ^ std::bit_cast<uint32_t>(scale);   // "RUNS"
 }
 /// Whether cells of tag `held` may go on in a request of tag `want`: the same weights, written in its mode or a better one, and read from copies
 /// only if it reads so itself.

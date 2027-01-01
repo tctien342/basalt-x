@@ -168,7 +168,7 @@ uint64_t Runtime::match_adapter(const std::string& words) {
 // key words.  `profile` -1: the line names none.  False: a key cannot be read (`why`).
 bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag, std::string& why) {
     bool ucen = false, pmode = false;
-    int rope = 0, loop = 0;
+    int rope = 0, loop = 0, runs = 0;
     int qmode = default_qmode, adaptk = 0, prior = 0;
     uint32_t lora = 0;
     basalt::model::LoraWeights lweights;
@@ -200,6 +200,7 @@ bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag,
         else if (std::strncmp(k, "expkeep=", 8) == 0) expkeep = basalt::model::ModelSession::ExpertsKept::parse(k + 8);
         else if (std::strncmp(k, "experts=", 8) == 0) experts = std::strtoull(k + 8, nullptr, 16);
         else if (std::strncmp(k, "expreads=0", 10) == 0) expreads = false;
+        else if (std::strncmp(k, "runs=", 5) == 0) runs = std::max(0, std::atoi(k + 5));
         else if (std::strncmp(k, "loop=", 5) == 0) loop = std::max(0, std::atoi(k + 5));
         else if (std::strncmp(k, "qmode=", 6) == 0) qmode = std::clamp(std::atoi(k + 6), 0, 2);
         else if (std::strncmp(k, "prior=", 6) == 0) prior = std::clamp(std::atoi(k + 6), 0, 3);
@@ -217,7 +218,11 @@ bool Runtime::match_profile(const char* words, int64_t& profile, uint32_t& wtag,
         return false;
     }
     if (!slot_session(0).has_quality_modes()) qmode = prior = 0;
-    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expreads, expkeep.name())), basalt::core::written_mode(QualityRows{.mode = qmode, .prior = prior}.written(), adaptk), pmode);
+    if (const int made = slot_session(0).runs_made(); runs > made) {
+        why = "runs: this model has not that many repeated runs";
+        return false;
+    } else if (runs == made) runs = 0;
+    const uint32_t want_wtag = basalt::core::mode_tag(basalt::core::experts_tag(basalt::core::experts_tag(basalt::model::ple_pack_tag(basalt::model::lora_weight_tag(lora, lweights), packs), basalt::core::experts_name(experts, expreads, expkeep.name())), basalt::core::runs_name(runs, 0)), basalt::core::written_mode(QualityRows{.mode = qmode, .prior = prior}.written(), adaptk), pmode);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     if (loop != 0 && slot_session(0).has_loop() && (loop = slot_session(0).loop_passes(loop)) == 0) {
         why = "loop: this engine does not run that number of passes";

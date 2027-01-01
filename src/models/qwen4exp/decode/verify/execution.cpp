@@ -183,6 +183,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     for (int t = 0; t < T; ++t) {
         h_tok_[t] = tokens[t];
         if (ucen_rows_h_) ucen_rows_h_[t] = ss_->ucen;
+        for (int r = 0; run_rows_h_ && r < ModelGeometry::kMaxRuns; ++r) run_rows_h_[t * ModelGeometry::kMaxRuns + r] = ss_->run_gain(r);
         if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
         if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) solo_slot_;
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || basalt::kernels::trim_ceiling(ss_->adapt) > basalt::kernels::kTrimOwn;
@@ -320,6 +321,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
                 kv_stream_reset(ss.qsa_states[ss.qsa_ord0 + j].map, cs_);
         }
     }
+    pick_solo_runs();
     // Make room before refresh_ar selects the variant. The loan can move experts out of VRAM.
     if (T == series_rows_ && !exec_[T] && !exec_nr_[T] && graph_room) {
         bool own = false;   // a slot with its own graphs (adapters, wide, modes, sets): captured at this width already

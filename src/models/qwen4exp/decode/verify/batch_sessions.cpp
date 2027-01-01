@@ -226,6 +226,7 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     for (int f = 0; f < 2; ++f)
         for (int k = 0; k < kCommitBuckets; ++k) cur.stale_commit[f][k] = stale_commit_[f][k];
     for (int f = 0; f < 2; ++f) cur.in_place[f] = std::move(in_place_[f]);
+    cur.runs = solo_runs_;
     cur.bound = ++bind_tick_;
     if (std::any_of(std::begin(cur.commit), std::end(cur.commit), [](const auto& row) { return std::any_of(std::begin(row), std::end(row), [](cudaGraphExec_t e) { return e != nullptr; }); }) ||
         std::any_of(std::begin(cur.exec), std::end(cur.exec), [](cudaGraphExec_t e) { return e != nullptr; }) ||
@@ -244,6 +245,7 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
         solo_sets_.erase(it);
     }
     for (int f = 0; f < 2; ++f) in_place_[f] = std::move(nx.in_place[f]);
+    solo_runs_ = nx.runs;
     std::copy(std::begin(nx.exec), std::end(nx.exec), std::begin(exec_));
     std::copy(std::begin(nx.exec_nr), std::end(nx.exec_nr), std::begin(exec_nr_));
     std::copy(&nx.exec_lw[0][0][0], &nx.exec_lw[0][0][0] + kLwClasses * 2 * (basalt::kernels::kVerifySegMaxT + 1), &exec_lw_[0][0][0]);

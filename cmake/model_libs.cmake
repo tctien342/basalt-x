@@ -35,6 +35,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/load/dense_i8.cpp
   src/models/qwen4exp/load/helpers.cpp
   src/models/qwen4exp/load/model.cpp
+  src/models/qwen4exp/load/repeats.cpp
   src/models/qwen4exp/load/layer_plan.cpp
   src/models/qwen4exp/load/weights.cpp
   src/models/qwen4exp/load/lora_read.cpp
@@ -228,6 +229,10 @@ if(BUILD_TESTING)
   target_link_libraries(qwen4exp_kv_batch_test PRIVATE warnings)
   basalt_cpu_test(NAME qwen4exp_kv_batch_test COMMAND qwen4exp_kv_batch_test)
   # auto-sized batch window row bounds (full-resident vs partial-resident cards, host only)
+  add_executable(qwen4exp_repeats_test tests/models/qwen4exp/load/repeats_test.cpp)
+  target_include_directories(qwen4exp_repeats_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(qwen4exp_repeats_test PRIVATE model_qwen4exp warnings)
+  basalt_cpu_test(NAME qwen4exp_repeats_test COMMAND qwen4exp_repeats_test)
   add_executable(qwen4exp_window_rows_test tests/models/qwen4exp/load/window_rows_test.cpp)
   target_include_directories(qwen4exp_window_rows_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_window_rows_test PRIVATE warnings)
