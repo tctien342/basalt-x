@@ -50,10 +50,8 @@ uint64_t Verifier::batch_graph_charge() const {
 // looped piece's room through it before any piece runs, so a refusal leaves every slot's state as the window found it.
 bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R, const LoopPiece* pc, std::string& err) {
     const int* const fs = flag_slots != nullptr ? flag_slots : slots;   // (a looped piece's rows carry the real slots' flags)
-    // a looped piece's rows also carry its hidden adapter: pass p's loop LoRA on the pieces of pass p, the coda's on the tail's
-    const uint32_t piece_bits = pc == nullptr ? 0u : pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
     uint32_t win_lora = 0;
-    for (int s = 0; s < S; ++s) win_lora |= (slots_[(size_t) fs[s]]->lora | piece_bits) & lora_layers_;
+    for (int s = 0; s < S; ++s) win_lora |= (slots_[(size_t) fs[s]]->lora | loop_seg_bits(pc, s)) & lora_layers_;
     lora_win_ = lora_classes(win_lora);
     {   // max thinking: a window with a thinking row is a wide window (a looped piece never is); the other rows keep the model's picks
         bool any_wide = false, all_wide = true;
@@ -142,8 +140,6 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         if ((adapter_of(slots[s]) >= 0) != adapted_) { err = "verify: a batch window of the base model's rows and an adapter's"; return false; }
     if (!batch_room(slots, flag_slots, S, R, pc, err) || !batch_room(slots, flag_slots, S, R, pc, err)) return false;
     if (!refresh_ar(err)) return false;
-    // (a looped piece's rows carry its hidden adapter: pass p's loop LoRA on the pieces of pass p, the coda's on the tail's)
-    const uint32_t piece_bits = pc == nullptr ? 0u : pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
     const int Rb = pc != nullptr ? R : batch_graph_rows(R);   // (a looped piece's graphs stay exact: no padded rows)
     if (!capture_batch(Rb, err, pc) || !capture_commit_batch(Rb, err, pc)) return false;
     room_refused_ = false;   // (whatever it took: from here on a failure is the window's own)
@@ -161,6 +157,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         const int n = lens != nullptr ? lens[sg] : 1;
         const SessionState& sx = *slots_[(size_t) slots[sg]];
         const SessionState& sf = *slots_[(size_t) fs[sg]];   // the flags' session: the real slot's
+        const uint32_t piece_bits = loop_seg_bits(pc, sg);
         int32_t prev[2] = {sx.ple_prev[0], sx.ple_prev[1]};
         h_qseg_[kQsaSegMaxRows + sg] = QsaSeg{slots[sg], r0, n, 0};
         int32_t* c = h_commitb_ + (size_t) slots[sg] * CB;   // the commit's rows, all kept until commit_slots says less

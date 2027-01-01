@@ -340,8 +340,8 @@ public:
     uint64_t loop_mem_bytes() const { return loop_bytes_; }
     void loop_unload() { loop_release(); }
     /// Looped FN: the hidden LoRA adapters' bits (lora.hpp row-mask bits) a looped window's rows carry on top of the real slot's: pass_bits[p - 1]
-    /// on the rows of pass p's pieces (p = 1..passes - 1, null or 0 = none), coda_bit on the tail's.  Call after set_loop; the plain pieces and
-    /// plain windows are untouched.  A bit that no layer module of this stage uses changes no window class.
+    /// on the rows of pass p's pieces (p = 1..passes - 1, null or 0 = none), coda_bit on the looped segments' rows in the tail.  Call after
+    /// set_loop; the plain pieces, a looped window's plain segments and plain windows are untouched.  A bit that no layer module of this stage uses changes no window class.
     void set_loop_adapters(const uint32_t* pass_bits, int n_passes, uint32_t coda_bit);
     /// A looped window (call on stage 0; it drives every stage through next_, piece by piece - see loop_window.cpp): rows / lens / S /
     /// tokens / pos / pool / user / out as run_slot_segs.  The first S_loop (1..S) segments are the looped ones, the rest plain: every
@@ -742,6 +742,8 @@ private:
     void lp_uncharge(uint64_t key);                      ///< UINT64_MAX: every one
     uint64_t lp_kept_ = 0;                               ///< see lp_drop_kept
     uint32_t loop_pass_bits_[8] = {}, loop_coda_bit_ = 0;   ///< set_loop_adapters
+    int loop_segs_ = 0;                                     ///< run_loop_segs: the looped segments of the window that runs (its first ones)
+    uint32_t loop_seg_bits(const LoopPiece* pc, int s) const;   ///< the hidden adapters' bits of segment s's rows in piece pc (null: none)
     struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
     bool loop_p1_ = false;                ///< --exp loop_p1 (commit_p1): no loop sessions; passes >= 1 on the real slots, their state writes undone
     float* loop_kv_save_ = nullptr;       ///< loop_p1: pass 0's raw K, V rows of this stage's core QSA layers ([qi - loop_q0_][K, V][max_t_][NKV * HD])

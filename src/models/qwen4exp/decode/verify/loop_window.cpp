@@ -238,6 +238,11 @@ void Verifier::set_loop_adapters(const uint32_t* pass_bits, int n_passes, uint32
     loop_coda_bit_ = coda_bit;
 }
 
+uint32_t Verifier::loop_seg_bits(const LoopPiece* pc, int s) const {
+    if (pc == nullptr || s >= loop_segs_) return 0;   // (a plain segment: the model's own layers, in the tail of a looped window too)
+    return pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
+}
+
 // ================================ THE RECORDER'S HOOKS ================================
 //
 // The loop ops act on the pending state (R_, bo_, inj2_) at a layer boundary and leave bo_ zero when they write R_, so the next
@@ -466,8 +471,10 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     loop_commit_pending_ = false;
     loop_commit_done_ = false;
     loop_runs_.clear();
-    for (Verifier* v : st)
+    for (Verifier* v : st) {
+        v->loop_segs_ = S_loop;
         if (v->ov_.on) v->ov_window_begin();
+    }
     // Every piece's graph room is taken before any piece runs: a refusal (the LoRA arena short) then leaves every slot's state
     // as the window found it (the pieces append their rows' K/V cells and indexer tails in place; plain rows share the window).
     for (const LoopPiece& pc : loop_plan_) {
