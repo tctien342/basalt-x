@@ -31,6 +31,9 @@ export function whosOf(run: Run, models: readonly Model[], from = 0): Who[] {
   return run.order.map((at, place) => { const c = run.columns[at]; return run.hidden ? { name: letter(from + place), level: "", hidden: true, place } : { name: aliasName(c.model, base), look: c.avatar || lookOf(looks, c.model), level: c.effort ? levelName(c.effort) : "", hidden: false, place, on: on[at] || undefined } })
 }
 
+/** What is said beside a name where one alias stands more than once: how much it thinks. "" for all others. */
+export const levelBeside = (who: Who, all: readonly Who[]): string => (!who.hidden && all.filter((w) => w.name === who.name).length > 1 ? who.level || "Usual" : "")
+
 /** What it does now. With the names hidden, reading and thinking are not told apart: an alias that never thinks would show itself. */
 export function Doing({ side, hidden, retries }: { side: Side; hidden: boolean; retries: number }) {
   const s = SAID[side.state], shy = hidden && !isOver(side.state) && side.state !== "paused" && side.state !== "waits" && side.state !== "checks"
@@ -50,7 +53,7 @@ export function Name({ who, size = 26 }: { who: Who; size?: number }) {
   )
 }
 
-const nameOf = (who: Who) => (who.hidden ? `Alias ${who.name}` : `${who.name}${who.level ? `, ${who.level}` : ""}`)
+export const nameOf = (who: Who) => (who.hidden ? `Alias ${who.name}` : `${who.name}${who.level ? `, ${who.level}` : ""}`)
 /** Said only where the columns differ in it: speeds and words of different models are not to be taken for those of one. */
 export const WrittenBy = ({ who }: { who: Who }) => (who.on ? <p className="truncate border-t border-line px-3 py-1.5 text-sm text-fg-2" title={who.on}>Written by {who.on}</p> : null)
 

@@ -16,7 +16,7 @@ import type { Width } from "@/features/chat/live-page"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
 import { AddAlias } from "./AddAlias"
 import { useArrange } from "./arrange"
-import { Column, Head, whosOf, type Who } from "./Column"
+import { Column, Head, levelBeside, nameOf, whosOf, type Who } from "./Column"
 import { Composer, Strip } from "./Composer"
 import { codeOf, EXAMPLES, isOpen, isOver, measuredOn, scaleOf, sideAt, tallyOf, withFile, type Run } from "./domain"
 import { Large, type At } from "./Large"
@@ -88,7 +88,7 @@ const HELD = "data-[held]:z-20 data-[held]:shadow-float"
 const PLACE = "grid place-items-center content-center gap-1.5 rounded-lg border border-dashed border-line-strong text-sm font-medium text-fg-3 transition-colors hover:border-ember hover:text-fg [&_svg]:size-5"
 
 function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
-  const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [opened, setLarge] = useState<{ column: number; round: number } | null>(null), [shares, setShares] = useState<{ run: Run; whos: Who[] } | null>(null), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
+  const models = useCompare((s) => s.models), [view, setView] = useState<View>("shown"), [width, setWidth] = useState<Width>(() => (matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop")), [opened, setLarge] = useState<{ column: number; round: number } | null>(null), [shares, setShares] = useState<Run | null>(null), [together, setTogether] = useState(false), [scrolls] = useState(createTogether), row = useRef<HTMLDivElement>(null)
   useNoGround()
   useEffect(() => { scrolls.turn(together) }, [scrolls, together])
   const whos = useMemo<Who[]>(() => whosOf(run, models ?? []), [models, run.order, run.hidden, run.columns])
@@ -116,7 +116,7 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
         {run.kind === "text" ? null : <ViewChoice kind={run.kind} value={view} onChange={setView} />}
         {run.kind === "html" && view === "shown" ? <WidthChoice value={width} onChange={setWidth} /> : null}
         <Button size="sm" className="ml-auto" aria-pressed={run.hidden} onClick={() => compare.hide(!run.hidden)}>{run.hidden ? <><IconEye />Show names</> : <><IconEyeOff />Hide names</>}</Button>
-        {over ? <Button size="sm" onClick={() => setShares({ run, whos })}><IconPhotoShare />Share your comparison</Button> : null}
+        {over ? <Button size="sm" onClick={() => setShares(run)}><IconPhotoShare />Share your comparison</Button> : null}
       </div>
       <Together value={scrolls}>
       <Covered value={!!large || !!shares}>
@@ -145,7 +145,7 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
       </Together>
       {line.said}
       {/* as it was when it was opened: an alias that comes meanwhile is not in it */}
-      {shares ? <Share run={shares.run} whos={shares.whos} width={width} onClose={() => setShares(null)} /> : null}
+      {shares ? <Share run={shares} width={width} onArrange={(order) => { if (run.id === shares.id) compare.arrange(order) }} onClose={() => setShares(null)} /> : null}
       {large === null ? null : <Large key={run.hidden ? run.order.join() : n} run={run} whos={whos} at={large} onAt={see} view={view} onView={setView} width={width} onWidth={setWidth} onMend={acts.mend} onClose={() => setLarge(null)} />}
     </>
   )
@@ -175,9 +175,9 @@ function Dots({ run, whos, row }: { run: Run; whos: Who[]; row: RefObject<HTMLDi
   }, [row])
   return (
     <div ref={box} {...line.hold} role="group" aria-label="Columns" className="flex shrink-0 gap-1 md:hidden">
-      {line.laid.map((column) => ({ column, i: run.order.indexOf(column) })).map(({ column, i }) => { const w = whos[i]; return (
-        <button key={column} data-item={column} data-grip="" type="button" title="Drag it to another place, or use the left and right arrow keys" aria-label={w.hidden ? `Alias ${w.name}` : w.name} aria-pressed={i === at} onClick={() => go(column, "smooth")} style={{ order: line.at(column) }}
-          className={cn("flex h-9 flex-1 touch-pan-y items-center justify-center border-b-2 bg-bg text-sm font-semibold select-none [-webkit-touch-callout:none] data-[held]:z-10 data-[held]:shadow-float", i === at ? "border-ember" : "border-line text-fg-3")}><IconGripVertical aria-hidden="true" className="-ml-1 size-3.5 shrink-0 text-fg-3" />{w.hidden ? w.name : <Avatar look={w.look} size={22} />}</button>
+      {line.laid.map((column) => ({ column, i: run.order.indexOf(column) })).map(({ column, i }) => { const w = whos[i], level = levelBeside(w, whos); return (
+        <button key={column} data-item={column} data-grip="" type="button" title="Drag it to another place, or use the left and right arrow keys" aria-label={nameOf(w)} aria-pressed={i === at} onClick={() => go(column, "smooth")} style={{ order: line.at(column) }}
+          className={cn("flex h-9 min-w-0 flex-1 touch-pan-y items-center justify-center border-b-2 bg-bg text-sm font-semibold select-none [-webkit-touch-callout:none] data-[held]:z-10 data-[held]:shadow-float", i === at ? "border-ember" : "border-line text-fg-3")}><IconGripVertical aria-hidden="true" className="-ml-1 size-3.5 shrink-0 text-fg-3" />{w.hidden ? w.name : <Avatar look={w.look} size={22} className="shrink-0" />}{level ? <span className="truncate pl-1 text-xs font-medium">{level}</span> : null}</button>
       ) })}
       {line.said}
     </div>

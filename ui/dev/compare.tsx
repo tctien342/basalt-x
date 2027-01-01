@@ -4,7 +4,8 @@
  * `places=2`: the engine has so many places, the others wait; `fail`: the second alias ends with an error; `cut`: the first one ends at its token limit; `endless`: the second page has a script that never ends;
  * `hide`: with hidden names; `long`: a long prompt; `queue=5`: so many more wait; `old=60`: a history; `paused`: by hand after a moment; `busy=share|pause`: a request comes after a moment; `limit=10`: percent of the engine's time, `rate=10`: tokens a second, `unable`: the engine cannot keep to one; `rests` with `go`: all rest after a moment; `anew`: the first answer was asked again;
  * `faulty`: some pages have an error at first, one of them to the end, one uses what the checker cannot try; `file`: a picture goes with it; `measured`: the speed is measured, `norate`: one answer has none; `misfit` with `faulty`: a part of each patch does not fit; `away`: the server is lost after a moment, for some seconds;
- * `other`: another model is in use once it was started, so an alias that is added is of that one;
+ * `same`: one alias again and again, each time it thinks another way;
+ * `other`: another model is in use once it was started, so an alias that is added is of that one (`other=NAME`: called so);
  * `grounds`: three own backgrounds are there, `gone`: the alias for them is not there any more, `poor`: what is written has faults that never go.
  */
 import { StrictMode } from "react"
@@ -24,7 +25,7 @@ document.documentElement.dataset.theme = theme
 localStorage.setItem("basalt.theme", theme)
 const NAMES = [["flash-base", "The model as it is."], ["flash-coder", "For work on code: short answers, low temperature."], ["flash-writer", "Vietnamese prose with an adapter of its own."], ["flash-uncen", "Answers without refusing."], ["flash-agent", "For agents with many tools."], ["flash-teacher", "Explains step by step."]]
 const kind = query.get("kind"), n = Number(query.get("n") ?? 0)
-if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, way: query.has("measured") ? "measured" : "all", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => ({ model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
+if (n || kind) localStorage.setItem("basalt.compare", JSON.stringify({ kind: kind ?? "text", times: Number(query.get("times")) || 1, way: query.has("measured") ? "measured" : "all", temperature: query.has("temp") ? Number(query.get("temp")) : null, picks: Array.from({ length: n || 2 }, (_, i) => (query.has("same") ? { model: NAMES[0][0], effort: ["medium", "none", "xhigh", "", "high", "low"][i % 6] } : { model: NAMES[i % NAMES.length][0], effort: i === 2 ? "none" : "" })) }))
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 const rest = (ms: number) => new Promise((r) => setTimeout(r, ms / speed))
 const WAS: Record<string, object> = { "flash-coder": { defaults: { reasoning_effort: "high", temperature: 0.2 }, adapters: [{ id: "coder-lora", strength: 1 }] }, "flash-writer": { defaults: { reasoning_effort: "high", temperature: 0.9, expert_mode: "auto-192" }, adapters: [{ id: "vietnamese-natural", strength: 0.8 }] } }
@@ -102,7 +103,7 @@ if (query.has("go")) {
   compare.write(query.has("long") ? Array(9).fill(EXAMPLES[compare.get().kind][0].prompt).join(" ") : EXAMPLES[compare.get().kind][0].prompt)
   const id = (await compare.start())!
   if (query.has("hide")) compare.hide(true)
-  if (query.has("other")) server.serve("agnes-3.1-pro")
+  if (query.has("other")) server.serve(query.get("other") || "agnes-3.1-pro")
   for (let i = 0; i < Number(query.get("queue") ?? 0); i++) { const k = (["html", "svg", "text"] as const)[i % 3]; server.add({ prompt: EXAMPLES[k][(i + 1) % 4].prompt, title: EXAMPLES[k][(i + 1) % 4].title, kind: k, instruction: NOTES[k], repeats: 1 + (i % 3), aliases: NAMES.slice(0, 2 + (i % 4)).map(([model]) => ({ model })), by: i === 1 ? { who: "agent", chat: "tea" } : undefined }) }
   if (!query.has("stay")) location.hash = `#/compare/${id}`
   if (query.has("anew")) soon(2500, () => server.cut(id, 0, "restart"))

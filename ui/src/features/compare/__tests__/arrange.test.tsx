@@ -94,6 +94,16 @@ test("a finger takes only the grip, a button in the head is a button, and a brow
   await drag(grip("base"), 5, 400, [5, 5], finger); await drop(400, 5, finger)
   expect(regions()).toEqual(["coder", "writer", "base"])
 })
+test("while it is held the browser neither selects text nor drags a selection of its own; before and after it may", async () => {
+  await open()
+  const taken = (type: string) => { const e = new Event(type, { bubbles: true, cancelable: true }); document.body.dispatchEvent(e); return e.defaultPrevented }, both = () => ["selectstart", "dragstart"].map(taken)
+  expect(both()).toEqual([false, false])
+  await pointer("pointerdown", grip("base"), 5)
+  expect(both()).toEqual([true, true])
+  await pointer("pointermove", window, 250); expect(both()).toEqual([true, true])
+  await drop(250)
+  expect([both(), regions()]).toEqual([[false, false], ["coder", "writer", "base"]])
+})
 test("in rows: down and up to the place it is over", async () => {
   const { c } = await open({ models: ["m-base", "m-coder", "m-writer", "m-agent"] })
   wraps = 2

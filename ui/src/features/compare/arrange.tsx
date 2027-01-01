@@ -71,7 +71,9 @@ export function useArrange(box: RefObject<HTMLElement | null>, order: readonly n
     const within = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high))
     /** With the pointer, but never out of the list: there it would be cut off, and would make more and more to scroll to. */
     const follow = () => {
-      const s = stands(), all = root.getBoundingClientRect(), right = Math.max(all.right, all.left + root.scrollWidth)   // columns may reach out of their grid
+      const s = stands(), all = root.getBoundingClientRect()
+      // columns may reach out of their grid; measured without what is dragged, which would make room for itself
+      const right = Math.max(all.right, ...itemsOf(root).map((el) => s.left + el.offsetLeft - lead.offsetLeft + el.offsetWidth))
       tx = within(x - Math.min(gx, s.width), all.left, right - s.width) - s.left
       ty = flat ? 0 : within(y - Math.min(gy, s.height), all.top, all.bottom - s.height) - s.top
       for (const el of mine) el.style.transform = `translate(${tx}px, ${ty}px)`
@@ -131,6 +133,8 @@ export function useArrange(box: RefObject<HTMLElement | null>, order: readonly n
     }
     stop.current = () => { off(); loose(); setDraft(null) }
     const mineOnly = (f: (p: globalThis.PointerEvent) => void) => (p: globalThis.PointerEvent) => { if (p.pointerId === pointerId) f(p) }
+    // Safari selects the text that is passed over, and at the next press begins to drag that selection itself: then no pointer event comes any more, and the thing would stay in the hand
+    for (const own of ["selectstart", "dragstart"]) window.addEventListener(own, (d) => d.preventDefault(), { capture: true, signal: ends.signal })
     window.addEventListener("pointermove", mineOnly((p) => {
       x = p.clientX; y = p.clientY
       if (!on) {

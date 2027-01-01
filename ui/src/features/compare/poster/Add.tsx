@@ -13,7 +13,7 @@ import type { Width } from "@/features/chat/live-page"
 import { modelLooks } from "@/features/chat/store"
 import { lookOf } from "@/lib/avatar"
 import { useNow } from "@/lib/useNow"
-import { whosOf } from "../Column"
+import { levelBeside, whosOf } from "../Column"
 import { codeOf, isOpen, MOST, sideAt, withFile, type Kind, type Run, type Side } from "../domain"
 import { dayOf } from "../Lists"
 import { picture } from "../pictures"
@@ -82,7 +82,7 @@ function Answers({ run, width, room, picks, onPicks }: { run: Run; width: Width;
     <>
       <ul className="grid grid-cols-2 gap-3 md:grid-cols-3">
         {whos.flatMap((w, place) => Array.from({ length: run.times }, (_, round) => {
-          const at = sideAt(run, place, round), side = withFile(run.sides[at]), on = picks.has(at), off = !side.text.trim() || (!on && full && ![...picks].some((k) => k % n === at % n)), name = `${w.hidden ? `Alias ${w.name}` : w.name}${run.times > 1 ? `, answer ${round + 1}` : ""}`
+          const at = sideAt(run, place, round), side = withFile(run.sides[at]), on = picks.has(at), off = !side.text.trim() || (!on && full && ![...picks].some((k) => k % n === at % n)), level = levelBeside(w, whos), name = `${w.hidden ? `Alias ${w.name}` : w.name}${level && `, ${level}`}${run.times > 1 ? `, answer ${round + 1}` : ""}`
           return (
             <li key={at}>
               <button type="button" aria-pressed={on} disabled={off} onClick={() => { const next = new Set(picks); if (on) next.delete(at); else next.add(at); onPicks(next) }} className={cn("flex w-full flex-col overflow-hidden rounded-md border text-left transition-colors disabled:opacity-50", on ? "border-ember" : "border-line enabled:hover:border-line-strong")}>

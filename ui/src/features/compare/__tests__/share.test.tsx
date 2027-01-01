@@ -30,9 +30,9 @@ mock.module("@/features/picture/PictureDialog", () => ({
     return <div data-file={file}>{above}</div>
   },
 }))
-const { Share } = await import("../poster/Share"), { whosOf } = await import("../Column")
+const { Share } = await import("../poster/Share")
 
-beforeEach(() => { localStorage.clear(); drawn.length = 0; posters.length = 0 })
+beforeEach(() => { localStorage.clear(); drawn.length = 0; posters.length = 0; arranged.length = 0 })
 afterEach(cleanup)
 const page = (x: string) => `<!doctype html><html><body>${x}</body></html>`, holds = (check: () => void) => waitFor(check, { timeout: 4000 })
 const s = server(), c = now = real.createCompare({ client: s.client, again: 5 })
@@ -48,7 +48,8 @@ async function run(prompt: string, models: string[], more: { kind?: "html" | "te
 const cats = await run("cats", ["m-base", "m-coder"]), dogs = await run("dogs", ["m-coder", "m-base"]), twice = await run("owls", ["m-base", "m-coder"], { times: 2 })
 await run("poem", ["m-base", "m-coder"], { kind: "text" })
 c.watch(cats.id)
-const show = (r: Run, width: Width = "desktop") => render(<TooltipProvider><Share run={r} whos={whosOf(r, c.get().models ?? [])} width={width} onClose={() => {}} /></TooltipProvider>)
+const arranged: number[][] = []
+const show = (r: Run, width: Width = "desktop") => render(<TooltipProvider><Share run={r} width={width} onArrange={(o) => arranged.push(o)} onClose={() => {}} /></TooltipProvider>)
 const press = (name: string | RegExp, of: { getByRole: typeof screen.getByRole } = screen) => fireEvent.click(of.getByRole("button", { name })), last = () => posters.at(-1)!
 
 test("each alias can be left out but one answer stays; one alone is a picture of its own; a choice draws nothing again", async () => {
@@ -102,4 +103,37 @@ test("one whose names are hidden here stays hidden among others, with a letter o
   await within(dialog).findByRole("button", { name: "Alias A" }); press("Alias A", within(dialog)); press("Add answer", within(dialog))
   await holds(() => expect(last().plates.map((p) => [p.name, p.colour === "", p.note, p.figures.length])).toContainEqual(["Alias A", true, "", 0]))
   expect(last().plates.slice(0, 2).map((p) => p.name)).toEqual(["base", "coder"])
+})
+const move = (name: RegExp, key: "ArrowLeft" | "ArrowRight") => fireEvent.keyDown(screen.getByRole("button", { name }), { key }), grips = () => screen.getAllByRole("button", { name: /^Move/ }).sort((a, b) => Number(a.closest<HTMLElement>("[data-item]")!.style.order) - Number(b.closest<HTMLElement>("[data-item]")!.style.order)).map((b) => b.getAttribute("aria-label")!.slice(5))
+test("another order: the page gets the same, the picture follows, and no answer is drawn again", async () => {
+  c.watch(cats.id); await settle(5)
+  show(cats)
+  await holds(() => expect(last().plates.map((p) => p.name)).toEqual(["base", "coder"]))
+  const before = drawn.length
+  move(/^Move base/, "ArrowRight")
+  await holds(() => expect(last().plates.map((p) => p.name)).toEqual(["coder", "base"]))
+  expect([arranged, grips(), drawn.length, screen.getByText("Moved to place 2 of 2") !== null]).toEqual([[[1, 0]], ["coder", "base"], before, true])
+})
+test("one of another comparison goes among them: here only, and the picture stays that of this comparison", async () => {
+  show(cats)
+  press("Add from another comparison"); await screen.findByRole("button", { name: "owls" }); press("owls")
+  const dialog = await screen.findByRole("dialog", { name: "Add from another comparison" })
+  fireEvent.click(await within(dialog).findByRole("button", { name: "base, answer 1" }))
+  press(/^Add answer/, within(dialog))
+  await holds(() => expect(last().plates.length).toBe(3))
+  expect(grips()).toEqual(["base, Usual", "coder, Usual", "base, Usual, from owls", "coder, Usual, from owls"])
+  move(/^Move base.*owls/, "ArrowLeft"); move(/^Move base.*owls/, "ArrowLeft")
+  await holds(() => expect(last().plates.map((p) => [p.name, p.apart])).toEqual([["base", "Other prompt: “owls”"], ["base", ""], ["coder", ""]]))
+  expect([arranged, last().prompt]).toEqual([[], "cats"])
+  press("Take out all of owls")
+  await holds(() => expect(last().plates.length).toBe(2))
+  expect(grips()).toEqual(["base", "coder"])
+})
+test("one alias several times is told apart by how much it thinks, here and over the columns", async () => {
+  c.choose({ kind: "html", times: 1, picks: ["medium", "none", ""].map((effort) => ({ model: "m-base", effort })) } as never); c.write("bees"); await c.start()
+  const { id, sides } = c.get().run!
+  sides.forEach((_, n) => { s.say(id, n, page(`bees${n}`)); s.end(id, n); s.check(id, n) }); await settle(5)
+  show(await c.read(id))
+  expect(grips()).toEqual(["base, Medium", "base, No thinking", "base, Usual"])
+  expect(screen.getByRole("button", { name: "base, No thinking" }).textContent).toBe("baseNo thinking")
 })

@@ -39,8 +39,9 @@ function only(all: (number | undefined)[]): number {
 /** All that was asked: answers to the same are alike. */
 const askedOf = (r: Run) => JSON.stringify([r.prompt.trim(), r.note.trim(), r.files.map((f) => [f.name, f.size])])
 
-export function saidOf(cards: Picked[]): Said {
-  const lead = cards[0].run, hidden = cards.map((c) => c.run.hidden || c.who.hidden), shy = hidden.some(Boolean), open = cards.filter((_, i) => !hidden[i]), sides = cards.map((c) => c.ats.map((at) => c.run.sides[at]))
+/** `lead`: the comparison whose picture it is; the others are held against it, wherever they stand. */
+export function saidOf(cards: Picked[], lead = cards[0].run): Said {
+  const hidden = cards.map((c) => c.run.hidden || c.who.hidden), shy = hidden.some(Boolean), open = cards.filter((_, i) => !hidden[i]), sides = cards.map((c) => c.ats.map((at) => c.run.sides[at]))
   const strange = cards.map((c) => askedOf(c.run) !== askedOf(lead)), alike = !strange.some(Boolean), fair = cards.length > 1 && alike && !shy
   const outs = cards.map(({ run }, i) => sides[i].map((s): Told => {
     const t = hidden[i] ? null : tokensOf(s), rate = s.speed?.rate
@@ -53,7 +54,7 @@ export function saidOf(cards: Picked[]): Said {
   const least = fair ? only(mean.map((m) => m?.mean)) : -1, fewest = least >= 0 && sides[least].every((s) => s.state === "done" && !s.cut && !s.faulty) ? least : -1
   const speedOf = (c: Picked) => (c.run.way === "measured" ? c.run.speeds[c.run.order[c.place]] ?? null : undefined), speeds = cards.map((c, i) => (hidden[i] ? undefined : speedOf(c))), timed = speeds.some((v) => v !== undefined)
   // speeds are alike only on the same cards, pack and release
-  const on = (c: Picked) => (c.run.measured ? measuredOn(c.run.measured) : ""), by = open.find((c) => c.run.way === "measured"), other = cards.map((c, i) => !!by && speeds[i] !== undefined && on(c) !== on(by))
+  const on = (c: Picked) => (c.run.measured ? measuredOn(c.run.measured) : ""), timers = open.filter((c) => c.run.way === "measured"), by = timers.find((c) => c.run === lead) ?? timers[0], other = cards.map((c, i) => !!by && speeds[i] !== undefined && on(c) !== on(by))
   const fastest = fair && timed && !wrote.some(Boolean) && !other.some(Boolean) && !cards.some((c) => c.run.measured?.mixed) ? only(speeds.map((v) => (v?.median == null ? undefined : -v.median))) : -1
   const counted = open.some((c) => c.run.sides.some((s) => s.figures.tokens !== undefined))
   return {
