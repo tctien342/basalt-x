@@ -780,13 +780,16 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
         return done
 
     try:
-        # the first prompt alone: its slot reads the state and checkpoints it; with `together` only until the queue has let it in (it may refuse it: Busy)
-        begun = threading.Event()
-        warm = pool.submit(call, plans[0][0][0], True)
-        warm.add_done_callback(lambda _: begun.set())
-        begun.wait()
-        if not together or warm.done():
-            warm.result()
+        warm = Future()
+        if together:          # on its way as soon as the queue has let it in (it may refuse it: Busy); the rest follow at once
+            begun = threading.Event()
+            warm = pool.submit(call, plans[0][0][0], True)
+            warm.add_done_callback(lambda _: begun.set())
+            begun.wait()
+            if warm.done():
+                warm.result()
+        else:                 # the first prompt alone: its slot reads the state and checkpoints it (the queue may refuse it: Busy)
+            warm.set_result(call(plans[0][0][0], True))
         futures = [start(p, t, warm if i == 0 else None) for i, (p, t) in enumerate(plans)]
         finished, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for f in finished:
