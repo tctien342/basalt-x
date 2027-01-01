@@ -198,30 +198,28 @@ bool Prefill::Run::Chunk::gdn_multi(const core::LayerView& v) {
     void* plane = plane_path ? m.gemm.i8_plane() : nullptr;
     float* const plane_sc = plane_path ? i8::plane_scales(plane, T, K) : nullptr;
     // each sequence's state on this layer: in its own session's rows (updated in place), or, for a sequence that starts from a stored root
-    // (SegGdn), copied from the root's rows into its scratch first, which the recurrence then updates (the root is never written;
-    // sequences of one root copy from the first one's scratch, before any recurrence of the layer has run)
-    std::vector<float*> states(run.segs.size());
-    for (size_t i = 0; i < run.segs.size(); ++i) {
-        const core::SessionState& si = *run.seg_ss[i];
-        const Prefill::SegGdn* gd = i < run.seg_gdn.size() && run.seg_gdn[i].from != nullptr ? &run.seg_gdn[i] : nullptr;
-        if (gd == nullptr) {
-            states[i] = si.gdn_state + (size_t) (gdn_index - si.gdn_ord0) * gdn_floats;
-            continue;
+    // (SegGdn), copied from the root's rows into the scratch first, which the recurrence then updates (the root is never written).  One
+    // stream runs the sequences in order, so they share the scratch; a root the next sequence has too waits in `base` meanwhile
+    const float* base_of = nullptr;
+    const auto from_root = [&](size_t i, const Prefill::SegGdn& gd) {
+        const size_t bytes = (size_t) gdn_floats * 4;
+        const float* const row = gd.from + (size_t) (gdn_index - run.seg_ss[i]->gdn_ord0) * gdn_floats;
+        const bool again = i + 1 < run.seg_gdn.size() && run.seg_gdn[i + 1].from == gd.from;
+        cudaError_t ce = cudaSuccess;
+        if (again && base_of != gd.from) {
+            ce = cudaMemcpyAsync(gd.base, row, bytes, cudaMemcpyDefault, (cudaStream_t) m.cs);
+            base_of = gd.from;
         }
-        size_t first = i;
-        for (size_t j = 0; j < i; ++j)
-            if (run.seg_gdn[j].from == gd->from) { first = j; break; }
-        const cudaError_t ce = first < i
-            ? cudaMemcpyAsync(gd->work, run.seg_gdn[first].work, (size_t) gdn_floats * 4, cudaMemcpyDeviceToDevice, (cudaStream_t) m.cs)
-            : cudaMemcpyAsync(gd->work, gd->from + (size_t) (gdn_index - si.gdn_ord0) * gdn_floats, (size_t) gdn_floats * 4,
-                              cudaMemcpyDefault, (cudaStream_t) m.cs);
-        if (ce != cudaSuccess) { err = std::string("prefill: the root's GDN state: ") + cudaGetErrorString(ce); return false; }
-        states[i] = gd->work;
-    }
+        if (ce == cudaSuccess) ce = cudaMemcpyAsync(gd.work, base_of == gd.from ? gd.base : row, bytes, cudaMemcpyDefault, (cudaStream_t) m.cs);
+        if (ce != cudaSuccess) err = std::string("prefill: the root's GDN state: ") + cudaGetErrorString(ce);
+        return ce == cudaSuccess;
+    };
     for (size_t i = 0; i < run.segs.size(); ++i) {
         const model::RowSegment& sg = run.segs[i];
         const int64_t r = sg.row0;
-        float* state = states[i];
+        const Prefill::SegGdn* gd = i < run.seg_gdn.size() && run.seg_gdn[i].from != nullptr ? &run.seg_gdn[i] : nullptr;
+        if (gd != nullptr && !from_root(i, *gd)) return false;
+        float* state = gd != nullptr ? gd->work : run.seg_ss[i]->gdn_state + (size_t) (gdn_index - run.seg_ss[i]->gdn_ord0) * gdn_floats;
         float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
         if (plane_path)
             gdn_recurrence_bf16(state, conv, m.qkv + r * C, (const float*) wc->data, m.gate + r * HV, m.beta + r * HV, m.z + r * ZV,

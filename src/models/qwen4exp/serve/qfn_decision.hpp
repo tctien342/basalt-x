@@ -37,14 +37,15 @@ struct DecisionRoot {
 };
 
 /// The device memory a decision pass runs on, per stage (the main card first): `n` pockets (a sequence's state without GDN rows: its K/V
-/// cells and indexer state for `cap` cells, its PLE history) and, per pocket, one layer of GDN scratch.  Made once at start; a pass restores
+/// cells and indexer state for `cap` cells, its PLE history) and one layer of GDN scratch that they share (Prefill::SegGdn).  Made once at start; a pass restores
 /// the roots into the pockets it uses and nothing is kept in them (they hold no lease of the shared pool: nothing to give back).
 struct DecisionKit {
+    static constexpr size_t kGdnRows = 2;
     struct Stage {
         int dev = 0;
         uint8_t* mem = nullptr;                          ///< the pockets' memory, `pocket_bytes` each
         uint64_t pocket_bytes = 0;
-        float* gdn_work = nullptr;                       ///< `n` x gdn_state_floats
+        float* gdn_work = nullptr;                       ///< kGdnRows x gdn_state_floats: the scratch, then the root's rows
         std::vector<basalt::core::SessionState> pocket;  ///< n
         std::vector<basalt::core::SessionState> view;    ///< n: the stage's solo session carrying the pocket (what the prompt path binds)
     };

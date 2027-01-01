@@ -143,7 +143,7 @@ bool Engine::decision_init(std::string& e) {
         const uint64_t emb_bytes = (uint64_t) kEmbedBlockRows * emb_row + emb_work;
         const uint64_t head_bytes = !last ? 0 : (uint64_t) kit->n * ((uint64_t) n_vocab * 4 + (uint64_t) basalt::kernels::kLogprobStride * 4 + 4) +
                                                 basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4 + emb_bytes;
-        const uint64_t want = sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4 + head_bytes;
+        const uint64_t want = sk.pocket_bytes * (uint64_t) kit->n + DecisionKit::kGdnRows * floats * 4 + head_bytes;
         // the pockets are tens of MiB: a card that cannot spare them with room left says so, and decisions keep the serial path
         if (want + (64ull << 20) > free_b) {
             e = "CUDA" + std::to_string(sk.dev) + " has " + std::to_string(free_b >> 20) + " MiB free, the pockets want " +
@@ -152,14 +152,14 @@ bool Engine::decision_init(std::string& e) {
             return false;
         }
         if (cudaMalloc((void**) &sk.mem, sk.pocket_bytes * (size_t) kit->n) != cudaSuccess ||
-            cudaMalloc((void**) &sk.gdn_work, (size_t) kit->n * floats * 4) != cudaSuccess) {
+            cudaMalloc((void**) &sk.gdn_work, DecisionKit::kGdnRows * floats * 4) != cudaSuccess) {
             e = std::string("CUDA") + std::to_string(sk.dev) + ": " + cudaGetErrorString(cudaGetLastError());
             (void) cudaGetLastError();
             decision_release(*kit);
             return false;
         }
         (void) cudaMemset(sk.mem, 0, sk.pocket_bytes * (size_t) kit->n);
-        (void) cudaMemset(sk.gdn_work, 0, (size_t) kit->n * floats * 4);
+        (void) cudaMemset(sk.gdn_work, 0, DecisionKit::kGdnRows * floats * 4);
         sk.pocket.resize((size_t) kit->n);
         sk.view.resize((size_t) kit->n);
         for (int i = 0; i < kit->n; ++i) {
@@ -189,12 +189,12 @@ bool Engine::decision_init(std::string& e) {
                 return false;
             }
         }
-        kit->bytes += (uint64_t) kit->n * (sk.pocket_bytes + floats * 4) + head_bytes;
+        kit->bytes += want;
         size_t free_after = 0;
         (void) basalt::core::gpu_mem_info(&free_after, &total_b);
         basalt::log::info("basalt serve", "decision pockets CUDA%d: %d x %.2f MiB (cells, indexer, PLE history) + %d x %.2f MiB GDN scratch + %.2f MiB head = %.1f MiB; free %zu -> %zu MiB",
-                          sk.dev, kit->n, (double) sk.pocket_bytes / 1048576.0, kit->n, (double) floats * 4 / 1048576.0, (double) head_bytes / 1048576.0,
-                          (double) (sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4 + head_bytes) / 1048576.0, free_b >> 20, free_after >> 20);
+                          sk.dev, kit->n, (double) sk.pocket_bytes / 1048576.0, (int) DecisionKit::kGdnRows, (double) floats * 4 / 1048576.0, (double) head_bytes / 1048576.0,
+                          (double) want / 1048576.0, free_b >> 20, free_after >> 20);
     }
     basalt::log::info("basalt serve", "decision pockets: %d x %lld cells on %zu card(s), %.1f MiB of VRAM (GDN state: one layer of scratch each)",
                       kit->n, (long long) kit->cap, n_stages, (double) kit->bytes / 1048576.0);
@@ -425,7 +425,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
             decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora, pass_lora_w, pass_runs);
             views.push_back(&sk.view[i]);
             gdn.push_back({reads[i].root != nullptr ? reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)) : emb_gdn0_,
-                           sk.gdn_work + i * floats});
+                           sk.gdn_work, sk.gdn_work + floats});
         }
         basalt::prefill::Prefill& pf = k == 0 ? sp : stages[k - 1]->sp;
         pf.set_session(sk.view[0]);

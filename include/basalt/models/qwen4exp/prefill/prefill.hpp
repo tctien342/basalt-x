@@ -297,10 +297,12 @@ public:
     /// the single-sequence path, unchanged.
     /// `gdn[i]` (optional, same length as `rows`): a sequence that starts from a stored root has no GDN rows of its own: `from` is
     /// the root's rows on this stage (laid out as the session's `gdn_state`: row `ordinal - gdn_ord0`; host memory or device
-    /// memory), `work` one layer's scratch (`gdn_state_floats`) the recurrence runs on after the layer's rows are copied into it.
+    /// memory), `work` one layer's scratch (`gdn_state_floats`) the recurrence runs on after the layer's rows are copied into it,
+    /// `base` another that keeps the root's rows for the next sequence of the same root.  All the sequences of a run may share both.
     struct SegGdn {
         const float* from = nullptr;
         float* work = nullptr;
+        float* base = nullptr;
     };
     void set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions, std::vector<SegGdn> gdn = {});
     /// The bound session's running state after the rows before position `pos`, copied to host bytes while a run goes on past it:
