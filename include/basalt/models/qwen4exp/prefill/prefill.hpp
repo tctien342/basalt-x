@@ -299,10 +299,12 @@ public:
     /// the root's rows on this stage (laid out as the session's `gdn_state`: row `ordinal - gdn_ord0`; host memory or device
     /// memory), `work` one layer's scratch (`gdn_state_floats`) the recurrence runs on after the layer's rows are copied into it,
     /// `base` another that keeps the root's rows for the next sequence of the same root.  All the sequences of a run may share both.
+    /// `to` (optional, laid out as `from`, which it may be): where the rows go after the sequence's; there once the stage's stream has ended.
     struct SegGdn {
         const float* from = nullptr;
         float* work = nullptr;
         float* base = nullptr;
+        float* to = nullptr;
     };
     void set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions, std::vector<SegGdn> gdn = {});
     /// The bound session's running state after the rows before position `pos`, copied to host bytes while a run goes on past it:

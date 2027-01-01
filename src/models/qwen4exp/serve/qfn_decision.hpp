@@ -41,16 +41,19 @@ struct DecisionRoot {
 /// the roots into the pockets it uses and nothing is kept in them (they hold no lease of the shared pool: nothing to give back).
 struct DecisionKit {
     static constexpr size_t kGdnRows = 2;
+    static constexpr int64_t kLongCells = 4096;
     struct Stage {
         int dev = 0;
         uint8_t* mem = nullptr;                          ///< the pockets' memory, `pocket_bytes` each
         uint64_t pocket_bytes = 0;
         float* gdn_work = nullptr;                       ///< kGdnRows x gdn_state_floats: the scratch, then the root's rows
         std::vector<basalt::core::SessionState> pocket;  ///< n
+        basalt::core::SessionState long_pocket;          ///< `long_cap` cells over the same `mem`: for a prompt that fits no pocket, alone in its pass
         std::vector<basalt::core::SessionState> view;    ///< n: the stage's solo session carrying the pocket (what the prompt path binds)
     };
     int n = 0;
     int64_t cap = 0;
+    int64_t long_cap = 0;                                ///< `cap` when the memory holds no longer one
     std::vector<Stage> stage;
     /// The head of the pass, on the last stage's card: the logits of each sequence's last row (device, `n` x n_vocab), the pick's and
     /// the row's logsumexp from kernels::row_logprobs (`lp`, kLogprobStride floats a row; `picks` are zeros: the pass's pick is the
@@ -78,6 +81,7 @@ struct DecisionRead {
     int64_t n = 0;
     bool cards = false;   ///< performance mode (Prefill::set_decision_moe); one for the pass
     bool copies = false;  ///< an EMB text's performance mode (Engine::CopiesRead); one for the pass
+    DecisionRoot* keep = nullptr;   ///< the state after the prompt goes there (it may be `root`; without one the read starts empty, and its GDN rows are zeros)
 };
 
 /// What a pass found for a decision: its greedy pick (the likeliest id of the prompt's last row, ties to the lower id), the pick's log

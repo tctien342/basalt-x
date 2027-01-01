@@ -29,6 +29,10 @@ DecisionRoot::~DecisionRoot() {
 // The roots kept at most: the system prompts of the arms a server runs are a handful; the least recently used goes first.
 static constexpr size_t kMaxRoots = 8;
 
+static uint64_t key_of(const int32_t* ids, int64_t n, bool ucen, uint32_t lora, const basalt::model::LoraWeights& lora_w, int runs, bool cards) {
+    return root_key(ids, n, ucen, lora, basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::lora_weight_tag(lora, lora_w), basalt::core::runs_name(runs, 0)), cards ? 2 : 0));
+}
+
 // The running state `rs` as one blob: the head, then the regions of every card in the order slot_running_state lists them.  The blob is the
 // whole state (rs.bytes()); running_copy_out takes its start and puts the regions after the head itself.
 bool Engine::running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e) {
@@ -47,7 +51,7 @@ bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, bool ca
             (!r->cards || cards) && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
     if (u.ple.packs != nullptr || u.experts != 0 || u.wide || u.run_scale != g.run_scale(u.runs) || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
-    if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora, basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::lora_weight_tag(u.lora, u.lora_w), basalt::core::runs_name(u.runs, 0)), cards ? 2 : 0)))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
+    if (!dec_seen_.again(key_of(ids, n, u.ucen, u.lora, u.lora_w, u.runs, cards))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
     root->ucen = u.ucen;
@@ -64,14 +68,7 @@ bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, bool ca
         if (pics != 0) return true;
     }
     if (!running_blob(rs, root->blob, e)) return false;
-    // each stage's sizes and where they sit
-    for (size_t k = 0; k < snapshot_stages(); ++k) {
-        const basalt::core::SessionState& shard = stage_state(k, b);
-        basalt::core::ConversationStateSizes z;
-        if (!basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
-        root->sizes.push_back({z.gdn, shard.ple_hist ? z.ple : 0, z.tail, z.dead, z.block_pos, shard.qsa_alloc});
-    }
-    root->layout = root_layout(rs.head.size(), root->sizes);
+    if (!decision_layout(b, *root, e)) return false;
     if (root->layout.total != root->blob.size()) {
         e = "decision root: the running state's bytes do not add up";
         return false;
@@ -80,31 +77,59 @@ bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, bool ca
     if (!slot_save_cells(b, root->kv, n, e)) return false;
     root->pinned = cudaHostRegister(root->blob.data(), root->blob.size(), cudaHostRegisterPortable) == cudaSuccess;
     if (!root->pinned) (void) cudaGetLastError();
+    decision_store(std::move(root));
+    return true;
+}
+
+// each stage's sizes in a root made from slot `b`'s state, or for one like it, and where they sit
+bool Engine::decision_layout(int b, DecisionRoot& root, std::string& e) {
+    for (size_t k = 0; k < snapshot_stages(); ++k) {
+        const basalt::core::SessionState& shard = stage_state(k, b);
+        basalt::core::ConversationStateSizes z;
+        if (!basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
+        root.sizes.push_back({z.gdn, shard.ple_hist ? z.ple : 0, z.tail, z.dead, z.block_pos, shard.qsa_alloc});
+    }
+    root.layout = root_layout(kHeadBytes, root.sizes);
+    return true;
+}
+
+void Engine::decision_store(std::unique_ptr<DecisionRoot> root) {
     root->stamp = ++dec_clock_;
     if (dec_roots_.size() >= kMaxRoots) {
         std::vector<uint64_t> stamps;
         for (const std::unique_ptr<DecisionRoot>& r : dec_roots_) stamps.push_back(r->stamp);
         dec_roots_.erase(dec_roots_.begin() + (std::ptrdiff_t) lru_victim(stamps));
     }
-    basalt::log::info("basalt serve", "decision root: %lld tokens kept (%.1f MiB running state, %.2f MiB cells)", (long long) n,
+    basalt::log::info("basalt serve", "decision root: %lld tokens kept (%.1f MiB running state, %.2f MiB cells)", (long long) root->ids.size(),
                       (double) root->blob.size() / 1048576.0, (double) std::accumulate(root->kv.begin(), root->kv.end(), (size_t) 0,
                                                                                          [](size_t a, const basalt::core::ConversationKv& k) { return a + k.bytes(); }) / 1048576.0);
     dec_roots_.push_back(std::move(root));
-    return true;
 }
 
-// The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings and as many runs, or null.
+// The longest state kept of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings and as many runs, or
+// null: the prefix's (a stored root, or the one read last), or the prompt's own, read in part (decision_grow).
 const DecisionRoot* Engine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
                                               const float* lora_w, bool cards, int runs) const {
     basalt::model::LoraWeights want;
     if (lora_w != nullptr)
         for (int i = 0; i < basalt::model::kLoraAdapters; ++i) want.w[(size_t) i] = lora_w[i];
-    for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->read_with(ucen, lora, want.w, runs) && (!r->cards || cards) && root_fits(r->ids, ids, n, mark)) {
-            r->stamp = ++dec_clock_;
-            return r.get();
-        }
-    return nullptr;
+    const DecisionRoot* best = nullptr;
+    const auto look = [&](const DecisionRoot* r, int64_t at) {
+        if (r != nullptr && r->read_with(ucen, lora, want.w, runs) && (!r->cards || cards) && root_fits(r->ids, ids, n, at) &&
+            (best == nullptr || r->ids.size() > best->ids.size())) best = r;
+    };
+    for (const std::unique_ptr<DecisionRoot>& r : dec_roots_) look(r.get(), mark);
+    look(dec_new_.get(), mark);
+    if (dec_part_ != nullptr) look(dec_part_.get(), (int64_t) dec_part_->ids.size());
+    if (best != nullptr) best->stamp = ++dec_clock_;
+    return best;
+}
+
+// A prompt was read on from `r`: the shared prefix read last is stored the second time that happens (RootSeen), a prompt's own part is done with.
+void Engine::decision_used(const DecisionRoot* r) {
+    if (r == dec_part_.get()) dec_part_.reset();
+    else if (r == dec_new_.get() && dec_seen_.again(key_of(r->ids.data(), (int64_t) r->ids.size(), r->ucen, r->lora, r->lora_w, r->runs, r->cards)))
+        decision_store(std::move(dec_new_));
 }
 
 
@@ -196,10 +221,29 @@ bool Engine::decision_init(std::string& e) {
                           sk.dev, kit->n, (double) sk.pocket_bytes / 1048576.0, (int) DecisionKit::kGdnRows, (double) floats * 4 / 1048576.0, (double) head_bytes / 1048576.0,
                           (double) want / 1048576.0, free_b >> 20, free_after >> 20);
     }
-    basalt::log::info("basalt serve", "decision pockets: %d x %lld cells on %zu card(s), %.1f MiB of VRAM (GDN state: one layer of scratch each)",
-                      kit->n, (long long) kit->cap, n_stages, (double) kit->bytes / 1048576.0);
+    decision_long_pocket(*kit);
+    basalt::log::info("basalt serve", "decision pockets: %d x %lld cells or 1 x %lld on %zu card(s), %.1f MiB of VRAM (GDN state: one layer of scratch)",
+                      kit->n, (long long) kit->cap, (long long) kit->long_cap, n_stages, (double) kit->bytes / 1048576.0);
     dec_ = std::move(kit);
     return true;
+}
+
+// The pockets' memory as one pocket of more cells, as many as it holds.  A pass has the one or the others, and keeps nothing in them.
+void Engine::decision_long_pocket(DecisionKit& kit) {
+    const auto bytes = [&](const DecisionKit::Stage& sk, int64_t cells) {
+        return basalt::core::slot_state_bytes(g, cells, sk.pocket[0].layer_lo, sk.pocket[0].layer_hi, false);
+    };
+    kit.long_cap = DecisionKit::kLongCells;
+    for (const DecisionKit::Stage& sk : kit.stage)
+        while (kit.long_cap > kit.cap && bytes(sk, kit.long_cap) > sk.pocket_bytes * (uint64_t) kit.n) kit.long_cap -= 256;
+    for (size_t k = 0; k < kit.stage.size() && kit.long_cap > kit.cap; ++k) {
+        DecisionKit::Stage& sk = kit.stage[k];
+        const basalt::core::OnDevice on(sk.dev);
+        std::string e;
+        if (basalt::core::slot_state_init(g, kit.long_cap, K, sk.mem, sk.long_pocket, sk.pocket[0].layer_lo, sk.pocket[0].layer_hi, {}, nullptr, false, false) == 0 ||
+            !decision_pocket_ok(sk.long_pocket, e)) kit.long_cap = 0;
+    }
+    kit.long_cap = std::max(kit.long_cap, kit.cap);
 }
 
 // whole in VRAM as plain cells: a state that streams from the pool, rotates or grows is not one the pass reads
@@ -220,6 +264,8 @@ void Engine::decision_release(DecisionKit& kit) {
     for (DecisionKit::Stage& sk : kit.stage) {
         const basalt::core::OnDevice on(sk.dev);
         (void) cudaDeviceSynchronize();
+        sk.pocket.push_back(sk.long_pocket);
+        sk.long_pocket = {};
         for (basalt::core::SessionState& p : sk.pocket) {
             if (p.qsa_states == nullptr) continue;
             basalt::core::session_release(p);
@@ -256,14 +302,14 @@ void Engine::decision_free() {
     decision_release(*dec_);
     dec_.reset();
     dec_roots_.clear();
+    dec_new_.reset();
+    dec_part_.reset();
 }
 
-// Pocket i of stage k takes the root's state: the PLE history, the indexer's tail, dead key and block positions from the root's bytes, the K/V
-// cells and pooled keys from the root's cells, or from pocket `copy_from` (which took them already) by one device copy.
-bool Engine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e) {
-    DecisionKit::Stage& sk = dec_->stage[k];
-    const basalt::core::OnDevice on(sk.dev);
-    basalt::core::SessionState& p = sk.pocket[(size_t) i];
+// Pocket `p` of stage k takes the root's state: the PLE history, the indexer's tail, dead key and block positions from the root's bytes, the K/V
+// cells and pooled keys from the root's cells, or from the pocket `from` (which took them already) by one device copy.
+bool Engine::decision_restore(const DecisionRoot& r, size_t k, basalt::core::SessionState& p, const basalt::core::SessionState* from, std::string& e) {
+    const basalt::core::OnDevice on(dec_->stage[k].dev);
     const RootStageSizes& z = r.sizes[k];
     const uint8_t* blob = r.blob.data();
     const int64_t root_len = (int64_t) r.ids.size();
@@ -284,8 +330,8 @@ bool Engine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_f
             return false;
         }
         if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "decision pocket: the state copies"; return false; }   // (the host bytes are read)
-        if (copy_from >= 0) {
-            if (!basalt::core::conversation_kv_copy(sk.pocket[(size_t) copy_from].qsa_states[p.qsa_ord0 + j], st, g, root_len, true, e)) return false;
+        if (from != nullptr) {
+            if (!basalt::core::conversation_kv_copy(from->qsa_states[p.qsa_ord0 + j], st, g, root_len, true, e)) return false;
         } else if (!basalt::core::conversation_kv_restore(r.kv[kv_at + (size_t) j], st, g, root_len, true, e)) {
             return false;
         }
@@ -297,6 +343,30 @@ bool Engine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_f
         }
     }
     if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "decision pocket: the restore did not finish"; return false; }
+    return true;
+}
+
+// The other way: pocket `p` of stage k after a read, whose prompt's `n` tokens it holds, into the root.  Its GDN rows went there layer by layer
+// (Prefill::SegGdn::to) and are there once the card is idle.
+bool Engine::decision_keep(DecisionRoot& r, size_t k, const basalt::core::SessionState& p, int64_t n, std::string& e) {
+    const basalt::core::OnDevice on(dec_->stage[k].dev);
+    const RootStageSizes& z = r.sizes[k];
+    uint8_t* blob = r.blob.data();
+    bool ok = cudaDeviceSynchronize() == cudaSuccess;
+    const auto out = [&](size_t at, const void* from, size_t bytes) {
+        ok = ok && (bytes == 0 || cudaMemcpyAsync(blob + at, from, bytes, cudaMemcpyDeviceToHost, nullptr) == cudaSuccess);
+    };
+    if (z.ple > 0) out(r.layout.ple_at(k, r.sizes), p.ple_hist, z.ple);
+    size_t kv_at = 0;
+    for (size_t q = 0; q < k; ++q) kv_at += (size_t) r.sizes[q].qsa_layers;
+    for (int64_t j = 0; j < p.qsa_alloc; ++j) {
+        const basalt::core::QsaState& st = p.qsa_states[p.qsa_ord0 + j];
+        out(r.layout.tail_at(k, j, r.sizes), st.idx_tail, z.tail);
+        out(r.layout.dead_at(k, j, r.sizes), st.idx_dead, z.dead);
+        out(r.layout.pos_at(k, j, r.sizes), st.idx_block_pos, z.block_pos);
+        if (!basalt::core::conversation_kv_save(r.kv[kv_at + (size_t) j], st, g, n, true, e)) return false;
+    }
+    if (!ok || cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "decision pocket: the state did not come back"; return false; }
     return true;
 }
 
@@ -350,11 +420,14 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     int64_t total = 0;
     for (const DecisionRead& d : reads) total += d.n - (d.root == nullptr ? 0 : (int64_t) d.root->ids.size());
     if (total > (det_moe ? decision_rows() : embed_rows())) { e = "decision pass: the rows do not fit one chunk"; return false; }
-    // a read with no root (EMB) starts from an empty sequence: base weights, the engine's zero state (decision_zero), PLE window -1 -1
-    const bool pass_ucen = reads[0].root != nullptr && reads[0].root->ucen;
-    const uint32_t pass_lora = reads[0].root != nullptr ? reads[0].root->lora : 0;
-    const basalt::model::LoraWeights pass_lora_w = reads[0].root != nullptr ? reads[0].root->lora_w : basalt::model::LoraWeights{};
-    const int pass_runs = reads[0].root != nullptr ? reads[0].root->runs : 0;   // (an EMB text runs the whole model)
+    // a read with no root starts from an empty sequence: the engine's zero state (decision_zero), PLE window -1 -1; an EMB text with the base weights
+    const DecisionRoot* const as = reads[0].root != nullptr ? reads[0].root : reads[0].keep;
+    const bool pass_ucen = as != nullptr && as->ucen;
+    const uint32_t pass_lora = as != nullptr ? as->lora : 0;
+    const basalt::model::LoraWeights pass_lora_w = as != nullptr ? as->lora_w : basalt::model::LoraWeights{};
+    const int pass_runs = as != nullptr ? as->runs : 0;   // (an EMB text runs the whole model)
+    const bool alone = n == 1 && reads[0].n > dec_->cap;   // in the one long pocket
+    const auto pocket = [&](DecisionKit::Stage& sk, size_t i) -> basalt::core::SessionState& { return alone ? sk.long_pocket : sk.pocket[i]; };
     for (const DecisionRead& d : reads) {
         if ((d.root == nullptr) != (reads[0].root == nullptr)) { e = "decision pass: rooted and root-less reads do not mix"; return false; }
         if (d.root != nullptr && !d.root->read_with(pass_ucen, pass_lora, pass_lora_w.w, pass_runs)) {
@@ -362,7 +435,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
             return false;
         }
         const int64_t root_len = d.root == nullptr ? 0 : (int64_t) d.root->ids.size();
-        if (!pocket_fits(root_len, d.n, dec_->cap) || (d.root != nullptr && !root_fits(d.root->ids, d.ids, d.n, root_len))) {
+        if (!pocket_fits(root_len, d.n, alone ? dec_->long_cap : dec_->cap) || (d.root != nullptr && !root_fits(d.root->ids, d.ids, d.n, root_len))) {
             e = "decision pass: a prompt does not fit its pocket or its root";
             return false;
         }
@@ -411,10 +484,11 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     // the pockets take their roots: the first of each root from its cells, the others by a device copy from it
     for (size_t k = 0; k < dec_->stage.size(); ++k)
         for (size_t i = 0; i < n; ++i) {
-            int from = -1;
-            for (size_t j = 0; j < i; ++j)
-                if (reads[j].root == reads[i].root) { from = (int) j; break; }
-            if (!(reads[i].root != nullptr ? decision_restore(*reads[i].root, k, (int) i, from, e) : decision_zero(k, (int) i, e))) return false;
+            const basalt::core::SessionState* from = nullptr;
+            for (size_t j = 0; j < i && from == nullptr; ++j)
+                if (reads[j].root == reads[i].root) from = &pocket(dec_->stage[k], j);
+            basalt::core::SessionState& p = pocket(dec_->stage[k], i);
+            if (!(reads[i].root != nullptr ? decision_restore(*reads[i].root, k, p, from, e) : decision_zero(k, p, e))) return false;
         }
     const uint64_t floats = basalt::core::gdn_layer_floats(g);
     for (size_t k = 0; k < dec_->stage.size(); ++k) {
@@ -422,10 +496,11 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         std::vector<basalt::core::SessionState*> views;
         std::vector<basalt::prefill::Prefill::SegGdn> gdn;
         for (size_t i = 0; i < n; ++i) {
-            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora, pass_lora_w, pass_runs);
+            decision_view(sk.view[i], pocket(sk, i), k, rows[i].prev, pass_ucen, pass_lora, pass_lora_w, pass_runs);
             views.push_back(&sk.view[i]);
-            gdn.push_back({reads[i].root != nullptr ? reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)) : emb_gdn0_,
-                           sk.gdn_work, sk.gdn_work + floats});
+            const DecisionRoot* const r = reads[i].root != nullptr ? reads[i].root : reads[i].keep;
+            gdn.push_back({r != nullptr ? reinterpret_cast<const float*>(r->blob.data() + r->layout.gdn_at(k)) : emb_gdn0_, sk.gdn_work, sk.gdn_work + floats,
+                           reads[i].keep != nullptr ? reinterpret_cast<float*>(reads[i].keep->blob.data() + reads[i].keep->layout.gdn_at(k)) : nullptr});
         }
         basalt::prefill::Prefill& pf = k == 0 ? sp : stages[k - 1]->sp;
         pf.set_session(sk.view[0]);
@@ -449,7 +524,46 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     std::string fe;
     const bool fin = PromptRead(*this, nullptr, nullptr, 0).finish({}, fe);   // the read's loans go back before any window runs
     if (ok && !fin) e = fe;
+    for (size_t i = 0; ok && fin && i < n; ++i) {
+        if (reads[i].keep == nullptr) continue;
+        std::memcpy(reads[i].keep->blob.data(), dec_->stage[0].view[i].ple_prev, 2 * sizeof(int32_t));   // (the head, as Engine::running_head writes it)
+        for (size_t k = 0; k < dec_->stage.size(); ++k)
+            if (!decision_keep(*reads[i].keep, k, pocket(dec_->stage[k], i), reads[i].n, e)) return false;
+    }
     return ok && fin;
+}
+
+// One pass nearer to an answer for a prompt whose state is not kept as far as decision_read needs it (decision_ready 0): at most one chunk's rows, on
+// from what is kept of it (`have` tokens, 0: nothing) up to grow_to(), and the state after them to host memory.  Nothing stays in the pockets, so
+// windows, other passes and EMB may run before the next one.
+bool Engine::decision_grow(const basalt::model::ModelSession::DecisionPrompt& p, const std::function<bool()>& stop, int64_t& have, std::string& e) {
+    if (decision_ready(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w, p.cards, p.runs) != 0) { e = "decision: no part of the prompt to read ahead"; return false; }
+    const DecisionRoot* const r = decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w, p.cards, p.runs);
+    have = r == nullptr ? 0 : (int64_t) r->ids.size();
+    const int64_t to = grow_to(have, p.mark, p.n, decision_rows());
+    std::unique_ptr<DecisionRoot> next = std::move(dec_part_);   // (one prompt is under way at a time; a read that fails leaves nothing of it)
+    if (next == nullptr || next.get() != r) {
+        next = std::make_unique<DecisionRoot>();
+        next->ucen = p.ucen;
+        next->cards = p.cards;
+        next->runs = p.runs;
+        next->lora = p.lora;
+        if (p.lora_w != nullptr) std::copy_n(p.lora_w, next->lora_w.w.size(), next->lora_w.w.begin());
+        if (!decision_layout(0, *next, e)) return false;
+        next->blob.resize(next->layout.total);
+        std::memset(next->blob.data(), 0, next->blob.size());
+        next->pinned = cudaHostRegister(next->blob.data(), next->blob.size(), cudaHostRegisterPortable) == cudaSuccess;
+        if (!next->pinned) (void) cudaGetLastError();
+        size_t layers = 0;
+        for (const RootStageSizes& z : next->sizes) layers += (size_t) z.qsa_layers;
+        next->kv.resize(layers);
+    }
+    if (!pocket_read({{r, p.ids, to, p.cards, false, next.get()}}, stop, 0, true,
+                     [](const float*, int64_t, const std::vector<basalt::model::RowSegment>&, std::string&) { return true; }, e)) return false;
+    if (r != next.get()) decision_used(r);
+    next->ids.assign(p.ids, p.ids + to);
+    (to == p.mark ? dec_new_ : dec_part_) = std::move(next);
+    return true;
 }
 
 // The decisions' pass: pocket_read with the head over each prompt's last row (decision_head), then what it found for each.
@@ -471,6 +585,7 @@ bool Engine::decision_read(const std::vector<DecisionRead>& reads, const std::fu
         out[i].lse = row[1];
         out[i].logits = h.h_logits + i * (size_t) n_vocab;
     }
+    for (const DecisionRead& d : reads) decision_used(d.root);
     return true;
 }
 
@@ -507,11 +622,12 @@ bool Engine::decision_head(const float* R, int64_t T, const std::vector<basalt::
     return true;
 }
 
-bool Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora, const float* lora_w, bool cards, int runs) const {
-    if (dec_ == nullptr) return false;
-    if (lora_pool_on_ && (lora & ~lora_pool_.loaded()) != 0) return false;   // (the pass has no admission: the request's own read loads the adapter)
+int64_t Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora, const float* lora_w, bool cards, int runs) const {
+    if (dec_ == nullptr || mark < 2 || mark >= n || n > dec_->long_cap) return -1;
+    if (lora_pool_on_ && (lora & ~lora_pool_.loaded()) != 0) return -1;   // (the pass has no admission: the request's own read loads the adapter)
     const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora, lora_w, cards, runs);
-    return r != nullptr && pocket_fits((int64_t) r->ids.size(), n, dec_->cap);
+    const int64_t have = r == nullptr ? 0 : (int64_t) r->ids.size();
+    return have >= mark && n - have <= decision_rows() ? n - have : 0;
 }
 
 // the rows one pass takes in all: one chunk of the prompt path

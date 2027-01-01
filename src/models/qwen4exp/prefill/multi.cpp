@@ -229,6 +229,12 @@ bool Prefill::Run::Chunk::gdn_multi(const core::LayerView& v) {
             gdn_recurrence_bf16(state, conv, m.qkv + r * C, (const float*) wc->data, m.gate + r * HV, m.beta + r * HV, m.z + r * ZV,
                                 (const float*) wnm->data, EPS, m.gdn_work, m.y + r * ZV, sg.n, m.cs, act, nullptr, nullptr,
                                 nullptr, nullptr, (int) HV, nullptr, nullptr, m.yn + r * ZV);
+        if (gd == nullptr || gd->to == nullptr) continue;
+        if (const cudaError_t ce = cudaMemcpyAsync(gd->to + (size_t) (gdn_index - run.seg_ss[i]->gdn_ord0) * gdn_floats, state, (size_t) gdn_floats * 4,
+                                                   cudaMemcpyDefault, (cudaStream_t) m.cs); ce != cudaSuccess) {
+            err = std::string("prefill: the GDN state for the next part: ") + cudaGetErrorString(ce);
+            return false;
+        }
     }
     if (plane_path) {
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16)) return false;

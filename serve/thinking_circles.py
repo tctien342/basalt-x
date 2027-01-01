@@ -4,8 +4,8 @@
                 -> ask: a thread puts one yes-or-no question about the last words to the decision model, or to the helper; the thinking goes on meanwhile
                 -> a clear yes while the word still piles up: the reply goes back to where it began to, as from a loop (Service.run)
 
-No answer, an unsure or a late one, or nobody to ask: nothing happens. The decision model is asked only where decisions have a batch slot of their own: in any other
-it would wait for a chat or take its place. The helper (serve/helper.py) is asked only in the user's own network."""
+No answer, an unsure or a late one, or nobody to ask: nothing happens. The decision model is asked only where a decision neither
+waits for a chat nor takes its place (ProcessEngine.decides_apart). The helper (serve/helper.py) is asked only in the user's own network."""
 from __future__ import annotations
 
 import collections
@@ -21,7 +21,7 @@ APART = 40                  # words between two of a pile at most
 AGAIN = 1.5                 # the same word is asked about again when it stands so many times as often
 MOST = 4                    # questions in one reply
 CHARS, TOKENS = 2000, 190   # what is kept of the text, and how much of its end the judge reads: with the question and the turns around it at most 256 tokens, the most that
-                            # a decision may have for the engine to answer it in a pass without a slot (`--decision-cap`)
+                            # a decision may have to be read together with others (`--decision-cap`)
 WAIT_S = 15.0
 SURE = 0.8                  # not measured yet
 WORD = re.compile(r"\d[\d,.]*\d|\w+")
@@ -70,8 +70,8 @@ def _work(svc, text: str, out: Answer) -> None:
 
 def judged(svc, text: str) -> tuple[str, bool, str]:
     """(who was asked, whether it is a clear yes, what was said)."""
-    text, slot = end_of(svc.tok, text), getattr(svc.engine, "system_slot", None)
-    if svc.decides is not None and svc.decisions is not None and slot is not None and slot() is not None:
+    text, apart = end_of(svc.tok, text), getattr(svc.engine, "decides_apart", None)
+    if svc.decides is not None and svc.decisions is not None and apart is not None and apart():
         try:
             p = svc.decides(text, QUESTION)["circles"]
             return "the decision model", p >= SURE, f"{p:.2f}"

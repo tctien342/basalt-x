@@ -64,6 +64,12 @@ int main() {
     CHECK(!root_fits(root, ids, 7, 1));
     const int32_t other[] = {1, 2, 9, 4, 5, 6, 7};
     CHECK(!root_fits(root, other, 7, 5));
+    // a prompt of 2500 tokens, 1800 of them its shared prefix, in reads of at most 1000: they stop at the prefix's end, and the last token is left
+    CHECK(grow_to(0, 1800, 2500, 1000) == 1000);
+    CHECK(grow_to(1000, 1800, 2500, 1000) == 1800);
+    CHECK(grow_to(0, 300, 4000, 1000) == 300);
+    CHECK(grow_to(300, 300, 4000, 1000) == 1300);
+    CHECK(grow_to(1800, 1800, 2500, 1000) == 2499);
     CHECK(pocket_fits(5, 7, 16));
     CHECK(pocket_fits(5, 16, 16));
     CHECK(!pocket_fits(5, 17, 16));

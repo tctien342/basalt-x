@@ -144,9 +144,9 @@ struct GatherLimits {
 
 /// The lines after the request the engine took, in queue order, that read in the same pass: indexes into `lines`, ascending.
 /// A line joins when it is a decision of the same profile for a slot that is not the request's, not taken already, and
-/// `free_slot` (the slot is idle), `rows_of(line)` (the rows it reads; <= 0: unknown, or no root for it)
+/// `free_slot` (the slot is idle), `rows_of(line)` (the rows it reads; 0: not in this pass, < 0: never in one)
 /// and the limits allow.  The queue keeps its order: the first line that does not join (any other command, a decision that
-/// does not fit) ends the search, except a decision the pass cannot read at all (`rows_of` <= 0: no root, too long for a pocket, its prompt
+/// does not fit) ends the search, except a decision the pass cannot read at all (`rows_of` < 0: too long for a pocket, its prompt
 /// gone), which is passed over and left for the ordinary path, except the lines that change nothing a read runs (`TRACE`, `PFREE`, and a `BSTOP` of a slot
 /// that is not running), which are passed over as prompt_window_queue does.  The request's own rows (`lead_rows`) count.
 template <class FreeSlot, class RowsOf, class Running>
@@ -167,7 +167,8 @@ inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines
         bool again = false;
         for (const int s : slots) again = again || s == d.slot;
         const int64_t n = rows_of(d);
-        if (n <= 0) continue;   // no root for it, or too long for a pocket: the serial path answers it when its line comes; the ones behind it still join
+        if (n == 0) break;      // more of it has to be read first, or it is read alone: its turn comes, and no answer goes out before its own
+        if (n < 0) continue;    // too long for a pocket, or its prompt is gone: the serial path answers it when its line comes; the ones behind it still join
         if (again || !free_slot(d.slot) || rows + n > lim.max_rows) break;
         slots.push_back(d.slot);
         rows += n;
@@ -184,11 +185,20 @@ inline constexpr int kDecisionDutyOneIn = 10;
 /// The gate: decisions wait for `next_at` only while chat is active.  Times in ms on one clock.
 struct DecisionGate {
     double next_at = 0;
+    double owed = 0;   ///< the parts' time of a decision under way
     bool open(bool chat, double now) const { return !chat || now >= next_at; }
     double wait_ms(bool chat, double now) const { return open(chat, now) ? 0.0 : next_at - now; }
     /// A run of `ms` that ended at `end`: while chat was active it sets the next start; with no chat it changes nothing.
     void ran(bool chat, double end, double ms) {
-        if (chat) next_at = end + (kDecisionDutyOneIn - 1) * ms;
+        if (chat) next_at = end + (kDecisionDutyOneIn - 1) * (ms + owed);
+        owed = 0;
+    }
+    /// A part of a decision's read (ModelSession::decision_grow): the chat's windows have as long as it took before the next one, and the rest of
+    /// their share after the answer.
+    void part(bool chat, double end, double ms) {
+        if (!chat) return;
+        next_at = end + ms;
+        owed += ms;
     }
 };
 

@@ -67,6 +67,12 @@ inline bool root_fits(const std::vector<int32_t>& root, const int32_t* ids, int6
     return true;
 }
 
+/// Where the read stops that brings the state of a prompt's first `have` tokens nearer to its answer: never past the shared prefix (`mark`), whose
+/// state serves other prompts too, and after it so that at least the last token is left for the pass that answers.  `rows`: what one pass reads.
+inline int64_t grow_to(int64_t have, int64_t mark, int64_t n, int64_t rows) {
+    return std::min(have + rows, have < mark ? mark : n - 1);
+}
+
 /// The key a root is told by: its tokens and the read settings (FNV-1a, 64 bits).
 inline uint64_t root_key(const int32_t* ids, int64_t n, bool ucen, uint32_t lora, uint32_t wtag = 0) {
     uint64_t h = 1469598103934665603ull;
@@ -79,7 +85,7 @@ inline uint64_t root_key(const int32_t* ids, int64_t n, bool ucen, uint32_t lora
     return h;
 }
 
-/// The prefixes seen lately (a ring of keys).  A root costs a copy of the running state and the cells to the host (~100 MiB for a long one)
+/// The prefixes seen lately (a ring of keys).  A stored root costs a copy of the running state and the cells to the host (~100 MiB for a long one)
 /// and a slot of the few the engine keeps, so a prefix is kept only the second time a decision shows it: a prefix that is different on every
 /// request (a prompt whose "system" part carries its own options) would otherwise be copied out each time and push the roots that serve
 /// passes out of the store.

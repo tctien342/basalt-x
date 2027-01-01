@@ -163,7 +163,9 @@ void test_gather() {
 
     env.rows[3] = -1;
     q = {dec(1, 2), dec(2, 3), dec(3, 4)};
-    check(env.gather(q, lead, 100) == std::vector<size_t>({0, 2}), "a decision with no root or too long (rows unknown) is passed over: the ones behind it join");
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0, 2}), "a decision the pass never reads is passed over: the ones behind it join");
+    env.rows[3] = 0;
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "one that is not ready, or is read alone, ends the search: no answer before its own");
     env.rows[3] = 100;
 
     q = {dec(1, 2, " mark=30"), dec(2, 3)};

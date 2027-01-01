@@ -429,8 +429,10 @@ public:
     /// `cards`: it was read in performance mode (PrefillRequest::cards), so only decisions of that mode resume from it.
     virtual void capture_root(const int32_t* ids, int64_t n, bool cards) { (void) ids; (void) n; (void) cards; }
     /// Decisions read slotless: `decision_batch` is the most prompts one `decide` takes (0: this model has none; the serial path
-    /// answers every decision), `decision_rows` the most rows after their roots it takes in all.  `decision_ready`: a root exists for
-    /// the prompt's first `mark` tokens and the prompt fits a pocket.  `decide` reads the prompts' rows after their roots (mark..n-1,
+    /// answers every decision), `decision_rows` the most rows after their roots it takes in all, `decision_cap` the
+    /// tokens up to which a prompt may share a pass (a longer one is read alone).  `decision_ready`: the rows `decide` has to read of the prompt, 0 when
+    /// more of it has to be read before (`decision_grow`), -1 when it is not for the pass.  `decision_grow` reads one pass's rows of such a prompt and
+    /// keeps the state (`have`: the tokens it had kept before); call it until `decision_ready` is above 0, anything may run in between.  `decide` reads the prompts' rows after their roots (mark..n-1,
     /// the last token included) in one pass and gives each its greedy pick, that pick's log probability, the row's logsumexp and raw head
     /// logits (host memory valid until the next call); no slot is touched and nothing is kept.  `stop` true: the pass ends early with an error.
     struct DecisionPrompt {
@@ -465,10 +467,15 @@ public:
     }
     virtual int decision_batch() const { return 0; }
     virtual int64_t decision_rows() const { return 0; }
-    virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                               const float* lora_w = nullptr, bool cards = false, int runs = 0) const {
+    virtual int64_t decision_cap() const { return 0; }
+    virtual int64_t decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
+                                   const float* lora_w = nullptr, bool cards = false, int runs = 0) const {
         (void) ids; (void) n; (void) mark; (void) ucen; (void) lora; (void) lora_w; (void) cards; (void) runs;
-        return false;
+        return -1;
+    }
+    virtual Result decision_grow(const DecisionPrompt& prompt, const std::function<bool()>& stop, int64_t& have) {
+        (void) prompt; (void) stop; (void) have;
+        return {Status::Error, "decisions are not read slotless by this model"};
     }
     virtual Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
         (void) prompts; (void) stop; (void) out;

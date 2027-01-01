@@ -143,7 +143,7 @@ class Reply(Loops):
     def test_the_reply_does_not_wait_for_an_answer(self):
         go = threading.Event()
         svc = self.replies(ok(THINK + REST))
-        svc.decides, svc.decisions, svc.engine.system_slot = lambda *a: (go.wait(5), {"circles": 1.0})[1], object(), lambda: 4
+        svc.decides, svc.decisions, svc.engine.decides_apart = lambda *a: (go.wait(5), {"circles": 1.0})[1], object(), lambda: True
         began = time.monotonic()
         body = self.body(svc=svc)
         self.assertLess(time.monotonic() - began, 4)
@@ -170,7 +170,7 @@ class Judge(unittest.TestCase):
                 if isinstance(helper, Exception):
                     raise helper
                 return {"content": helper}
-        return SimpleNamespace(tok=Tok(), engine=SimpleNamespace(system_slot=lambda: slot), decides=decides, decisions=object(),
+        return SimpleNamespace(tok=Tok(), engine=SimpleNamespace(decides_apart=lambda: slot is not None), decides=decides, decisions=object(),
                                helper=SimpleNamespace(endpoint=lambda: Near() if helper is not None else None, away={HELPER: away}))
 
     def asked(self, **kw):
@@ -182,7 +182,7 @@ class Judge(unittest.TestCase):
         yes, no = json.dumps({"verdict": "circles"}), json.dumps({"verdict": "progress"})
         for name, kw, want in (
                 ("a clear yes", {}, (True, ["decision"])), ("unsure", {"p": 0.7}, (False, ["decision"])), ("no", {"p": 0.1, "helper": yes}, (False, ["decision"])),
-                ("no slot of its own: a chat would wait", {"slot": None, "helper": yes}, (True, ["helper"])),
+                ("no pass without a slot and no slot of its own: a chat would wait", {"slot": None, "helper": yes}, (True, ["helper"])),
                 ("no decision now", {"p": RuntimeError("503"), "helper": yes}, (True, ["decision", "helper"])),
                 ("a decision that took too long", {"p": TimeoutError(), "helper": yes}, (False, ["decision"])),
                 ("the helper says no", {"slot": None, "helper": no}, (False, ["helper"])),

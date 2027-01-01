@@ -969,21 +969,29 @@ private:
     bool read_release(const std::vector<uint32_t>& hist, bool release_own, std::string& e);
     // ---- decisions read slotless (qfn_decision.cpp)
     std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory); the least recently used goes first when full
+    std::unique_ptr<DecisionRoot> dec_new_;                  ///< the shared prefix the pass read last, not stored yet
+    std::unique_ptr<DecisionRoot> dec_part_;                 ///< a prompt read in part (decision_grow): of its shared prefix, or past it
     RootSeen dec_seen_;                                      ///< the prefixes decisions showed lately: a root is captured the second time
     mutable uint64_t dec_clock_ = 0;                         ///< stamps the roots' use
     bool running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e);   ///< head + regions, one buffer
     bool decision_capture_root(int b, const int32_t* ids, int64_t n, bool cards, std::string& e);
+    bool decision_layout(int b, DecisionRoot& root, std::string& e);
+    void decision_store(std::unique_ptr<DecisionRoot> root);
+    void decision_used(const DecisionRoot* r);
     const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
                                            const float* lora_w, bool cards, int runs) const;   ///< (`cards`: a decision in performance mode)
-    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                        const float* lora_w, bool cards, int runs) const;   ///< pockets made, a root for the first `mark` tokens, the prompt fits one
+    int64_t decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
+                           const float* lora_w, bool cards, int runs) const;   ///< ModelSession::decision_ready
+    bool decision_grow(const basalt::model::ModelSession::DecisionPrompt& p, const std::function<bool()>& stop, int64_t& have, std::string& e);
     int64_t decision_rows() const;                                           ///< the rows one pass takes in all
     std::unique_ptr<DecisionKit> dec_;                       ///< the pockets (--decision-batch), made at the start
     bool decision_init(std::string& e);
+    void decision_long_pocket(DecisionKit& kit);
     static bool decision_pocket_ok(const basalt::core::SessionState& p, std::string& e);
     static void decision_release(DecisionKit& kit);
     void decision_free();                                    ///< the pockets and the roots, before the devices go
-    bool decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e);
+    bool decision_restore(const DecisionRoot& r, size_t k, basalt::core::SessionState& p, const basalt::core::SessionState* from, std::string& e);
+    bool decision_keep(DecisionRoot& r, size_t k, const basalt::core::SessionState& p, int64_t n, std::string& e);
     void decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora,
                        const basalt::model::LoraWeights& lora_w, int runs);
     /// The rows of the prompts' parts after their roots in one pass over the pockets, the head over each prompt's last row (`out`).
@@ -1002,7 +1010,7 @@ private:
     std::string emb_tag_;                                    ///< the pack's identity (16 hex), reported in INFO embed= and every reply
     bool embed_init(std::string& e);
     int64_t embed_rows() const;                              ///< the rows one EMB pass takes in all: one routed-only chunk of the prompt path
-    bool decision_zero(size_t k, int i, std::string& e);     ///< pocket i of stage k to the engine's empty-sequence state
+    bool decision_zero(size_t k, basalt::core::SessionState& p, std::string& e);   ///< pocket `p` of stage k to the engine's empty-sequence state
     bool embed_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, bool mean, std::vector<int64_t>& used, std::string& err);
     /// `texts` (token ids) to one L2-normalized vector each (`out`: n x n_embd floats): layer 0 or n_layers = after the last layer, else the state
     /// after `layer` layers; `mean` pools every row, else the last; `copies`: performance mode (CopiesRead).  Nothing is kept.

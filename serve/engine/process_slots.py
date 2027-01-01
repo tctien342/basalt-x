@@ -611,6 +611,10 @@ class EngineSlots:
         """The batch slot that decisions have to themselves, None without one. The chats have the others."""
         return self.batch - 1 if self.own_slot and self.batch > 1 else None
 
+    def decides_apart(self) -> bool:
+        """Whether a decision neither waits for a chat nor takes its place: the engine reads it without a slot, or it has one to itself."""
+        return bool(self.info.get("decision_batch")) or self.system_slot() is not None
+
     def slots_for(self, affinity: tuple | None) -> list[int]:
         """The slots a request may run in, a decision by its `affinity`."""
         own = self.system_slot()
