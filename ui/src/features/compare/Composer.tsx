@@ -17,6 +17,7 @@ import type { Attachment } from "@/features/chat/attach"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { AddAlias } from "./AddAlias"
+import { Grip, useArrange } from "./arrange"
 import { FEWEST, KINDS, isOpen, levelName, MOST, NOTES, RETRIES, TIMES, type Kind, type Run } from "./domain"
 import { AliasList, KIND_ICON, Levels } from "./choices"
 import { Holds } from "./Setting"
@@ -33,7 +34,7 @@ export function Strip({ run, onOpen, onRepeat }: { run: Run; onOpen(): void; onR
       <button type="button" onClick={onOpen} aria-label={`Edit as new: ${run.prompt}`} title="Edit as new" className="flex h-12 min-w-0 flex-1 items-center gap-2.5 pl-3.5 text-left hover:bg-hover">
         <Icon aria-hidden="true" className="size-4 shrink-0 text-fg-3" />
         <span className="min-w-0 flex-1 truncate text-lg">{run.prompt}</span>
-        {run.hidden ? null : <span className="flex shrink-0 -space-x-1.5 pr-1 max-sm:hidden">{run.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={22} />)}</span>}
+        {run.hidden ? null : <span className="flex shrink-0 -space-x-1.5 pr-1 max-sm:hidden">{run.order.map((i) => run.columns[i]).map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={22} />)}</span>}
         {run.times > 1 ? <span className="num shrink-0 pr-1 text-sm text-fg-3">{run.times}x</span> : null}
       </button>
       {run.files.length ? <With run={run} /> : null}
@@ -149,22 +150,28 @@ function Note({ kind }: { kind: Kind }) {
 
 function Picks() {
   const picks = useCompare((s) => s.picks), models = useCompare((s) => s.models), [open, setOpen] = useState(false), [added, setAdded] = useState(-1)
+  // each chip has a number of its own, as the same alias may be there twice
+  const [ids, setIds] = useState<readonly number[]>(() => picks.map((_, i) => i)), box = useRef<HTMLUListElement>(null)
+  if (ids.length !== picks.length) setIds(Array.from(picks, (_, i) => ids[i] ?? Math.max(-1, ...ids) + 1 + i - ids.length))
+  const line = useArrange(box, ids, (next) => { compare.line(next.map((id) => ids.indexOf(id))); setIds(next) })
   if (!models) return <span className="sweep h-9 w-64 rounded-md bg-raised" aria-hidden="true" />
   const looks = modelLooks(models), base = baseOf(models), of = (id: string) => models.find((m) => m.id === id)
   return (
     // on a phone the aliases are one line; what adds another stays beside it
     <div className="flex min-w-0 items-center gap-1.5 max-md:w-full">
       <Sideways at={`${added} ${picks.length}`} row="md:w-full">
-        <ul aria-label="Aliases" className="flex items-center gap-1.5 md:flex-wrap">
-          {picks.map((p, i) => (
-            <li key={i} data-on={i === added ? "" : undefined} className="flex h-9 min-w-0 items-center rounded-md border border-line-strong bg-surface pl-1.5">
+        <ul ref={box} {...line.hold} aria-label="Aliases" className="flex items-center gap-1.5 md:flex-wrap">
+          {line.laid.map((id) => ({ id, i: ids.indexOf(id) })).filter(({ i }) => picks[i]).map(({ id, i }) => { const p = picks[i]; return (
+            <li key={id} data-item={id} data-handle="" data-on={i === added ? "" : undefined} style={{ order: line.at(id) }} className="flex h-9 min-w-0 cursor-grab items-center rounded-md border border-line-strong bg-surface pl-2 select-none active:cursor-grabbing data-[held]:z-10 data-[held]:shadow-float">
+              <Grip name={aliasName(p.model, base)} className="mr-0.5" />
               <Avatar look={lookOf(looks, p.model)} size={24} />
               <span className="max-w-44 truncate pl-2 font-medium" title={p.model}>{aliasName(p.model, base)}</span>
               <Level model={of(p.model)} value={p.effort} name={aliasName(p.model, base)} onChange={(effort) => compare.pick(i, { effort })} />
-              {picks.length > FEWEST ? <button type="button" aria-label={`Take out ${aliasName(p.model, base)}`} onClick={() => { setAdded(-1); compare.drop(i) }} className="grid h-full w-7 place-items-center text-fg-3 hover:text-fg"><IconX className="size-3.5" /></button> : null}
+              {picks.length > FEWEST ? <button type="button" aria-label={`Take out ${aliasName(p.model, base)}`} onClick={() => { setAdded(-1); setIds(ids.toSpliced(i, 1)); compare.drop(i) }} className="grid h-full w-7 place-items-center text-fg-3 hover:text-fg"><IconX className="size-3.5" /></button> : null}
             </li>
-          ))}
+          ) })}
         </ul>
+        {line.said}
       </Sideways>
       {picks.length < MOST && models.length ? (
         <Pop open={open} onOpenChange={setOpen} className="max-h-96 w-80 overflow-y-auto p-1" trigger={<Button variant="ghost" className="shrink-0 px-2.5" aria-label="Add alias"><IconPlus /><span className="max-md:hidden">Add alias</span></Button>}>

@@ -10,6 +10,7 @@
 | `store.ts` | The form, the one that is watched, the queue and the history. Outside React |
 | `index.tsx` | The page: form, course in one line, grid of answers, one round at a time, the empty page |
 | `Composer.tsx`, `choices.tsx` | The form, its settings, and the line over the results with the ways to go on from one |
+| `arrange.tsx` | Another order by dragging or with the arrow keys: the columns, the tabs over them on a phone, the chips of the form |
 | `AddAlias.tsx` | "Add alias": one more for the comparison on the page |
 | `Column.tsx`, `Output.tsx`, `Large.tsx` | An answer, the head over the answers of an alias, what is shown of it, one with the whole window |
 | `Page.tsx`, `pictures.ts` | A page or drawing in its card: as far as it is written, then a picture of it, and "Run". Makes and keeps the pictures, and says which page runs |
@@ -19,7 +20,10 @@
 | `Setting.tsx` | "All comparisons": what they do while another request runs, and the quiet line that says it |
 | `poster/` | "Share your comparison": `Share.tsx` the view, `poster.ts` plans the picture and draws what stands on the ground, `said.ts` has its words and figures. Its order: see below. Dialog, backgrounds, letters: `features/picture` |
 
-- `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it. Which ones are hidden is kept in this browser only (`basalt.compare.views`).
+- `sides` lie round after round: the first answer of every alias, then the second ones. `order` gives the columns from left to right; hiding the names mixes it, and a hand may change it (`compare.arrange`). It is kept with what is hidden, in this browser only (`basalt.compare.views`, the newest 50); the server knows the order they were asked in and nothing else.
+- What follows `order`: one round and all of them, the large view, the small pictures, the shared picture, the faces over the results and in the history, *Edit as new* and *Run again*. With hidden names the last three keep to the order they were asked in, as the one on the page would tell there who is who. Hiding the names mixes an order that was set by hand, and it does not come back with the names.
+- A column that changes its place is not moved in the document: a frame that is moved begins anew, in every browser. `useArrange` gives the places by the style `order` and the order in the document as `laid`, which changes only when the order was made elsewhere. So no rule for the grid may ask for the first or last child. While one is dragged only the boxes round the columns are drawn; the order is set when it is let go. Esc, a browser that scrolls instead, and an alias that comes take it back.
+- A finger takes only the grip, or a tab, as the rest scrolls; the mouse also the head of a column and the whole chip.
 - Three ways to go on: *Add alias* asks one more in this comparison (`compare.extend`, one call each), *Edit as new* opens the form filled from it and makes another, *Run again* asks all aliases once more in another. When the form has only more aliases than the one it came from (`compare.extra`), it offers to add them there.
 - A column that is added comes by itself, as a new snapshot with more answers, on every page that is open; the sides that were there stay the same objects. It stands last in `order`. With hidden names the last one would be the new one, so the columns are mixed when it comes, and once more when all is over, as the one at work is known until then. Each browser mixes for itself.
 - An alias can be added while another model is in use. Its column then has its own `base` and `pack`; `writerOf` and `apartBy` say "Written by ..." at each column and card where they are not all alike, and then no speed is the highest.

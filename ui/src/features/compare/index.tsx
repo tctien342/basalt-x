@@ -1,6 +1,6 @@
 // Comparison: one prompt, several aliases, their outputs beside each other.
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
-import { IconArrowLeft, IconEye, IconEyeOff, IconHistory, IconPhotoShare, IconPlus } from "@tabler/icons-react"
+import { IconArrowLeft, IconEye, IconGripVertical, IconEyeOff, IconHistory, IconPhotoShare, IconPlus } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Link, useNavigate, useParams } from "react-router"
 
@@ -15,6 +15,7 @@ import { Pop } from "@/features/chat/send-while"
 import type { Width } from "@/features/chat/live-page"
 import { KIND_ICON, ViewChoice, WidthChoice } from "./choices"
 import { AddAlias } from "./AddAlias"
+import { useArrange } from "./arrange"
 import { Column, Head, whosOf, type Who } from "./Column"
 import { Composer, Strip } from "./Composer"
 import { codeOf, EXAMPLES, isOpen, isOver, measuredOn, scaleOf, sideAt, tallyOf, withFile, type Run } from "./domain"
@@ -71,16 +72,18 @@ function Course({ run, onSetting }: { run: Run; onSetting(): void }) {
   )
 }
 
-/** Side by side while each stays readable; the grid asks for the room it has, not for the window. */
+/** Side by side while each stays readable; the grid asks for the room it has, not for the window. Of three and of five the last one fills its line where there are two beside each other (`LONE`). */
 const GRID: Record<number, string> = {
-  2: "@2xl:grid-cols-2", 3: "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:last-child]:col-span-full", 4: "@2xl:grid-cols-2 @min-[96rem]:grid-cols-4",
-  6: "@2xl:grid-cols-2 @5xl:grid-cols-3",
+  2: "@2xl:grid-cols-2", 3: "@2xl:grid-cols-2 @5xl:grid-cols-3", 4: "@2xl:grid-cols-2 @min-[96rem]:grid-cols-4",
+  5: "@2xl:grid-cols-2 @5xl:grid-cols-3", 6: "@2xl:grid-cols-2 @5xl:grid-cols-3",
 }
 
 /** The round button of the chat stands over the last corner: the figures there keep clear of it. */
-const CORNER = "[&>:last-child_[data-foot]]:pr-16"
-/** With five the last cell of three columns is free: the place for a sixth, which takes no room from the others. It is the last child there, so the rules for the last answer name the fifth. */
-const FIVE = "@2xl:grid-cols-2 @5xl:grid-cols-3 @max-5xl:[&>:nth-child(5)]:col-span-full @max-5xl:[&>:nth-child(5)_[data-foot]]:pr-16"
+const CORNER = "[&_[data-foot]]:pr-16", LONE = "@max-5xl:col-span-full"
+/** With five the last cell of three columns is free: the place for a sixth, which takes no room from the others. */
+const FREE = "@max-5xl:[&_[data-foot]]:pr-16"
+/** A column while it is dragged lies over the others. */
+const HELD = "data-[held]:z-20 data-[held]:shadow-float"
 /** An empty place for one alias more. */
 const PLACE = "grid place-items-center content-center gap-1.5 rounded-lg border border-dashed border-line-strong text-sm font-medium text-fg-3 transition-colors hover:border-ember hover:text-fg [&_svg]:size-5"
 
@@ -94,13 +97,15 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
   const over = run.sides.every((s) => isOver(s.state)), n = run.order.length, times = run.times, scale = scaleOf(run), [chosen, setRound] = useState<"all" | number>(() => (matchMedia("(max-width: 47.99rem)").matches ? 0 : "all")), round = times === 1 ? 0 : chosen
   // kept as they are while it goes on, so that only a column with news is drawn anew
   const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), mend: (place: number, round: number, said: string) => compare.mend(place, round, said), large: (place: number, round: number) => see({ place, round }) }), [])
-  const cell = (place: number, r: number, className: string) => {
-    const k = sideAt(run, place, r)
-    return <div key={run.sides[k].n} className={className}><Column kind={run.kind} title={run.title} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onMend={acts.mend} onLarge={acts.large} /></div>
+  // the others make room while one is dragged; the columns themselves hear of it when it is let go
+  const line = useArrange(row, run.order, compare.arrange)
+  const cell = (column: number, r: number, className: string) => {
+    const place = run.order.indexOf(column), k = sideAt(run, place, r), at = line.at(column), last = at === n - 1
+    return <div key={run.sides[k].n} data-item={column} style={{ order: round === "all" ? (r + 1) * n + at : at }} className={cn(className, HELD, round === "all" ? last && r === times - 1 && CORNER : last && (n === 5 ? [LONE, FREE] : [n === 3 && LONE, CORNER]))}><Column kind={run.kind} title={run.title} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onMend={acts.mend} onLarge={acts.large} /></div>
   }
   const scrolling = run.kind === "text" || view === "code"
   // the history shows them small: which they are is noted once it is over
-  useEffect(() => { if (over && run.kind !== "text") void remember(run.id, run.sides.map((s) => { const code = codeOf(withFile(s).text, run.kind, false); return code ? keyOf(code, run.kind, width) : null })) }, [over, run.id, run.kind, run.sides, width])
+  useEffect(() => { if (over && run.kind !== "text") void remember(run.id, run.sides.map((_, k) => run.sides[sideAt(run, k % n, Math.floor(k / n))]).map((s) => { const code = codeOf(withFile(s).text, run.kind, false); return code ? keyOf(code, run.kind, width) : null })) }, [over, n, run.id, run.kind, run.order, run.sides, width])
   return (
     <>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
@@ -118,18 +123,18 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
       <div className="flex min-h-0 flex-1 gap-3">
         {round === "all" ? (
           <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
-            <div className={cn("grid min-h-full gap-3", CORNER)} style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
-              {whos.map((w, place) => <div key={run.order[place]} className="sticky top-0 z-10 min-w-0"><Head kind={run.kind} who={w} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} sides={Array.from({ length: times }, (_, r) => run.sides[sideAt(run, place, r)])} onStop={acts.stop} onAgain={acts.again} /></div>)}
-              {Array.from({ length: times }, (_, r) => run.order.map((_, place) => cell(place, r, "min-h-0 min-w-0")))}
+            <div ref={row} {...line.hold} className="grid min-h-full gap-3 [reading-flow:grid-order]" style={{ gridTemplateColumns: `repeat(${n}, minmax(${run.kind === "html" && width === "desktop" ? 21 : 18}rem, 1fr))`, gridTemplateRows: `auto repeat(${times}, minmax(20rem, 1fr))` }}>
+              {line.laid.map((column) => ({ column, place: run.order.indexOf(column) })).map(({ column, place }) => <div key={column} data-item={column} style={{ order: line.at(column) }} className="sticky top-0 z-10 min-w-0 data-[held]:z-30 data-[held]:shadow-float"><Head kind={run.kind} who={whos[place]} scale={scale} speeds={run.way === "measured" ? run.speeds[column] : undefined} sides={Array.from({ length: times }, (_, r) => run.sides[sideAt(run, place, r)])} onStop={acts.stop} onAgain={acts.again} /></div>)}
+              {Array.from({ length: times }, (_, r) => line.laid.map((column) => cell(column, r, "min-h-0 min-w-0")))}
             </div>
           </div>
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
             <Dots run={run} whos={whos} row={row} />
             <div className="@container min-h-0 flex-1 overflow-y-auto @max-2xl:overflow-hidden">
-              <div ref={row} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full", n === 4 && run.kind === "html" && width === "desktop" ? "md:auto-rows-[minmax(clamp(20rem,calc(25cqw+9.5rem),32rem),1fr)]" : "md:auto-rows-[minmax(20rem,1fr)]", n === 5 ? FIVE : cn(GRID[n], CORNER))}>
-                {run.order.map((_, place) => cell(place, round, "min-h-0 min-w-0 max-md:w-full max-md:shrink-0 max-md:snap-center"))}
-                {n === 5 ? <AddAlias run={run} trigger={<button type="button" className={cn(PLACE, "hidden @5xl:grid")}><IconPlus aria-hidden="true" />Add alias</button>} /> : null}
+              <div ref={row} {...line.hold} className={cn("grid gap-3 max-md:flex max-md:h-full max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:[scrollbar-width:none] md:min-h-full", n === 4 && run.kind === "html" && width === "desktop" ? "md:auto-rows-[minmax(clamp(20rem,calc(25cqw+9.5rem),32rem),1fr)]" : "md:auto-rows-[minmax(20rem,1fr)]", "[reading-flow:flex-visual] md:[reading-flow:grid-order]", GRID[n])}>
+                {line.laid.map((column) => cell(column, round, "min-h-0 min-w-0 max-md:w-full max-md:shrink-0 max-md:snap-center"))}
+                {n === 5 ? <AddAlias run={run} trigger={<button type="button" className={cn(PLACE, "order-last hidden @5xl:grid")}><IconPlus aria-hidden="true" />Add alias</button>} /> : null}
               </div>
             </div>
           </div>
@@ -138,6 +143,7 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
       </div>
       </Covered>
       </Together>
+      {line.said}
       {/* as it was when it was opened: an alias that comes meanwhile is not in it */}
       {shares ? <Share run={shares.run} whos={shares.whos} width={width} onClose={() => setShares(null)} /> : null}
       {large === null ? null : <Large key={run.hidden ? run.order.join() : n} run={run} whos={whos} at={large} onAt={see} view={view} onView={setView} width={width} onWidth={setWidth} onMend={acts.mend} onClose={() => setLarge(null)} />}
@@ -156,20 +162,24 @@ function Alone({ run }: { run: Run }) {
     </Pop>
   )
 }
-/** On a phone one column fills the screen: who else there is, and which one it is now. */
+/** On a phone one column fills the screen: who else there is, and which one it is now. Dragged sideways, or with the arrow keys, they change their order; a finger that goes up or down scrolls the page as ever. */
 function Dots({ run, whos, row }: { run: Run; whos: Who[]; row: RefObject<HTMLDivElement | null> }) {
-  const [at, setAt] = useState(0)
+  const [at, setAt] = useState(0), box = useRef<HTMLDivElement>(null)
+  const go = (column: number, behavior: ScrollBehavior) => row.current?.querySelector(`:scope > [data-item="${column}"]`)?.scrollIntoView({ inline: "center", block: "nearest", behavior })
+  // the one that is looked at stays in sight, wherever it goes
+  const line = useArrange(box, run.order, (next) => { const column = run.order[at]; compare.arrange(next); requestAnimationFrame(() => go(column, "instant")) })
   useEffect(() => {
     const el = row.current!, seen = () => setAt(Math.round(el.scrollLeft / Math.max(1, el.clientWidth)))
     el.addEventListener("scroll", seen, { passive: true })
     return () => el.removeEventListener("scroll", seen)
   }, [row])
   return (
-    <div role="group" aria-label="Columns" className="flex shrink-0 gap-1 md:hidden">
-      {whos.map((w, i) => (
-        <button key={run.order[i]} type="button" aria-label={w.hidden ? `Alias ${w.name}` : w.name} aria-pressed={i === at} onClick={() => row.current?.children[i]?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" })}
-          className={cn("grid h-9 flex-1 place-items-center border-b-2 text-sm font-semibold", i === at ? "border-ember" : "border-line text-fg-3")}>{w.hidden ? w.name : <Avatar look={w.look} size={22} />}</button>
-      ))}
+    <div ref={box} {...line.hold} role="group" aria-label="Columns" className="flex shrink-0 gap-1 md:hidden">
+      {line.laid.map((column) => ({ column, i: run.order.indexOf(column) })).map(({ column, i }) => { const w = whos[i]; return (
+        <button key={column} data-item={column} data-grip="" type="button" title="Drag it to another place, or use the left and right arrow keys" aria-label={w.hidden ? `Alias ${w.name}` : w.name} aria-pressed={i === at} onClick={() => go(column, "smooth")} style={{ order: line.at(column) }}
+          className={cn("flex h-9 flex-1 touch-pan-y items-center justify-center border-b-2 bg-bg text-sm font-semibold select-none [-webkit-touch-callout:none] data-[held]:z-10 data-[held]:shadow-float", i === at ? "border-ember" : "border-line text-fg-3")}><IconGripVertical aria-hidden="true" className="-ml-1 size-3.5 shrink-0 text-fg-3" />{w.hidden ? w.name : <Avatar look={w.look} size={22} />}</button>
+      ) })}
+      {line.said}
     </div>
   )
 }

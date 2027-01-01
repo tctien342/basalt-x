@@ -33,10 +33,10 @@ export function dayOf(at: number, now: number): string {
 
 /** Whom it asks and how often; without the names where they are hidden. */
 function Whom({ row }: { row: Row }) {
-  const looks = modelLooks(useCompare((s) => s.models) ?? [])
+  const looks = modelLooks(useCompare((s) => s.models) ?? []), columns = compare.orderOf(row.id, row.columns.length).map((i) => row.columns[i])
   return (
     <>
-      {compare.hides(row.id) ? <span>{row.columns.length} aliases, names hidden</span> : <span className="flex -space-x-1.5" title={row.columns.map((c) => c.display || c.model).join(", ")}>{row.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={20} />)}</span>}
+      {compare.hides(row.id) ? <span>{row.columns.length} aliases, names hidden</span> : <span className="flex -space-x-1.5" title={columns.map((c) => c.display || c.model).join(", ")}>{columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={20} />)}</span>}
       {row.repeats > 1 ? <span className="num">{row.repeats}x</span> : null}
       {row.temperature == null ? null : <span className="num">Temperature {row.temperature}</span>}
       {row.order === "measured" && !row.columns.some((c) => c.speed?.median) ? <span>Measures speed</span> : null}
@@ -58,7 +58,7 @@ function Medians({ row }: { row: Row }) {
   if (row.order !== "measured" || compare.hides(row.id) || !row.columns.some((c) => c.speed?.median)) return null
   return (
     <p className="num mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg-2">
-      {row.columns.map((c, i) => <span key={i} className="flex items-center gap-1.5" title={`${c.display || c.model}${c.speed?.of ? `, median of ${c.speed.of}` : ""}`}><Avatar look={c.avatar || lookOf(looks, c.model)} size={16} /><span className="sr-only">{c.display || c.model}</span>{c.speed?.median ? rateSaid(c.speed.median) : "no speed"}</span>)}
+      {compare.orderOf(row.id, row.columns.length).map((i) => row.columns[i]).map((c, i) => <span key={i} className="flex items-center gap-1.5" title={`${c.display || c.model}${c.speed?.of ? `, median of ${c.speed.of}` : ""}`}><Avatar look={c.avatar || lookOf(looks, c.model)} size={16} /><span className="sr-only">{c.display || c.model}</span>{c.speed?.median ? rateSaid(c.speed.median) : "no speed"}</span>)}
     </p>
   )
 }

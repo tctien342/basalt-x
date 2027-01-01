@@ -13,6 +13,7 @@ import { baseOf, modelLooks, type Model } from "@/features/chat/store"
 import { lookOf } from "@/lib/avatar"
 import { aliasName, int } from "@/lib/format"
 import { apartBy, atTry, codeOf, fileOf, interruptedSaid, isOver, letter, levelName, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, writerOf, type Kind, type Run, type Side, type Speeds, type State } from "./domain"
+import { Grip } from "./arrange"
 import { Mend } from "./Mend"
 import { Output, type View } from "./Output"
 import type { Fault } from "./wire"
@@ -49,6 +50,7 @@ export function Name({ who, size = 26 }: { who: Who; size?: number }) {
   )
 }
 
+const nameOf = (who: Who) => (who.hidden ? `Alias ${who.name}` : `${who.name}${who.level ? `, ${who.level}` : ""}`)
 /** Said only where the columns differ in it: speeds and words of different models are not to be taken for those of one. */
 export const WrittenBy = ({ who }: { who: Who }) => (who.on ? <p className="truncate border-t border-line px-3 py-1.5 text-sm text-fg-2" title={who.on}>Written by {who.on}</p> : null)
 
@@ -62,11 +64,12 @@ export const Column = memo(function Column({ kind, title: of, side, who, round, 
   kind: Kind; /** Of the comparison. */ title: string; side: Side; who: Who; round: number; /** How many it may have. */ retries: number; /** Tokens of the longest answer. */ scale: number; /** Its speed is measured: that of all answers of its alias; null while there is none. */ speeds?: Speeds | null; /** The head over it says whose it is. */ bare?: boolean; view: View; width: Width; onStop(place: number, round: number): void; onAgain(place: number, round: number): void; onMend(place: number, round: number, said: string): Promise<void>; onLarge(place: number, round: number): void
 }) {
   const over = isOver(side.state), has = !!side.text.trim() || side.earlier.length > 0, [look, setLook] = useState<number | null>(null), at = Math.min(look ?? side.earlier.length, side.earlier.length), shown = atTry(side, at)
-  const title = `Output ${letter(who.place)}${round ? `, answer ${round + 1}` : ""}`, name = who.hidden ? `Alias ${who.name}` : `${who.name}${who.level ? `, ${who.level}` : ""}`
+  const title = `Output ${letter(who.place)}${round ? `, answer ${round + 1}` : ""}`, name = nameOf(who)
   return (
     <section aria-label={bare ? `${name}, answer ${round + 1}` : name} className="arrive relative flex h-full min-h-0 min-w-0 flex-col hud hud-solid">
-      <header className={cn("flex shrink-0 items-center gap-2 border-b border-line pr-1.5 pl-3", bare ? "h-10" : "h-12")}>
-        {bare ? <span className="num font-semibold text-fg-2">{round + 1}</span> : <Name who={who} />}
+      <header data-handle={bare ? undefined : ""} className={cn("flex shrink-0 items-center gap-2 border-b border-line pr-1.5 pl-3", bare ? "h-10" : "h-12 md:cursor-grab md:select-none md:active:cursor-grabbing")}>
+        {/* on a phone one column fills the screen: there the tabs over it are dragged */}
+        {bare ? <span className="num font-semibold text-fg-2">{round + 1}</span> : <><Grip name={name} className="max-md:hidden" /><Name who={who} /></>}
         <span className="ml-auto flex shrink-0 items-center pl-1"><span className="mr-1.5"><Doing side={side} hidden={who.hidden} retries={retries} /></span>
           {over ? <IconButton label="Run again" size="sm" onClick={() => onAgain(who.place, round)}><IconReload /></IconButton> : <IconButton label="Stop" size="sm" onClick={() => onStop(who.place, round)}><IconPlayerStopFilled /></IconButton>}
           <IconButton label={kind === "text" ? "Copy text" : "Copy code"} size="sm" disabled={!has} onClick={() => void copy(kind === "text" ? side.text : codeOf(withFile(shown).text, kind, !over) || shown.text)}><IconCopy /></IconButton>
@@ -130,8 +133,8 @@ export function Head({ kind, sides, who, scale, speeds, onStop, onAgain }: { kin
   const tokens = mean((s) => s.figures.tokens), thought = mean((s) => s.figures.thought), answer = mean((s) => s.figures.answer), more = mean((s) => s.figures.more ?? 0), sound = tallyOf(sides), cut = known.filter((s) => s.cut).length
   return (
     <div className="flex min-w-0 flex-col hud hud-solid">
-      <div className="flex h-11 items-center gap-2 pr-1.5 pl-3">
-        <Name who={who} />
+      <div data-handle="" className="flex h-11 cursor-grab items-center gap-2 pr-1.5 pl-3 select-none active:cursor-grabbing">
+        <Grip name={nameOf(who)} /><Name who={who} />
         <span className="ml-auto flex shrink-0 items-center pl-1">
           {over ? <IconButton label="Run all of them again" size="sm" onClick={() => onAgain(who.place)}><IconReload /></IconButton> : <IconButton label="Stop all of them" size="sm" onClick={() => onStop(who.place)}><IconPlayerStopFilled /></IconButton>}
           <IconButton label="Copy all of them" size="sm" disabled={!sides.some((s) => withFile(s).text.trim())} onClick={() => void copy(all())}><IconCopy /></IconButton>

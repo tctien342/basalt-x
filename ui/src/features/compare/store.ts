@@ -116,9 +116,11 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     if (was && state.rows && of(was) !== of(now)) await rows()
   }
 
+  /** Its aliases as they stand on the page; with hidden names as they were asked, as the order of the page would tell who is who. */
+  const lined = (r: Run) => (r.hidden ? r.columns : r.order.map((i) => r.columns[i]))
   /** What was asked once, as it is asked again; its files are taken from there. */
   const same = (r: Run): Start => ({
-    prompt: r.prompt, kind: r.kind, instruction: r.note, title: r.title, aliases: r.columns.map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: r.times, order: r.way, ...(r.kind === "text" ? {} : { retries: r.retries }),
+    prompt: r.prompt, kind: r.kind, instruction: r.note, title: r.title, aliases: lined(r).map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: r.times, order: r.way, ...(r.kind === "text" ? {} : { retries: r.retries }),
     ...(r.temperature === null ? {} : { temperature: r.temperature }), ...(r.seed === null ? {} : { seed: r.seed }), ...(r.files.length ? { files: r.files.map((f) => ({ type: "kept", from: r.id, file: f.file })) } : {}),
   })
   async function send(body: Start): Promise<Whole | null> {
@@ -170,6 +172,8 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     write(prompt: string) { set({ prompt }) },
     pick(at: number, p: Partial<Pick>) { choose({ picks: state.picks.map((x, i) => (i === at ? { ...x, ...p } : x)) }) },
     add(model: string) { if (state.picks.length < MOST) choose({ picks: [...state.picks, { model, effort: "" }] }) },
+    /** The picks in another order: `order` has their places until now. */
+    line(order: readonly number[]) { choose({ picks: order.map((i) => state.picks[i]) }) },
     drop(at: number) { if (state.picks.length > FEWEST) choose({ picks: state.picks.filter((_, i) => i !== at) }) },
     async attach(list: File[]) {
       const take = list.slice(0, Math.max(0, FILES_MOST - state.files.length - state.reading))
@@ -199,10 +203,11 @@ export function createCompare({ client = api, random = Math.random, again = 500 
       try { for (const { model, effort } of picks) await calls.extend(id, { model, ...(effort ? { effort } : {}) }) }
       finally { void Promise.all([queue(), rows()]).catch(() => { /* they are read again soon */ }) }
     },
-    /** The aliases that the form has more than `run`, when nothing else in it is changed. */
+    /** The aliases that the form has more than `run`, when nothing else in it is changed but their order. */
     extra(run: Run): readonly Pick[] {
-      const { title: _, aliases: had, ...asked } = same(run), { aliases, ...now } = form(), n = had.length
-      return aliases.length > n && !state.reading && JSON.stringify([asked, had]) === JSON.stringify([now, aliases.slice(0, n)]) ? state.picks.slice(n) : []
+      const { title: _, aliases: __, ...asked } = same(run), { aliases: ___, ...now } = form(), more = [...state.picks]
+      for (const c of run.columns) { const at = more.findIndex((p) => p.model === c.model && p.effort === c.effort); if (at < 0) return []; more.splice(at, 1) }
+      return !state.reading && JSON.stringify(asked) === JSON.stringify(now) ? more : []
     },
     /** What runs and what waits; with `verb` it is paused, goes on, or lets the next one go first. */
     queue: (verb?: "pause" | "resume" | "skip") => queue(verb && calls.queue(verb)),
@@ -241,13 +246,25 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     read: async (id: string): Promise<Run> => shown(toldOf(await calls.one(id) as Whole)),
     /** What was asked, with all its settings, in the form again. */
     reuse(run: Run) {
-      const known = state.models ?? [], picks = run.columns.map(({ model, effort }) => ({ model, effort })).filter((p) => !known.length || known.some((m) => m.id === p.model))
+      const known = state.models ?? [], picks = lined(run).map(({ model, effort }) => ({ model, effort })).filter((p) => !known.length || known.some((m) => m.id === p.model))
       choose({ kind: run.kind, times: run.times, way: run.way, temperature: run.temperature, seed: run.seed, ...(run.kind === "text" ? {} : { retries: run.retries }), notes: { ...state.notes, [run.kind]: run.note }, ...(picks.length >= FEWEST ? { picks } : {}) })
       set({ prompt: run.prompt, files: [] })
       if (run.files.length) void filesOf(run).then((files) => set({ files: [...files, ...state.files] }), () => toast("The files of this comparison did not come", { tone: "err" }))
     },
     /** Whether the names of one are hidden here. */
     hides: (id: string): boolean => views.get(id)?.hidden ?? false,
+    /** The columns of one from left to right, as this browser shows them; those of hidden names as they were asked. */
+    orderOf(id: string, columns: number): number[] {
+      const v = views.get(id), plain = Array.from({ length: columns }, (_, i) => i)
+      return v && !v.hidden && v.order.length <= columns ? [...v.order, ...plain.slice(v.order.length)] : plain
+    },
+    /** The columns of the one on the page in another order, kept in this browser like the mixed one. */
+    arrange(order: readonly number[]) {
+      const run = state.run
+      if (!run || order.length !== run.order.length) return
+      look(run.id, { ...views.get(run.id), hidden: run.hidden, order: [...order] })
+      set({ run: shown(run) })
+    },
     /** Hides the names and mixes the columns, or says who is who; the columns stay where they are then. */
     hide(hidden: boolean) {
       const run = state.run
