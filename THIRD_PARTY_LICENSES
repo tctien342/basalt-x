@@ -773,4 +773,4 @@ tslib: Copyright (c) Microsoft Corporation. Under the BSD Zero Clause License, w
 
 The fonts Geist and Geist Mono (serve/web/fonts/), Copyright 2024 The Geist Project Authors
 (https://github.com/vercel/geist-font), are under the SIL Open Font License 1.1: serve/web/fonts/OFL.txt. The words in
-docs/img/hero.svg and docs/img/bento.svg are outlines of the same font.
+docs/img/hero.webp and docs/img/bento.svg are drawn with the same font.

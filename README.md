@@ -1,17 +1,32 @@
-<p align="center"><img src="docs/img/hero.svg" alt="Basalt-X: a 132 GB model on two small cards. Qwen3.8-Flash-Next for a handful of agents at once, on two RTX 5060 Ti." width="100%"></p>
+<p align="center"><a href="https://basalt-x.botlm.app"><img src="docs/img/hero.webp" alt="An ultra mega banana vibe-coded engine that just works. A fork of Basalt, tuned for Qwen3.8-Flash-Next." width="100%"></a></p>
 
-**Basalt-X** is an inference engine and its web console, tuned for one home server. It keeps a large mixture-of-experts model split over two 16 GB graphics cards and
-system RAM, serves it to several agents through the OpenAI and Anthropic APIs, and lets the same machine teach the model new things. Non-commercial and open source.
+<p align="center"><b><a href="https://basalt-x.botlm.app">basalt-x.botlm.app</a></b>: what it does, in 3D</p>
+
+**Basalt-X** is a fork of [Basalt](https://github.com/jesdga95/basalt), with more features and optimizations on top. It is tuned for **Qwen3.8-Flash-Next** and runs it even where it does not fit on the graphics cards: the busiest experts on the cards, the others in system RAM. It serves several agents at once through the OpenAI and Anthropic APIs, has a web console of its own, and can teach the model new things on the same cards. Non-commercial and open source.
 
 <p align="center"><img src="docs/img/bento.svg" alt="What Basalt-X does, around a picture of its console: experts chosen for each prompt, a second pass while thinking, quick decisions, five conversations of 512K tokens, documentation it reads and searches, training on the same cards, 2-bit copies, thinking templates, aliases, notes, tools and a sandbox." width="100%"></p>
 
-## The machine
+## Models
 
-Everything here is built for, and measured on, one container:
+The engine is optimized for Qwen3.8-Flash-Next, and what stands here was made and tested with it. Other models have run on our server too, each with a part of it:
+
+| Model | Here | Not supported yet |
+|---|---|---|
+| **Qwen3.8-Flash-Next** | The model everything is built around | |
+| **[Agnes 3.1 Pro](docs/models/agnes-31-pro.md)** | Runs. It is Flash-Next fine-tuned, with 56 layers; an alias chooses how often its repeated layers run | Training, the looped form, Flash-Next's expert lists, 2-bit copies, context sizes that change the RoPE scaling |
+| **[Qwen4 35B A3B](docs/models/qwen4-35b-a3b.md)** | Ran our server until 22 December 2026, with adapters and the looped form | Unknown for all that came after that day |
+| **[Muse Glimmer](docs/models/museglimmer.md)** | Tried in December 2026 | Live adapters, knowledge packs, search by meaning, thinking templates, thinking off, training, the looped form |
+| **[NemoChonk 95B](docs/models/mistral5.md)** | Tried in December 2026 | The same as Muse Glimmer, and expert lists, Performance, 2-bit copies, video |
+
+One runs at a time. Basalt itself runs [more models](docs/models/index.md); those were not tried here.
+
+## Measured
+
+On our own server:
 
 | | |
 |---|---|
-| **Cards** | 2 × RTX 5060 Ti, 16 GB each, held at 150 W, no direct link between them |
+| **Cards** | 2 × RTX 5060 Ti, 16 GB each, PCIe 3.0 x8, held at 150 W |
 | **CPU** | 56 threads on two Xeon E5-2683 v4 (AVX2) |
 | **RAM** | 200 GB of DDR4 |
 | **Model** | Qwen3.8-Flash-Next, NVFP4-DQ8, a 132 GB file |
@@ -35,7 +50,7 @@ Everything here is built for, and measured on, one container:
 - **Quality or Performance**, for the whole engine, an alias or a single request.
 - **Conversations that fork:** a new one goes on from what another has read, pictures included.
 - **Its own work gives way:** notes, facts and tests stop in the middle of a sentence when you ask something, and go on afterwards.
-- **Another model from the page:** a second pack of the same model, changed while the server goes on, or [NemoChonk 95B](docs/models/mistral5.md) or [Muse Glimmer](docs/models/museglimmer.md), which have a part of what stands here. One runs at a time; a missing file is fetched when you choose it.
+- **Another model from the page:** a second pack of the same model, changed while the server goes on, or another model, each with a part of what stands here ([Models](#models)). One runs at a time; a missing file is fetched when you choose it.
 - **Kept cool:** the engine rests just enough to hold cards, processors, RAM and SSDs below the heat at which they slow themselves down.
 
 ### Thinks differently for each task
@@ -135,7 +150,7 @@ Every setting is explained on the console's *Engine* page. Python and commands o
 
 ## Credits
 
-Basalt-X stands on [Basalt](https://github.com/jesdga95/basalt) and, before it, [Strata](https://github.com/Niko1221/Strata). The model is [Qwen](https://huggingface.co/Qwen)'s, the quantized experts are [NVIDIA](https://huggingface.co/nvidia)'s, [Unsloth](https://huggingface.co/unsloth)'s and
+Basalt-X is a fork of [Basalt](https://github.com/jesdga95/basalt) by jesdga95, which itself goes back to [Strata](https://github.com/Niko1221/Strata). The model is [Qwen](https://huggingface.co/Qwen)'s, the quantized experts are [NVIDIA](https://huggingface.co/nvidia)'s, [Unsloth](https://huggingface.co/unsloth)'s and
 [ISTA DASLab](https://huggingface.co/ISTA-DASLab)'s, the looped layers [sliderforthewin](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next)'s. Everything else it borrows is named in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
 
 [MIT licence](LICENSE).

@@ -3,8 +3,7 @@
 [Agnes-AI/Agnes-3.1-Pro](https://huggingface.co/Agnes-AI/Agnes-3.1-Pro) is [Flash-Next](qwen38-flash-next.md) fine-tuned, with layers 20 to 23
 written out three times: 56 layers where Flash-Next has 48, every width the same. It runs on Flash-Next's code and kernels (`qwen4exp`).
 
-**It has not run on the cards here yet.** The converter, the chat template, the RoPE and the layer map for adapters are tested on the CPU, and the
-metadata of one published pack was read (below).
+**It runs on two 16 GB cards here since 1 January 2027,** from the published pack below. The converter was tested on the CPU only.
 
 ## Pack
 
