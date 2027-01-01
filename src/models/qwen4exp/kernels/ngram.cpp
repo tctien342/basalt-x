@@ -795,6 +795,7 @@ void PleTable::drop_rows() { impl_->reader.drop_rows(); }
 bool PleTable::save_rows(const std::string& path, std::string& err) { return impl_->reader.save_rows(path, err); }
 void PleTable::fill_rows(const std::string& path, std::function<bool()> busy) { impl_->reader.fill_rows(path, std::move(busy)); }
 void PleTable::end_fill() { impl_->reader.end_fill(); }
+bool PleTable::quiet() const { return impl_->reader.quiet(); }
 
 void PleTable::set_injected_delay_us(double us) { impl_->reader.set_injected_delay_us(us); }
 void PleTable::read_spans(bool on, std::vector<std::pair<double, double>>* out) { impl_->reader.read_spans(on, out); }

@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WHERE = ["src/models/qwen4exp/decode", "src/models/qwen4exp/prefill", "src/core/peer_experts_run.cpp"]
 TABLE = r"(?:\b(?:host_res|remote_res|d_res|h_res|res0|res1|ptab0|shadow0|shadow1|usage|heat_counts|res_|x\.res|hist_res))"
 LOOK = re.compile(TABLE + r"(?:\.data\(\))?\s*(?:\[|\+)\s*(.*)")
-CALL = re.compile(r"(?:->|\.)(?:slot_of|resident_blob|has_resident)\(([^,()]*(?:\([^()]*(?:\([^()]*\))?[^()]*\))*[^,()]*),")
+CALL = re.compile(r"(?:->|\.)(?:slot_of|resident_blob|has_resident|(?<=->)admit)\(((?:[^,()]|\((?:[^()]|\([^()]*\))*\))*),")
 BY_ROW = re.compile(r"\brow\(|\btable_row\(|\bat\(|\buser_row\(|^\s*at\]")
 LAYER = re.compile(r"\b(?:n_expert_?|E|NE)\b")
 # by the layer on purpose: "every expert is on the card" stays false when rows are shared, and the window keeps its ordinary graph

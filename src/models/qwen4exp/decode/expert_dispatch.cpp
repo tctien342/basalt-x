@@ -529,7 +529,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             if (e < 0 || e >= d.n_expert) continue;   // out of range: the pool refuses it, with a message
             int32_t slot = d.cache->slot_of(basalt::kernels::cpu::expert_layout().row(d.layers), e);
             if (slot == kNotResident) {
-                const int32_t cand = d.cache->admit(d.layers, e);
+                const int32_t cand = d.cache->admit(basalt::kernels::cpu::expert_layout().row(d.layers), e);
                 if (cand == kNotResident) {
                     ++d.cache_refused;
                     continue;

@@ -1006,6 +1006,8 @@ void PleReader::fill_rows(const std::string& path, std::function<bool()> busy) {
     }
 }
 
+bool PleReader::quiet() const { return impl_->quiet(); }
+
 void PleReader::end_fill() {
     impl_->fill_stop = true;
     if (impl_->filler.joinable()) impl_->filler.join();

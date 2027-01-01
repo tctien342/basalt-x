@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 
 #include <atomic>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,8 +27,10 @@ inline std::string repeats_file(const std::string& profile) { return profile.emp
 std::vector<int32_t> repeated_rows(const basalt::core::ModelGeometry& g, const basalt::kernels::cpu::ExpertLayout& lay);
 
 /// Compares the experts of every repeated layer with the first one's, byte for byte (15.9 GiB for Agnes-3.1-Pro).  `stop`: give up.
+/// `busy`: wait while it says so, asked before every 16 MiB (beside a reply such reads cost it speed; the disk may know no priorities).
 enum class SameExperts { Yes, No, Unknown };
-SameExperts compare_repeats(const basalt::core::ModelFile& pack, const std::vector<int32_t>& rows, const std::atomic<bool>& stop);
+SameExperts compare_repeats(const basalt::core::ModelFile& pack, const std::vector<int32_t>& rows, const std::atomic<bool>& stop,
+                            const std::function<bool()>& busy = {});
 bool write_repeats(const std::string& file, const basalt::core::ModelFile& pack, const std::vector<int32_t>& rows, bool same);
 
 /// Lets the repeated layers use the first one's places when `file` says that a comparison of this very pack found their experts the same.
@@ -35,9 +38,10 @@ bool write_repeats(const std::string& file, const basalt::core::ModelFile& pack,
 void share_repeats(const basalt::core::ModelFile& pack, const basalt::core::ModelGeometry& g, const std::string& file);
 
 /// Compares in the background, when the pack has repeated layers and `file` does not speak of it yet, and writes `file` for the next start.
+/// `pack` and what `busy` reads outlive it (serve.cpp: they are the callers'); its end waits for one step of the reading.
 class RepeatsCheck {
 public:
-    RepeatsCheck(const basalt::core::ModelFile& pack, const basalt::core::ModelGeometry& g, const std::string& file);
+    RepeatsCheck(const basalt::core::ModelFile& pack, const basalt::core::ModelGeometry& g, const std::string& file, std::function<bool()> busy);
     ~RepeatsCheck();
 private:
     std::atomic<bool> stop_{false};

@@ -110,6 +110,8 @@ public:
     void fill_rows(const std::string& path, std::function<bool()> busy);
     /// Ends that reading and waits for its thread: `busy` is not called after it.
     void end_fill();
+    /// No reply runs, as `fill_rows` takes it. Any thread.
+    bool quiet() const;
 
     /// Starts the keep-alive window again from now (no effect when it is off), so a long load that outlasted
     /// the window from `set_keepalive` still finds the SSD awake at the first request.

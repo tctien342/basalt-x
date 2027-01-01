@@ -112,8 +112,9 @@ std::string first_line(const std::string& file) {
 }
 }  // namespace
 
-SameExperts compare_repeats(const basalt::core::ModelFile& pack, const std::vector<int32_t>& rows, const std::atomic<bool>& stop) {
-    const auto& lay = basalt::kernels::cpu::expert_layout();
+SameExperts compare_repeats(const basalt::core::ModelFile& pack, const std::vector<int32_t>& rows, const std::atomic<bool>& stop,
+                            const std::function<bool()>& busy) {
+    const basalt::kernels::cpu::ExpertLayout lay = basalt::kernels::cpu::expert_layout();   // a copy: std::exit destroys the process's own beside this thread
     const auto* s = pack.find("experts");
     const int fd = s != nullptr ? basalt::platform::open_fd_utf8(s->path) : -1;
     if (fd < 0) return SameExperts::Unknown;
@@ -125,6 +126,7 @@ SameExperts compare_repeats(const basalt::core::ModelFile& pack, const std::vect
         const uint64_t at = s->offset + lay.layer_offset((int64_t) l), from = s->offset + lay.layer_offset(rows[l]), all = lay.layer_total_bytes((int64_t) l);
         for (uint64_t done = 0; out == SameExperts::Yes && done < all; done += kStep) {
             const uint64_t n = std::min(kStep, all - done);
+            while (!stop.load() && busy && busy()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
             if (stop.load() || !basalt::platform::pread_all(fd, a.data(), n, from + done) || !basalt::platform::pread_all(fd, b.data(), n, at + done))
                 out = SameExperts::Unknown;
             else if (std::memcmp(a.data(), b.data(), (size_t) n) != 0)
@@ -156,18 +158,18 @@ void share_repeats(const basalt::core::ModelFile& pack, const basalt::core::Mode
                       (long long) (g.run_first + g.run_len - 1));
 }
 
-RepeatsCheck::RepeatsCheck(const basalt::core::ModelFile& pack, const basalt::core::ModelGeometry& g, const std::string& file) {
+RepeatsCheck::RepeatsCheck(const basalt::core::ModelFile& pack, const basalt::core::ModelGeometry& g, const std::string& file, std::function<bool()> busy) {
     const std::vector<int32_t> rows = repeated_rows(g, basalt::kernels::cpu::expert_layout());
     if (rows.empty() || file.empty()) return;
     const std::string what = about(pack, rows);
     if (what.empty() || first_line(file).rfind(what + " ", 0) == 0) return;
-    work_ = std::thread([this, &pack, rows, file] {
+    work_ = std::thread([this, &pack, rows, file, busy = std::move(busy)] {
         basalt::platform::low_priority_thread_io();
         const auto t0 = std::chrono::steady_clock::now();
-        const SameExperts same = compare_repeats(pack, rows, stop_);
+        const SameExperts same = compare_repeats(pack, rows, stop_, busy);
         if (same == SameExperts::Unknown) return;
         const bool kept = write_repeats(file, pack, rows, same == SameExperts::Yes);
-        basalt::log::info("basalt serve", "the repeated layers' experts are %s (read in %.0f s)%s", same == SameExperts::Yes ? "the same" : "not the same",
+        basalt::log::info("basalt serve", "the repeated layers' experts are %s (read in %.0f s, the waits for replies with it)%s", same == SameExperts::Yes ? "the same" : "not the same",
                           std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
                           !kept ? ": not noted" : same == SameExperts::Yes ? ": the next start keeps them once" : "");
     });

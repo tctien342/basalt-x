@@ -89,6 +89,9 @@ int main() {
     const auto note = [&](const std::string& s) { std::ofstream(file, std::ios::trunc) << s; };
     check(compare_repeats(same, kRows, stop) == SameExperts::Yes, "the same bytes");
     check(compare_repeats(differ, kRows, stop) == SameExperts::No, "one expert differs");
+    int asked = 0;
+    check(compare_repeats(same, kRows, stop, [&] { return ++asked <= 3; }) == SameExperts::Yes && asked > 3, "it waits while a reply runs, then reads on");
+    check(compare_repeats(same, kRows, stop, [&] { stop = true; return true; }) == SameExperts::Unknown, "its end does not wait for the reply");
     stop = true;
     check(compare_repeats(same, kRows, stop) == SameExperts::Unknown, "a comparison that was stopped says nothing");
     check(!shares(same, file) && !shares(same, ""), "no file: not shared");

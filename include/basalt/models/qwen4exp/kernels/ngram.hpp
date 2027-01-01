@@ -237,6 +237,7 @@ public:
     bool save_rows(const std::string& path, std::string& err);                  ///< PleReader::save_rows
     void fill_rows(const std::string& path, std::function<bool()> busy);        ///< PleReader::fill_rows
     void end_fill();                                                            ///< PleReader::end_fill
+    bool quiet() const;                                                         ///< PleReader::quiet
 
     /// Fault injection (Direct mode): every row read completes no earlier than `us` after issue.
     void set_injected_delay_us(double us);
