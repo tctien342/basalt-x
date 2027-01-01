@@ -21,7 +21,7 @@ export interface Entry {
 export interface Report { entries: Entry[]; /** Whose figures the percentages go by. */ against: string; /** The model in use, as the runs name it. */ base: string; machine: string; model: string; /** What was on for all of them. */ on: string[]; measured: string[]; mind: string[]; release: string; day: string }
 
 /** What an alias has that is no acceleration, among the texts of `setupOf`. "Looped" says nothing here: the prompts run without thinking, so no reply loops. */
-const OTHER = /^(Adapters? |Quality mode$|Prompts read with all experts$)/, SILENT = /^(Looped$|Short prompts in Performance$)/
+const OTHER = /^(Adapters? |Quality mode$|Prompts read with all experts$)/, SILENT = /^(Looped(, \d passes)?$|Short prompts in Performance$)/
 const day = (at: number) => new Date(at * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })
 const packOf = (r: Result) => (r.pack ?? "").replace(/\.[a-z0-9]+$/i, "")
 const machineOf = (r: Result) => [r.gpu.replace(/, [\d +]+ GB( each)?$/, ""), r.cpu].join(" ")

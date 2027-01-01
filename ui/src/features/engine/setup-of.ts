@@ -10,7 +10,7 @@ export function setupOf(a: AliasRow | undefined, data: Pick<AliasesData, "expert
   const d = a.defaults ?? {}, mode = String(d.expert_mode ?? "full"), auto = keepBounds(mode), all = d.expert_reads === "full", copies = data.missed_q2 !== false      // without them on the engine an alias's wish for them does nothing
   return [
     a.adapters.length ? `${a.adapters.length === 1 ? "Adapter" : "Adapters"} ${a.adapters.join(", ")}` : "",
-    a.looped ? "Looped" : "",
+    a.looped ? (typeof a.looped === "number" ? `Looped, ${a.looped} passes` : "Looped") : "",
     auto ? `Auto ${auto[0]} to ${auto[1]} experts` : mode === "full" ? "" : `${modeRow(data.expert_modes, mode)?.name ?? mode} experts`,
     all && mode !== "full" && !mode.startsWith("auto-") ? "Prompts read with all experts" : "",
     d.adaptive_k === "fast" ? "Fast, 2 to 10 experts a word" : d.adaptive_k === "faster" ? "Faster, 1 to 10 experts a word" : d.adaptive_k ? `Adaptive K up to ${d.adaptive_k}` : "",

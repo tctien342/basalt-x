@@ -11,6 +11,7 @@ import { Outcome, Progress, Rows, Swap } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input, Switch, Textarea } from "@/components/ui/fields"
+import { Segmented } from "@/components/ui/segmented"
 import { Select } from "@/components/ui/select"
 import { Confirm } from "@/components/ui/overlay"
 import { Meter } from "@/components/ui/meter"
@@ -112,7 +113,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Loop guard", LOOP_GUARD[row.defaults?.loop_guard as LoopGuardMode]],
     ["Tools", changedTools(tools, row.tools)],
     ["Most tool calls in one reply", row.defaults?.max_tool_calls as number | undefined],
-    ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
+    ["Also served as", row.looped ? <><code className="font-mono text-sm">{row.name}:looped</code>{typeof row.looped === "number" ? `, ${row.looped} passes` : ""}</> : ""],
   ]
   return (
     <Page mark={<Avatar look={lookOf(aliasLooks(data), row.name)} size={32} />} title={row.name} note={heading(row.name)} actions={<>{toTry}<Link to={`/models/aliases/new?from=${encodeURIComponent(row.name)}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 font-medium hover:bg-hover"><IconCopyPlus className="size-4" />Duplicate</Link></>}>
@@ -213,6 +214,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const messages = { errors, warnings }
   // a server with one model does not say which pack it runs: the line then names the pack it was measured on
   const pack = usePoll("model-choice", async () => readChoice(await api.modelChoice.state().catch(() => null)), { intervalMs: 60_000 }).data?.model
+  const passes = data.loop?.default || 2      // what `looped: true` stands for
   const measured = (what: Optimisation | "") => (what ? <p className="text-sm text-pretty text-fg-3">{measuredLine(what, pack)}</p> : null)
   const makeLive = async () => {
     try {
@@ -398,11 +400,17 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               }} /> : null}
               <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
               <div className="grid gap-3">
-                <Explained art={<LoopArt on={draft.status === "live" && draft.looped} />}>For harder questions: in the looped form a reply that thinks goes through the middle layers more than once for each word, which is slower. Of the speed settings above only the list of experts acts there: experts for each word, 2-bit copies and Performance do nothing in a looped reply. When it loops and how often is set on the Engine page.</Explained>
-              <label className="flex items-start gap-3">
-                <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
-                <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
-              </label>
+                <Explained art={<LoopArt on={draft.status === "live" && !!draft.looped} />}>For harder questions: in the looped form a reply that thinks goes through the middle layers more than once for each word, which is slower. Of the speed settings above only the list of experts acts there: experts for each word, 2-bit copies and Performance do nothing in a looped reply. When it loops and how often is set on the Engine page.</Explained>
+              <div className="grid justify-items-start gap-1.5">
+                <span>Also serve a looped form</span>
+                {draft.status === "live" ? (
+                  <Segmented label="Also serve a looped form" value={draft.looped ? String(draft.looped === true ? passes : draft.looped) : "off"}
+                    // the setting's number, picked for an alias that was saved as `true`, stays `true`
+                    onChange={(v) => set({ looped: v === "off" ? false : saved.looped === true && Number(v) === passes ? true : Number(v) })}
+                    options={[{ value: "off", label: "Off" }, { value: "2", label: "2 passes" }, ...((data.loop?.most ?? 3) >= 3 ? [{ value: "3", label: "3 passes" }] : [])]} />
+                ) : null}
+                <span className="text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list. A looped reply is slower with each pass. 3 passes also take more graphics memory from the experts, for the whole engine, from its next start. Quality: not measured.</> : "Only a live alias can have one."}</span>
+              </div>
               {measured(draft.status === "live" && draft.looped ? "looped" : "")}
               </div>
             </div>

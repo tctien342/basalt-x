@@ -35,6 +35,8 @@ The Model tab: `thinking_switch` (a switch, shown when `/v1/aliases` says `think
 
 `loop_guard` (`LoopGuard.tsx`, Model tab): what happens to a reply that repeats itself, as the engine (not stored), `observe` or `off`. The engine's own mode comes as `loop_guard` of `/v1/lora/aliases`; when it is lower, the field says so, and without it there is no control.
 
+`looped` (Model tab): Off, 2 or 3 passes. A stored `true` shows as the setting's number (`loop.default` of `/v1/lora/aliases`) and stays `true` unless another is picked; 3 is offered unless `loop.most` is 2. What the running engine does otherwise comes as a warning of the check.
+
 The Context tab (`ContextSize.tsx`, rules in `context.ts`): `defaults.context`, that is `size` (64K to 1M, or `infinity`), `base` (Infinity only: what it reads at a time) and `rope` (a stretch of 2 at 512K, 4 at 1M). The usual 512K without a stretch is not stored. What the running engine can do comes as `context_choices` of `/v1/lora/aliases`; what it cannot is shut with its reason (`whyNot`), and without that field there is no tab. A new measurement changes the words in `ContextSize.tsx`.
 `avatar` (General tab, "Another one"): one that no other alias has, sent with the save; empty follows from the name, and a copy starts with that. The button is hidden on a server that does not know the field. The rules are in `src/lib/avatar.ts`.
 `ContextPicture.tsx` draws the choice: the window on a scale of 1M with the model's positions as marks, and for Infinity a lane for each thing that is kept, as wide as its budget (`budgetsOf`, the same formulas as the server's, with an example of 8K for system prompt and tools). It moves with the `fold-*` classes of `motion.css`, stands still out of sight, and is right standing still.
