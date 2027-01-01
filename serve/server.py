@@ -421,7 +421,11 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
         if ucen.path and given and os.path.abspath(given) != os.path.abspath(ucen.path):
             raise ModelError(f"adapters.{ucen.name}: --ucen-artifact names another file")
         if ucen.path and not given:
-            cfg["args"] += ["--ucen-artifact", ucen.path]
+            try:
+                cfg["args"] += ["--ucen-artifact", ucen.path if a.mock_engine else
+                                lora.ucen_file(ucen.path, model_geometry(a), Path(cfg["log"]).parent / "lora")]
+            except lora.AdapterError as e:
+                raise ModelError(str(e)) from None
         elif not given:
             raise ModelError(f"adapters.{ucen.name}: no \"path\" and no --ucen-artifact")
     kv, files = {}, {}

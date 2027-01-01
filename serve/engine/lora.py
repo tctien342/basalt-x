@@ -27,7 +27,7 @@ import math
 import os
 import re
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -553,17 +553,64 @@ def pattern_value(pattern: dict, stem: str, default):
     return pattern[max(hits, key=len)] if hits else default
 
 
-# Models of one shape whose layers do not stand for each other (Agnes-3.1-Pro's 24-55 are Flash-Next's 20-23 twice more and its 24-47): the tensors
-# of an adapter fit both, only its base's name tells them apart.
+# Models of one shape whose layers do not stand for each other: the tensors of an adapter fit both, only its base's name tells them apart.
 MODEL_LAYERS = {"qwen3.8-flash-next": 48, "agnes-3.1-pro": 56}
+# (the adapter's layers, the model's): for each layer of the model the adapter's layer it was made from. Agnes-3.1-Pro is Flash-Next fine-tuned,
+# its layers 20 to 23 written out three times.
+LAYER_MAPS = {(48, 56): (*range(24), *range(20, 24), *range(20, 24), *range(24, 48))}
+# What writes to the residual stream: each of n runs of a layer has 1/n of the original's weights there, so 1/n of an adapter's change too.
+OUTPUT_KINDS = {"o_proj", "out_proj", "shared_expert.down_proj", "experts.down_proj"}
 
 
-def check_base(src: Path, cfg: dict, g: Geometry) -> None:
-    """AdapterError for an adapter that names one of MODEL_LAYERS while the model here is another of them."""
+def layer_map(src: Path, cfg: dict, layers, g: Geometry) -> dict[int, list[int]] | None:
+    """{the adapter's layer: the model's layers it goes to} for an adapter of another of MODEL_LAYERS that has a map to this one, None for the
+    model's own. `layers`: those the adapter has (-1: the head). Whose it is its base's name says, or, when that is another name, its last
+    layer. AdapterError without a map, and when neither says it."""
+    if g.n_layers not in MODEL_LAYERS.values() or (last := max(layers, default=-1)) < 0:
+        return None
     base = str(cfg.get("base_model_name_or_path") or "").rstrip("/")
-    theirs = next((n for m, n in MODEL_LAYERS.items() if base.rpartition("/")[2].lower().startswith(m)), None)
-    if theirs is not None and theirs != g.n_layers and g.n_layers in MODEL_LAYERS.values():
-        raise AdapterError(f"{src.name}: made for {base} ({theirs} layers), the model here has {g.n_layers}: its layers would land on others")
+    theirs = next((n for m, n in MODEL_LAYERS.items() if base.rpartition("/")[2].lower().startswith(m)), None) or \
+        next((n for n in MODEL_LAYERS.values() if last == n - 1), None)
+    if theirs is None and last < min(MODEL_LAYERS.values()) < g.n_layers:
+        raise AdapterError(f"{src.name}: neither its base_model_name_or_path ({base or 'none'}) nor its last layer ({last}) says which model it is for: "
+                           f"{' or '.join(MODEL_LAYERS)}")
+    if theirs is None or theirs == g.n_layers:
+        return None
+    if (theirs, g.n_layers) not in LAYER_MAPS:
+        raise AdapterError(f"{src.name}: made for {base or 'another model'} ({theirs} layers), the model here has {g.n_layers}: its layers would land on others")
+    if last >= theirs:
+        raise AdapterError(f"{src.name}: layer {last}, but {base} has {theirs} layers")
+    to = {-1: [-1], **{n: [] for n in range(theirs)}}
+    for here, there in enumerate(LAYER_MAPS[theirs, g.n_layers]):
+        to[there].append(here)
+    return to
+
+
+def mapped(modules: list, to: dict[int, list[int]]) -> list:
+    """`modules` (Module, lora_experts.ExpertModule) on the layers of a `layer_map`."""
+    return [replace(m, layer=here, scale=m.scale / len(to[m.layer]) if m.kind in OUTPUT_KINDS else m.scale) for m in modules for here in to[m.layer]]
+
+
+def ucen_file(path: str, g: Geometry, cache: Path) -> str:
+    """The ucen artifact (FP32 [layers][n_embd][2]) for this model: the file itself, or its rows put on the model's layers by LAYER_MAPS, kept in
+    `cache`. A projection takes the same part out of whatever a layer writes, so every run of a layer has the whole row. A file of any other
+    size goes to the engine as it is, which refuses it."""
+    row = g.n_embd * 2 * 4
+    try:
+        size = os.path.getsize(path)
+        of = LAYER_MAPS.get((size // row, g.n_layers)) if size % row == 0 else None
+        if of is None:
+            return path
+        rows = np.fromfile(path, dtype="<f4").reshape(-1, g.n_embd * 2)[list(of)].tobytes()
+        out = cache / f"ucen-{hashlib.sha256(rows).hexdigest()[:24]}.f32le"
+        if not out.is_file():
+            cache.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_bytes(rows)
+            os.replace(tmp, out)
+        return str(out)
+    except OSError as e:
+        raise AdapterError(f"ucen: {e}") from None
 
 
 def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
@@ -574,7 +621,6 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         raise AdapterError(f"{src}: adapter_config.json: {e}") from None
     if not isinstance(cfg, dict) or cfg.get("peft_type", "LORA") != "LORA":
         raise AdapterError(f"{src}: not a LoRA adapter")
-    check_base(src, cfg, g)
     for key in ("use_dora", "fan_in_fan_out", "modules_to_save", "layers_to_transform"):
         if cfg.get(key):
             raise AdapterError(f"{src}: {key} is not supported")
@@ -602,6 +648,7 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         stems[(mod, layer)] = name[len("base_model.model."):name.rindex(".lora_")]
     if not pairs and not experts:
         raise AdapterError(f"{src.name}: no LoRA tensors")
+    to = layer_map(src, cfg, {layer for _, layer in pairs} | {m.layer for m in experts}, g)
     out = []
     for (mod, layer), ab in sorted(pairs.items(), key=lambda kv: (kv[0][1], KIND[kv[0][0]])):
         where = f"{src.name}: {mod}" + ("" if layer < 0 else f" of layer {layer}")
@@ -626,6 +673,8 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
             raise AdapterError(f"{where}: {e}") from None
         out.append(Module(mod, layer, (ma / math.sqrt(mr) if cfg.get("use_rslora") else ma / mr) * strength, a, b))
     out.extend(experts)
+    if to is not None:
+        out = mapped(out, to)
     out.sort(key=lambda m: (m.layer, PEFT_KIND[m.kind]))
     return out
 

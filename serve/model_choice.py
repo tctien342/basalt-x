@@ -40,11 +40,13 @@ from pathlib import Path
 from serve.engine.flags import flag_value
 from serve.model_fetch import Fetch, size_text
 
-# What a model's port lacks of what the console offers, by architecture, in the page's words; an architecture not named lacks nothing.
+# What a model's port lacks of what the console offers, by architecture, in the page's words; an architecture not named lacks nothing. ARCH/LAYERS
+# is one model of an architecture (Agnes-3.1-Pro: what was made for Flash-Next's 48 layers and plain RoPE).
 _NOT_PORTED = ("Changing LoRAs while it runs", "Knowledge packs", "Search by meaning in notes and knowledge", "Thinking templates",
                "Training", "Profile view", "Looped model", "Context milestones")
 LACKS = {"mistral5": (*_NOT_PORTED, "Expert lists", "Quality modes", "2-bit copies of experts", "Fast restart", "Thinking off", "Video"),
-         "museglimmer": (*_NOT_PORTED, "Thinking off")}
+         "museglimmer": (*_NOT_PORTED, "Thinking off"),
+         "qwen4exp/56": ("Training", "Looped model", "Expert lists made for Flash-Next", "2-bit copies of experts", "Context sizes by a RoPE tick")}
 ENGINE_FREE_S = 60.0    # for a call of the server's own to leave the engine before a change
 START_TRIES = 2         # of a pack's load: a second one for VRAM that is still being released, not a third for the requests that wait
 CURRENT = None          # this process's ModelChoice, for `run`
@@ -209,7 +211,10 @@ class ModelChoice:
             from serve.engine.modelfile import ModelFile
             try:
                 meta = json.loads(ModelFile(entry["file"]).read("meta"))
-                entry["arch"] = (meta.get("gguf_kv") or {}).get("general.architecture")
+                kv = meta.get("gguf_kv") or {}
+                arch = kv.get("general.architecture")
+                one = f"{arch}/{kv.get(f'{arch}.block_count')}"
+                entry["arch"] = one if one in LACKS else arch
             except (OSError, ValueError, KeyError, struct.error):
                 pass                            # not there, or not a model file: asked again next time
         try:
