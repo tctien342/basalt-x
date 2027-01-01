@@ -80,7 +80,7 @@ privilege escalation inside the chain (no caps, no_new_privs, non-root), disk (t
 `Sandbox.problem()` (startup self-check, one trial run) and `Sandbox.run()`. Side effects: spawns processes and transient
 `run-*.scope` units that disappear with the run; no files are written on the host. Measured startup overhead on CT100
 (median of 9, scope mode / taskset mode): `print(1)` 69 / 29 ms, `import numpy` 176 / 116 ms, `import sympy` 443 / 382 ms.
-`browser.sh` adds the browser that checks the pages of comparisons (`serve/compare/README.md`): Lightpanda, one pinned file in `/opt/basalt-browser`, 75 MB. It is not needed for anything else.
+`browser.sh` adds the browsers that check the pages of comparisons and the backgrounds of their picture (`serve/compare/README.md`), pinned, into `/opt/basalt-browser`: `chrome-headless-shell-<version>` of Google's Chrome for Testing (282 MB; the link `chrome-headless-shell` names the one in use) and Lightpanda (75 MB), which is used when that link is gone. They are not needed for anything else. Their jail is `BrowserSandbox`: as above without a network, and it works only when a CPU has nothing else to do, on the second threads of the cores; its scope ends by itself 10 s after the time of a check.
 
 Requires root (setpriv), `bwrap`, `setpriv`, the `basalt-sbx` user and the venv; otherwise `problem()` says which is missing
 and the bridge should disable python items.

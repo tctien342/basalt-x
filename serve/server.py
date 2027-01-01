@@ -761,7 +761,7 @@ def train_of(a, router):
         return None
     from serve.chats import Chats
     from serve.compare.center import Center
-    from serve.compare.check import BROWSER, Checker
+    from serve.compare.check import Checker
     from serve.compare.store import Store
     from serve.grounds.check import Check as GroundCheck
     from serve.grounds.grounds import Grounds
@@ -778,7 +778,7 @@ def train_of(a, router):
                                 sandbox=jail(a.mini_tools_python["venv"]) if a.mini_tools_python else None)
         svc.chats = Chats(os.path.join(a.train["path"], "chats.sqlite"))
         jailed = a.mini_tools_python or {}
-        svc.comparisons = Center(Store(a.train["path"]), svc, router, host, a.port, key=lambda: a.api_key, check=Checker(jailed.get("venv"), jailed.get("browser") or BROWSER))
+        svc.comparisons = Center(Store(a.train["path"]), svc, router, host, a.port, key=lambda: a.api_key, check=Checker(jailed.get("venv"), jailed.get("browser")))
         svc.grounds = Grounds(GroundStore(a.train["path"]), svc.comparisons, GroundCheck(svc.comparisons.check), svc.helper.job("compare-backgrounds", lambda: svc.model))
         svc.request_log = RequestLog(os.path.join(a.train["path"], "requests.sqlite"))
         svc.knowledge = svc.system_tools.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train, helper=svc.helper)

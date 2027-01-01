@@ -1,9 +1,14 @@
-"""The check of an HTML or SVG answer (serve/compare/check.py). Its text always; with a browser the pages of compare_pages.py too: BASALT_BROWSER=/path/to/lightpanda (or
-chrome-headless-shell), as root on a machine with the sandbox (tools/sandbox/install.sh)."""
+"""The check of an HTML or SVG answer (serve/compare/check.py). Its text always; with a browser the pages of compare_pages.py too: BASALT_BROWSER=/path/to/chrome-headless-shell (or
+lightpanda), as root on a machine with the sandbox (tools/sandbox/install.sh). BASALT_BROWSER_CHECKS: how many checks in a row the test of what is left behind makes."""
 import argparse
 import json
 import os
+import signal
+import socket
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -146,6 +151,18 @@ class Gapped(unittest.TestCase):
         self.assertEqual(self.judge(wide, **self.threw("Uncaught TypeError: Cannot read properties of undefined (reading 'c')"))[0], False)
         self.assertEqual(self.judge(wide, **self.threw("Uncaught RangeError: Invalid array length"))[0], None)
 
+    def test_what_the_shell_cannot_do_is_not_the_pages_fault(self):
+        chrome, null = {"program": "HeadlessChrome/159", "where": [], "said": [], "remarks": []}, self.threw("Uncaught TypeError: Cannot read properties of null (reading 'requestDevice')")
+        self.assertEqual(self.judge(**chrome, lacks=["WebGPU"], **null), (None, [], ["WebGPU"]))
+        self.assertEqual(self.judge(**chrome, lacks=[], **null), (False, ["script"], []))
+        self.assertEqual(self.judge(**chrome, lacks=["WebGPU"]), (True, [], []))                       # it did without
+        self.assertEqual(self.judge(**chrome, lacks=["WebGPU"], **self.threw("Uncaught SyntaxError: Unexpected token ')'", True)), (False, ["script"], []))
+        self.assertEqual(self.judge(**chrome, slow="drawing", empty=True), (None, [], ["3D drawing that is too slow without a graphics card"]))
+        self.assertEqual(self.judge(**chrome, slow="workers"), (None, [], ["background scripts that take all the time"]))
+        self.assertEqual(self.judge(**chrome, slow="drawing", **null)[:2], (False, ["script"]))         # what it threw before that counts
+        link = {"text": "The shader program does not link: too many varyings", "line": 1, "column": 0, "compile": False, "limit": True}
+        self.assertEqual(self.judge(**chrome, errors=[link]), (None, [], ["WebGL"]))
+
     def test_an_address_outside_is_certain(self):
         self.assertEqual(self.judge("getContext webgl", asks=["a.json", "/a.json"], **self.threw("Uncaught TypeError: x is null")), (False, ["outside"], []))
         self.assertEqual(self.judge(asks=["https://fonts.googleapis.com/css2?family=Inter", "%23n"]), (True, [], []))
@@ -178,13 +195,13 @@ class Browser(unittest.TestCase):
     def test_every_faulty_page_is_found_and_no_sound_one_is_blamed(self):
         def one(item):
             return item[0], Checker(VENV, BROWSER)(fenced(item[1]), item[0].rpartition(".")[2])
-        with ThreadPoolExecutor(8) as pool:
+        with ThreadPoolExecutor(6) as pool:            # about 100 threads each, and the jail's user may have 1024 (sandbox.NPROC)
             got = dict(pool.map(one, compare_pages.ALL.items()))
         self.assertEqual([n for n, g in got.items() if not g["browser"]], [])
         self.assertEqual({n: g["errors"] for n, g in got.items() if n.startswith("good") and g["sound"] is False}, {})
         self.assertEqual({n: g for n, g in got.items() if n.startswith("bad") and g["sound"] is not False}, {})
         self.assertEqual((got["bad-tetris.html"]["errors"][0]["text"], got["bad-tetris.html"]["gaps"]), ("Uncaught TypeError: Cannot read properties of undefined (reading 'color')", []))
-        self.assertEqual((got["bad-snake.html"]["errors"][0]["line"], json.dumps(got["good-fetchguard.html"]["notes"])), (13, '["console: 1 items"]'))
+        self.assertEqual((got["bad-snake.html"]["errors"][0]["line"], got["good-fetchguard.html"]["notes"][0]), (13, "console: 1 items"))
 
     def test_a_browser_that_does_not_run(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -194,6 +211,141 @@ class Browser(unittest.TestCase):
                 f.write("#!/bin/sh\nexit 1\n")
             os.chmod(path, 0o755)
             self.assertEqual((Checker(VENV, path)(fenced("<p>a</p>"), "html")["browser"], Checker(VENV, path)(fenced("<p>a</p>"), "html")["sound"]), (False, True))
+
+
+TO_CHROME = BROWSER is not None and "lightpanda" not in os.path.basename(BROWSER).lower()
+page = lambda script, body="<p>x</p>": compare_pages.SHELL % ("", body, script)      # noqa: E731
+EATS = page("const a=[];setInterval(()=>{for(let i=0;i<4;i++)a.push(new Uint8Array(3e7).fill(1))},5)")
+TRIES = page("""const say=(...x)=>console.error(...x), read=(name,u)=>fetch(u).then(r=>r.text()).then(t=>say('READ',name,t.length)).catch(()=>{});
+read('file','file:///etc/passwd');read('own','file:///opt/main.py');read('host','http://127.0.0.1:%d/');
+const f=document.createElement('iframe');f.src='file:///etc/passwd';f.onload=()=>{try{say('READ frame',f.contentDocument.body.textContent.length)}catch{}};document.body.append(f);
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['x'.repeat(9e6)]));a.download='left.bin';document.body.append(a);for(let i=0;i<5;i++)a.click();
+for(let i=0;i<50;i++)if(window.open('about:blank'))say('OPENED');
+try{new SharedArrayBuffer(8)}catch{}""")
+
+
+@unittest.skipUnless(TO_CHROME, "BASALT_BROWSER is not chrome-headless-shell")
+class Shell(unittest.TestCase):
+    """What only a full browser can say, and what keeps its pages in."""
+    THERE = f"/opt/browser-of-{os.getpid()}"           # where the jail of these tests has it: so its processes are told from those of others
+
+    def ours(self):
+        from serve.sandbox import BrowserSandbox
+        self.addCleanup(setattr, BrowserSandbox, "there", BrowserSandbox.there)
+        BrowserSandbox.there = self.THERE
+        checker = Checker(VENV, BROWSER)
+        self.assertIsNotNone(checker.run("<p>a</p>", "html"))
+        self.assertEqual(checker.sandbox.confinement, "systemd-run")
+        return checker
+
+    def test_what_a_full_browser_says(self):
+        def one(item):
+            name, (text, want) = item
+            got = Checker(VENV, BROWSER)(fenced(text), "html")
+            first = (got["errors"] or [{"kind": None, "line": None, "text": ""}])[0]
+            return name, (got["sound"], first["kind"], first["line"], want[3] in first["text"], want[4] in json.dumps(got["gaps"] + got["notes"])), (*want[:3], True, True)
+        heavy = "good-scene.html"
+        with ThreadPoolExecutor(6) as pool:            # a small page uses a fifth of one CPU
+            rows = list(pool.map(one, [x for x in compare_pages.FULL_ALL.items() if x[0] != heavy]))
+        for name, got, want in [*rows, one((heavy, compare_pages.FULL_ALL[heavy]))]:
+            with self.subTest(page=name):
+                self.assertEqual(got, want)
+
+    def test_who_called_it_is_said(self):
+        got = Checker(VENV, BROWSER)(fenced(compare_pages.FULL_ALL["bad-stack.html"][0]), "html")
+        self.assertEqual(got["errors"][0]["stack"], [["inner", 12], ["outer", 14], ["", 15]])
+        self.assertIn("(line 12: return x.y.z}); called from outer (line 14), line 15", mending(got))
+
+    def test_a_page_gets_nowhere(self):
+        seen = []
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(0.2)
+
+            def serve():
+                while not over.is_set():
+                    try:
+                        seen.append(server.accept())
+                    except OSError:
+                        pass
+            over = threading.Event()
+            thread = threading.Thread(target=serve)
+            thread.start()
+            try:
+                got = Checker(VENV, BROWSER)(fenced(TRIES % server.getsockname()[1]), "html")
+            finally:
+                over.set()
+                thread.join()
+        said = " ".join(got["notes"])
+        self.assertEqual((got["browser"], "READ" in said, "OPENED" in said, seen), (True, False, False, []), got)
+        self.assertTrue(any("127.0.0.1" in e["text"] for e in got["errors"]), got)
+
+    def test_whoever_breaks_out_of_the_browser_is_still_in_the_jail(self):
+        """The same jail with a program of its own in the browser's place, as if the page had taken the browser over."""
+        checker = self.ours()
+        code = """import os, socket
+def can(f):
+    try: f(); return True
+    except OSError: return False
+net = lambda host, port: can(lambda: socket.create_connection((host, port), 2))
+print(dict(uid=os.getuid() == 0, root=can(lambda: os.listdir("/root")), passwd=os.path.exists("/etc/passwd"), cards=[x for x in os.listdir("/dev") if "nvidia" in x or x == "dri"],
+  lan=net("192.168.14.30", 8080), here=net("127.0.0.1", 8080), nets=[n for _, n in socket.if_nameindex()], writes=[p for p in ("/opt/x", "/usr/x", "/etc/x", "/x", "/opt/browser/x") if can(lambda: open(p, "w"))],
+  others=len([p for p in os.listdir("/proc") if p.isdigit()]) > 5, idle=os.sched_getscheduler(0) == os.SCHED_IDLE, nice=os.nice(0)))"""
+        got = checker.sandbox.run(code)
+        self.assertEqual(eval(got["stdout"] or "None"), dict(uid=False, root=False, passwd=False, cards=[], lan=False, here=False, nets=["lo"], writes=[], others=False, idle=True, nice=19), got)
+
+    @staticmethod
+    def left():
+        """What a check could leave behind on the machine."""
+        shells = [pid for pid in os.listdir("/proc") if pid.isdigit() and Shell.runs(pid)]
+        return {"processes": shells, "fds": len(os.listdir("/proc/self/fd")), "threads": threading.active_count(),
+                **{folder: sorted(n for n in os.listdir(folder) if any(w in n.lower() for w in ("chrom", "profile", "left.bin", ".org.", "scoped_dir", "swift"))) for folder in ("/tmp", "/dev/shm", "/var/tmp")}}
+
+    @staticmethod
+    def runs(pid):
+        try:
+            with open(f"/proc/{pid}/cmdline") as f:
+                return Shell.THERE in f.read()
+        except OSError:
+            return False
+
+    def gone(self, before):
+        until = time.monotonic() + 5                   # the kernel takes a moment to put a namespace away
+        while (now := self.left()) != before and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertEqual(now, before)
+
+    def test_nothing_is_left(self):
+        checks = int(os.environ.get("BASALT_BROWSER_CHECKS", "10"))
+        checker = self.ours()
+        before, ends = self.left(), []
+        self.assertEqual(before["processes"], [])
+        for i in range(checks):
+            way, stop = ("good", "faulty", "eats", "webgl", "stopped")[i % 5], threading.Event()
+            if way == "stopped":                       # while it hangs, as when a comparison is stopped
+                threading.Timer(2, stop.set).start()
+            text = {"good": compare_pages.ALL["good-snake.html"], "faulty": compare_pages.ALL["bad-tetris.html"], "eats": EATS, "webgl": compare_pages.ALL["good-cube.html"], "stopped": compare_pages.FULL_ALL["bad-loop.html"][0]}[way]
+            got = checker(fenced(text), "html", stop=stop)
+            ends.append((way, got["browser"], got["sound"]))
+        self.assertEqual(set(ends), {("good", True, True), ("faulty", True, False), ("eats", False, True), ("webgl", True, True), ("stopped", False, True)})      # cut short or out of memory: the check's failure, not the answer's
+        self.gone(before)
+
+    def test_it_ends_with_the_time_and_with_its_caller(self):
+        checker = self.ours()
+        before = self.left()
+        checker.sandbox.wall_s = 2
+        self.assertIsNone(checker.run(compare_pages.FULL_ALL["bad-loop.html"][0], "html"))
+        self.gone(before)
+        code = f"from serve.compare.check import Checker\nfrom serve.sandbox import BrowserSandbox\nfrom serve.tests import compare_pages as p\nBrowserSandbox.there = {self.THERE!r}\nChecker({VENV!r}, {BROWSER!r}).run(p.FULL_ALL['bad-loop.html'][0], 'html')"
+        caller = subprocess.Popen([sys.executable, "-c", code])
+        try:
+            until = time.monotonic() + 20
+            while len(self.left()["processes"]) < 4 and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertGreater(len(self.left()["processes"]), 3)
+        finally:
+            os.kill(caller.pid, signal.SIGKILL)        # as when the bridge is killed
+            caller.wait()
+        self.gone(before)
 
 
 if __name__ == "__main__":

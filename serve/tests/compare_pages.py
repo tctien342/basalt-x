@@ -56,3 +56,48 @@ document.getElementById('start').addEventListener('click',save)"""),
 SVGS = {"good-a":'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><rect width="9" height="9" fill="url(#g)"/><style>.a{fill:red}</style></svg>',
 "good-b":'<?xml version="1.0"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100px" height="50px"><path id="p" d="M0 0L9 9"/><use xlink:href="#p"/><text x="1" y="9">Trà &#8364;</text></svg>'}
 ALL = {**{name + ".html": SHELL % page for name, page in PAGES.items()}, **{name + ".svg": text for name, text in SVGS.items()}}
+
+# Pages for a full browser (chrome-headless-shell): (page, what the check says of it: sound, kind of the error, line, words in it, words in a gap or note)
+_GL = """const c=document.getElementById('c'),gl=c.getContext('webgl2');
+const make=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o};
+const link=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,make(gl.VERTEX_SHADER,v));gl.attachShader(p,make(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);return p};
+const VERT=`#version 300 es
+in vec3 at; in vec3 up; uniform mat4 m; uniform vec3 put; out vec3 n; out vec3 w;
+void main(){ n=up; w=at+put; gl_Position=m*vec4(w,1.); }`;
+const FRAG=`#version 300 es
+precision highp float; in vec3 n; in vec3 w; uniform vec3 lamp[8]; out vec4 o;
+void main(){ vec3 s=vec3(.04); for(int i=0;i<8;i++){ vec3 l=lamp[i]-w; float d=length(l); l/=d; s+=max(dot(normalize(n),l),0.)*vec3(.9,.7,.5)*9./(d*d)+pow(max(dot(reflect(-l,normalize(n)),vec3(0,0,1)),0.),32.)*.2; } o=vec4(s,1.); }`;
+"""
+# a scene of the size that a page with a 3D library has: 400 objects, each its own draw call, 460,000 triangles, 8 lamps, the whole window
+_SCENE = _GL + """c.width=innerWidth;c.height=innerHeight;
+const p=link(VERT,FRAG);gl.useProgram(p);const at=[],up=[],ix=[],N=24;
+for(let i=0;i<=N;i++)for(let j=0;j<=N;j++){const a=i/N*Math.PI,b=j/N*2*Math.PI,v=[Math.sin(a)*Math.cos(b),Math.cos(a),Math.sin(a)*Math.sin(b)];up.push(...v);at.push(...v.map(x=>x*.4));if(i<N&&j<N){const k=i*(N+1)+j;ix.push(k,k+1,k+N+1,k+1,k+N+2,k+N+1)}}
+const buffer=(name,data)=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);const l=gl.getAttribLocation(p,name);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,3,gl.FLOAT,false,0,0)};
+buffer('at',at);buffer('up',up);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(ix),gl.STATIC_DRAW);
+gl.enable(gl.DEPTH_TEST);gl.uniform3fv(gl.getUniformLocation(p,'lamp'),Array.from({length:24},(_,i)=>i%3==2?4:Math.sin(i*7)*8));
+const put=gl.getUniformLocation(p,'put'),m=gl.getUniformLocation(p,'m'),f=1.5,asp=c.width/c.height;
+function draw(t){gl.viewport(0,0,c.width,c.height);gl.clearColor(.02,.02,.05,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniformMatrix4fv(m,false,[f/asp,0,0,0,0,f,0,0,0,0,-1.02,-1,0,0,14,16]);
+for(let i=0;i<400;i++){gl.uniform3f(put,i%20-9.5,(i/20|0)-9.5,Math.sin(t/500+i));gl.drawElements(gl.TRIANGLES,ix.length,gl.UNSIGNED_SHORT,0)}requestAnimationFrame(draw)}draw(0)"""
+_CANVAS = '<canvas id="c" width="300" height="200"></canvas>'
+FULL = {
+"good-scene": (("body{margin:0}canvas{display:block}", _CANVAS, _SCENE), (True, None, None, "", "")),
+"good-gl1": (("", _CANVAS, "const gl=document.getElementById('c').getContext('webgl');gl.clearColor(1,0,0,1);gl.enable(gl.SCISSOR_TEST);gl.scissor(0,0,99,99);gl.clear(gl.COLOR_BUFFER_BIT);if(gl.getError())throw new Error('no')"), (True, None, None, "", "")),
+"good-nogl": (("", '<p id="o">-</p>', "document.getElementById('o').textContent=document.createElement('canvas').getContext('webgl')?'yes':'no';document.createElement('canvas').getContext('2d')"), (True, None, None, "", "")),
+"good-lets-go": (("", _CANVAS + "<p>x</p>", _GL + "gl.clear(gl.COLOR_BUFFER_BIT);gl.getExtension('WEBGL_lose_context').loseContext()"), (True, None, None, "", "context was lost")),
+"good-blank": (("", _CANVAS + "<p>x</p>", "document.getElementById('c').getContext('2d').clearRect(0,0,9,9)"), (True, None, None, "", "one plain colour")),
+"good-debugger": (("", "<p>x</p>", "debugger;document.querySelector('p').textContent='y'"), (True, None, None, "", "")),
+"good-logs": (("", "<p>x</p>", "function tell(t){\nconsole.error('no luck',t)}\ntell(7)"), (True, None, None, "", "console.error: no luck 7 (line 12)")),
+"good-camera": (("", "<p>x</p>", "navigator.mediaDevices.getUserMedia({video:true}).then(s=>1)"), (None, None, None, "", "a camera or microphone")),
+"good-window": (("", "<p>x</p>", "const w=window.open('about:blank');document.querySelector('p').textContent=w?'open':'kept shut'"), (True, None, None, "", "")),
+"good-gpu": (("", _CANVAS + "<p>x</p>", "navigator.gpu.requestAdapter().then(a=>a.requestDevice())"), (None, None, None, "", "WebGPU")),
+"bad-shader": (("", _CANVAS, _GL + "const BAD=`#version 300 es\nprecision highp float; out vec4 o;\nvoid main(){ o=vec4(colour,1.); }`;\nconst p=link(VERT,BAD);gl.useProgram(p);gl.drawArrays(gl.TRIANGLES,0,3)"), (False, "script", 22, "fragment shader does not compile", "")),
+"bad-link": (("", _CANVAS, _GL + "const p=link(VERT,`#version 300 es\nprecision highp float; in vec4 n; out vec4 o; void main(){ o=n; }`);\ngl.useProgram(p)"), (False, "script", 13, "does not link", "")),
+"bad-late": (("", '<p>Hi</p>', "let left=20;\nfunction later(){\n  if(--left<0) gone.update()\n}\nsetInterval(later,100)"), (False, "script", 13, "gone is not defined", "")),
+"bad-stack": (("", '<p>Hi</p>', "function inner(x){\n  return x.y.z}\nfunction outer(){\n  return inner({})}\nouter()"), (False, "script", 12, "reading 'z'", "")),
+"bad-promise": (("", '<p>Hi</p>', "async function load(){\n  throw new Error('no plan')}\nload()"), (False, "script", 12, "no plan", "")),
+"bad-worker": (("", '<p>Hi</p>', "const w=new Worker(URL.createObjectURL(new Blob(['let a=1; missing()'])));w.onmessage=()=>1"), (False, "script", None, "missing is not defined", "")),
+"bad-frame": (("", '<iframe srcdoc="<p>a</p><script>parent.nowhere.x</script>"></iframe>', ""), (False, "script", None, "reading 'x'", "")),
+"bad-reach": (("", '<p>Hi</p>', "fetch('http://127.0.0.1:8080/v1/models').catch(()=>{});fetch('http://192.168.14.30:8080/').catch(()=>{});new WebSocket('ws://192.168.14.1/').onerror=()=>1"), (False, "outside", None, "127.0.0.1:8080", "")),
+"bad-loop": (("", '<p>Hi</p>', "let i=0;\nfunction turn(){\n  while(i>=0) i=(i+1)%9\n}\nsetTimeout(turn,50)"), (False, "endless", 13, "hangs", "")),
+}
+FULL_ALL = {name + ".html": (SHELL % page, want) for name, (page, want) in FULL.items()}
