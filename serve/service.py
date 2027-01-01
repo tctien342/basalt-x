@@ -13,7 +13,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, steering, thinking_circles, thinking_templates, tool_jobs, tool_prompt, workspace
+from serve import expert_modes, magic_call, mini_batch, private_calls, scratch, steering, thinking_templates, tool_jobs, tool_prompt, workspace
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -135,7 +135,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             close_ids = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)   # the </think> token itself
             return close_ids[0] if len(close_ids) == 1 else None
         think_wide = wide_until() if self.dialect.max_thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)) else None
-        circles = Circles(None if guard_mode == 1 else lambda text: thinking_circles.ask(self, text)) if thinking and guard_mode and self.dialect.loop_guard and guard_free(sampling) and not force else None
+        circles = Circles() if thinking and guard_mode and self.dialect.loop_guard and guard_free(sampling) and not force else None
         guard_terminated = False
         guard_dropped = False   # a call the loop guard stopped, or a private one too long, was dropped and no further one is allowed (once per reply)
         redone = False          # before that: a call that repeated itself was dropped, and the model told to write it again (once per reply)
@@ -329,7 +329,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             batches = reopen_closes = quoted_n = call_n = 0
             if circles is not None:
                 circles.fresh()
-                circles.asked = 0
             sampling = {k: v for k, v in {**(sampling or {}), BIAS_KEY: bias}.items() if k != GPROMPT_KEY and (k != BIAS_KEY or v is not None)}
             watch, hold, stops, call_start = ThinkWatch(), ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser)), StopMatcher(stop_list) if stop_list else None, None
             detok, tail, said, finish = Detokenizer(self.tok, self.marks), "", "", "length"
@@ -663,6 +662,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 tail = (tail + piece)[-2:]
                                 state0 = parser.state
                                 circling = circles is not None and circles.token(piece, n, state0 == "reasoning", bool(parser.fence))
+                                if circling and guard_mode == 1:
+                                    print("[server] loop guard: the thinking goes round in circles; observe: it goes on", flush=True)
+                                    circles, circling = None, False
                                 if inbox is not None and inbox.due and not to_client and not soft.is_set() and (state0 == "content" or state0 == "reasoning" and not pausing):
                                     soft.set()          # what the engine still writes is kept
                                     halted = True
