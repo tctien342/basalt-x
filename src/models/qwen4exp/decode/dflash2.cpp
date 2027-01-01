@@ -100,7 +100,7 @@ uint64_t Dflash2Drafter::bind_bytes(const Dflash2Config& c, const FileRange& voc
                                     const NativeHead::Form& head, int64_t n_vocab) {
     if (head.i8 && n_embd == kernels::head_topk::kHidden && c.top_k <= kernels::head_topk::kTop)
         return Dflash2VocabMap::plan_bytes(vocab, n_vocab, c.top_k, c.block * std::min(std::max(sessions, 1), kBatchSlots));
-    return (uint64_t) c.block * (uint64_t) n_vocab * 4 + kernels::row_logprobs_scratch_floats(c.block, (int) n_vocab) * 4;
+    return (uint64_t) head_rows(c, sessions) * (uint64_t) n_vocab * 4 + kernels::row_logprobs_scratch_floats(c.block, (int) n_vocab) * 4;
 }
 
 bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& err) {
@@ -134,7 +134,7 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     if (head->weights() == nullptr) { err = "dflash2: the int8 head's top-k takes a 2048-wide model and top_k 16 or less"; return false; }
     // the other heads score the whole vocabulary: a list given on its own (--draft-vocab) is refused, not ignored
     if (vocab_.held) { err = "dflash2: --draft-vocab: this head scores the whole vocabulary"; return false; }
-    logits_ = (float*) dev((size_t) B * n_vocab * 4, ok);
+    logits_ = (float*) dev((size_t) head_rows(c_, rows_max_ / B) * n_vocab * 4, ok);
     lp_scr_ = (float*) dev(kernels::row_logprobs_scratch_floats(B, (int) n_vocab) * 4, ok);
     if (!ok) { err = "dflash2: out of device memory for the head's rows"; return false; }
     return true;
@@ -556,13 +556,14 @@ bool Dflash2Drafter::emit_draft_pass(const int* sess, const int64_t* pos, int co
         else
             kernels::head_topk::run(static_cast<const uint16_t*>(act_), count * D1, B, D1, i8_planes_, i8_scales_,
                                     vocab_map_.map(), scored, lp_, kernels::kLogprobStride, topk_scr_, s);
-    } else {   // the head's logits a block at a time (its rows are one block's)
-        for (int i = 0; i < count; ++i) {
-            const size_t r1 = (size_t) i * B + 1;
-            kernels::native_quantize_q8_1(xn_ + r1 * N, hq_, (int) N, D1, s);
-            head_logits(hq_, D1, s);
-            kernels::row_logprobs(logits_, D1, (int) n_vocab_, picks_, c_.top_k, lp_ + r1 * kernels::kLogprobStride, lp_scr_, s);
-        }
+    } else {   // the head's logits: the blocks' rows side by side, so the head is read once for all of them
+        const size_t block_bytes = kernels::native_q8_1_bytes((int) N, D1);
+        for (int i = 0; i < count; ++i)
+            kernels::native_quantize_q8_1(xn_ + ((size_t) i * B + 1) * N, static_cast<uint8_t*>(hq_) + (size_t) i * block_bytes, (int) N, D1, s);
+        head_logits(hq_, count * D1, s);
+        for (int i = 0; i < count; ++i)
+            kernels::row_logprobs(logits_ + (size_t) i * D1 * (size_t) n_vocab_, D1, (int) n_vocab_, picks_, c_.top_k,
+                                  lp_ + ((size_t) i * B + 1) * kernels::kLogprobStride, lp_scr_, s);
     }
     pdl.reset();
     return true;
