@@ -22,7 +22,7 @@ namespace basalt::prefill {
 using namespace detail;
 
 void Prefill::Run::Chunk::Experts::Group::cpu_select() {
-    if ((cpu_maybe || owner.decision_exact()) && m.link_cost > 0) {
+    if ((cpu_maybe || owner.decision_moe_) && m.link_cost > 0) {
         split_misses_by_cost();
     } else if (cpu_maybe) {
         // Experts outside the VRAM cache with a host copy and few rows go to the CPU, fewest rows first, up to the

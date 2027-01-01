@@ -45,6 +45,8 @@ struct PrefillStats {
     int64_t experts_resident = 0;   ///< expert-layer groups served from the VRAM tier
     int64_t experts_cpu = 0;        ///< experts computed on the CPU pool instead of streamed
     int64_t expert_rows_peer = 0;   ///< (token, expert) rows the second card computed
+    double weight_left = 0;         ///< routed weight that decisions in performance mode left out, over ...
+    int64_t weight_rows = 0;        ///< ... these rows, a layer's each
     double cpu_share = 0;           ///< the share of the streamed experts the CPU took last
     double ms_ple = 0;
 };
@@ -184,8 +186,8 @@ public:
     /// The next runs are a decision's (`wread=0`: the serial read, the slotless pass): the MoE products take no stream-k split
     /// (`mmq::Product::tiling`), the CPU and peer shares are off and the LoRA hooks take the row kernels at any T
     /// (`lora_window_path`), so a row computes the same bits whatever else is in the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
-    /// `cards` (performance mode): the router picks among the experts the cards hold when the layer runs, and the peer computes its
-    /// own, so nothing comes over PCIe; the bits then follow what the cards hold.
+    /// `cards` (performance mode): the router prefers the experts that the cards hold when the layer runs, and a missed one that is light in every row
+    /// is left out (Chunk::lean_to_cards); the bits then follow what the cards hold and what else the run has.
     void set_decision_moe(bool on, bool cards = false) { decision_moe_ = on; decision_cards_ = on && cards; }
     bool decision_moe() const { return decision_moe_; }
     bool decision_cards() const { return decision_cards_; }

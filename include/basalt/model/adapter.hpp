@@ -235,7 +235,7 @@ struct PrefillRequest : PrefillCallbacks {
     bool others = false;                 ///< other sessions are decoding: their windows go on after this read
     bool whole = false;                  ///< the request's own wread=0 (a decision): this part goes through the batched prompt path, never a model's
                                          ///< short-read decode windows (they cost ~2 ms a token against ~0.5, a short part of a decision was 2x slower)
-    bool cards = false;                  ///< with `whole`, performance mode: only experts the cards hold are used, the answer follows what they hold
+    bool cards = false;                  ///< with `whole`, performance mode: experts on the cards are preferred and light ones elsewhere left out, the answer follows what they hold
     bool copies = false;                 ///< performance mode for short prompts: missed experts come from their Q2_0 copies (ModelSession::prompt_copies_rows)
     const int32_t* next_tokens = nullptr;///< optional: tokens of the next grid chunk right after tokens[0..n_tokens) for prefetch
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)

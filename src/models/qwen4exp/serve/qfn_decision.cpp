@@ -546,8 +546,9 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     const bool fin = PromptRead(*this, nullptr, nullptr, 0).finish({}, fe);   // the read's loan goes back; a window waits for what is still on its way
     if (ok && !fin) e = fe;
     if (const auto& s1 = sp.stats(); ok && fin && as != nullptr)
-        basalt::log::info("basalt serve", "pocket read: %zu x %lld rows%s; states %.1f ms, layers %.1f ms, state kept and loan back %.1f ms; %lld experts over the main card's link, %lld rows on the second card",
-                          n, (long long) total, reads[0].cards ? "" : ", every expert", ms_state, ms_read, ms_from(t0) - ms_state - ms_read,
+        basalt::log::info("basalt serve", "pocket read: %zu x %lld rows, %s (%.1f%% of the routed weight left out); states %.1f ms, layers %.1f ms, state kept and loan back %.1f ms; %lld experts over the main card's link, %lld rows on the second card",
+                          n, (long long) total, reads[0].cards ? "performance mode" : "every expert",
+                          100.0 * (s1.weight_left - s0.weight_left) / (double) std::max<int64_t>(1, s1.weight_rows - s0.weight_rows), ms_state, ms_read, ms_from(t0) - ms_state - ms_read,
                           (long long) (s1.experts_streamed - s0.experts_streamed), (long long) (s1.expert_rows_peer - s0.expert_rows_peer));
     return ok && fin;
 }

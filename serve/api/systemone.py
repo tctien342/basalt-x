@@ -404,7 +404,7 @@ def state_parts(state, files=()) -> list[dict]:
 
 
 def parse_mode(body: dict) -> str | None:
-    """`quality_mode`: "performance" answers with the experts the graphics cards hold, "quality" with every expert."""
+    """`quality_mode`: "performance" prefers the experts on the graphics cards and leaves out light ones elsewhere, "quality" takes what the router picks."""
     mode = body.get("quality_mode")
     if mode is not None and mode not in QUALITY_MODES:
         raise ValueError(f"quality_mode: expected {', '.join(QUALITY_MODES)}, not {mode!r}")
