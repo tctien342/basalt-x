@@ -6,6 +6,7 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/model/beside.hpp"
 #include "basalt/models/qwen4exp/kernels/tp_allreduce.hpp"
@@ -152,6 +153,17 @@ bool Prefill::Run::finish() {
     return true;
 }
 
+// How many repeated runs the read computes (the slot's, SessionState::runs); 0: every layer, where something else reads or changes one
+// that would be left out (the gain alone makes it nothing then), or the stage begins in one.
+int Prefill::Run::runs_computed() const {
+    static const bool on = basalt::core::exp_flag("skip_runs", 1) != 0;
+    const int runs = m.ss->runs;
+    if (!on || runs <= 0 || runs >= g.runs_made || g.run_first < 2 || looped || multi() || m.tp_sync != nullptr || g.left_out(LB, runs) || ss.kv_disk != nullptr || ss.adapter >= 0) return 0;
+    for (int64_t l = g.run_first + g.run_len * runs - 1; l < g.run_first + g.run_len * g.runs_made; ++l)
+        if (basalt::kernels::cvec().covers(l) || std::find(owner.df_layers_.begin(), owner.df_layers_.end(), (int) l) != owner.df_layers_.end()) return 0;
+    return runs;
+}
+
 bool Prefill::Run::Chunk::execute() {
     core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
@@ -160,6 +172,7 @@ bool Prefill::Run::Chunk::execute() {
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
     auto turn = Clock::now();
     for (int64_t l = LB; l < LE; ++l) {
+        if (g.left_out(l, run.kept)) { ++(core::is_qsa_layer(g, l) ? qsa_index : gdn_index); continue; }
         // As at the chunk boundaries, and without it a one-chunk read's layers have no bounded interval - the
         // chunk loop's drain ran before any of them.
         if (!core::cuda_drain_error("an error was first seen between the prompt read's layers")) {

@@ -370,7 +370,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (gs_split_ && !gs_live_ && !gs_move(true, err)) return false;
     if (!gs_split_ && gs_live_ && !gs_move(false, err)) return false;   // the state comes back to this card
     if (tail) {   // this window's residency, then the peer window ahead of CUDA0's
-        if (!dm_begin(err, &gm)) return false;
+        if (!dm_begin(err, &gm, le_ - lb_ - g_->left_out_before(le_, solo_kept_))) return false;
     }
     ms_host += ms_since(t0);
     if (prof_on_) decode_gaps().verify_end = 0;   // set again only by a collected window
@@ -512,12 +512,12 @@ bool Verifier::run_serve(PoolMultiFn pool, void* user, std::string& err) {
     }
 }
 
-void Verifier::warm_next_layer(int64_t k, int64_t l, int rows) {
+void Verifier::warm_next_layer(int64_t k, int64_t next, int rows) {
     if (dm_->warm == nullptr) return;
     CpuWarm& w = *dm_->warm;
-    const size_t at = (size_t) (basalt::kernels::cpu::expert_layout().row(l + 1) * g_->n_expert);
+    const size_t at = (size_t) (basalt::kernels::cpu::expert_layout().row(next) * g_->n_expert);
     warm_pool_->idle_stop();
-    w.layer = (int) (l + 1);
+    w.layer = (int) next;
     w.n_tok = std::min(rows, (int) basalt::kernels::kVerifyDmMaxRows);
     w.xq = dm_->h_xq + (size_t) k * dm_->xq_stride;
     w.q2_rows = q2_rows_.data();
@@ -539,10 +539,10 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
     const uint32_t* const ple_rows = fl_.ple_rows.data();
     volatile uint32_t* const seq = h_seq_;
     volatile uint32_t* const flag = h_flag_;
-    const int64_t steps = le_ - lb_;
+    const int64_t steps = le_ - lb_ - g_->left_out_before(le_, solo_kept_);   // (the layers left out ring nothing)
     while (fl_.k < steps) {
         const int64_t k = fl_.k;
-        const int64_t l = lb_ + k;
+        const int64_t l = g_->layer_of_ring(lb_ + k, solo_kept_);
         const uint32_t want = (uint32_t) (k + 1);
         if (!fl_.waiting) {
             fl_.waiting = true;
@@ -631,7 +631,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             stamp_ple();
         }
         *flag = want;
-        if (tail_on() && T <= dm_rows_ && l + 1 < le_) warm_next_layer(k, l, n);
+        if (tail_on() && T <= dm_rows_ && k + 1 < steps) warm_next_layer(k, g_->layer_after(l, solo_kept_), n);
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         ms_pool += ms_since(b);
         ++fl_.k;

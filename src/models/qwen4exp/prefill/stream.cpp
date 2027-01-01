@@ -108,6 +108,7 @@ bool Prefill::Run::Chunk::start_stream() {
         std::vector<Stager::Job> js;
         for (int64_t l = LB; l < LE; ++l) {
             seq_start[(size_t) l] = seq.size();
+            if (g.left_out(l, run.kept)) continue;
             for (int32_t e = 0; e < m.g->n_expert; ++e) {
                 if (m.host_res && m.cache && m.host_res[m.at(l, e)] >= 0) continue;
                 if (ppc && ppc->peer && ppc->peer->has(l, e)) continue;   // multi-GPU: computed on (or read from) the peer

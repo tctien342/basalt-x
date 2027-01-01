@@ -25,7 +25,7 @@ bool Prefill::Run::Chunk::Experts::finish() {
         owner.stats_.cpu_share = m.cpu_share_now;
     }
     if (peer_now && !ppc->share->join(m.cs, err)) return false;   // multi-GPU: the peer's rows are in Dm
-    if (!(l == 0 && ple_on) && !copy_ahead(l + 1)) return false;   // layer 1's upload of its PLE rows goes first
+    if (!(l == 0 && ple_on) && !copy_ahead(g.layer_after(l, run.kept))) return false;   // layer 1's upload of its PLE rows goes first
     const bool d16 = fp4_fused_l && fp4::tma_fits((int) N, (int) FF);   // the TMA down product's BF16 slot rows
     if (m.tp_sync != nullptr) {
         assert(peer_acc == nullptr);

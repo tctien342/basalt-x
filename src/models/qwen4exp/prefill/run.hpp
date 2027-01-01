@@ -52,6 +52,7 @@ struct Prefill::Run {
     }
     bool execute();
     bool finish();
+    int runs_computed() const;
     bool loop_check();   // loop.cpp: the piece is consistent with the stage, the weights and the host rows
     bool xl_begin();     // expert_xlora.cpp: the run's routed-expert adapter (tables, scratch), or why the stage cannot run it
     const uint8_t* remote_blob(int64_t l, int32_t e);
@@ -80,6 +81,7 @@ struct Prefill::Run {
     core::SessionState& ss = *m.ss;
     const Clock::time_point t_start = Clock::now();
     const int64_t LB = looped ? lp.lb : owner.stage_lb_, LE = looped ? lp.le : owner.stage_le_;
+    const int kept = runs_computed();   // (ModelGeometry::left_out: the layers this read leaves out)
     // the slot's adapter has routed-expert modules (anywhere in the model, so every stage chunks alike): chunks of at most stream_all_min() - 1
     // rows, the staged MMQ walk, whose buffers every layout holds (expert_xlora.cpp); an NVFP4 pack's layouts hold them below FP4_MIN_TOKENS
     const bool xl_on = owner.lora_ != 0 && (owner.lora_ & xl_mask(0, g.n_layers)) != 0;

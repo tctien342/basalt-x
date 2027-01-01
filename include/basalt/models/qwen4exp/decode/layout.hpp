@@ -17,6 +17,7 @@
 
 #include "basalt/core/weights.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -85,6 +86,17 @@ struct ModelGeometry {
     /// The run of layer l, from 0; -1 outside them.
     int run_of(int64_t l) const {
         return runs_made > 0 && l >= run_first && l < run_first + run_len * runs_made ? (int) ((l - run_first) / run_len) : -1;
+    }
+    /// A window or a prompt that computes only the first `kept` runs (0: every layer): whether it leaves layer l out, the layers it computes
+    /// after and before l, and how many it leaves out before l.
+    bool left_out(int64_t l, int kept) const { return kept > 0 && run_of(l) >= kept; }
+    int64_t layer_after(int64_t l, int kept) const { return left_out(l + 1, kept) ? run_first + run_len * runs_made : l + 1; }
+    int64_t layer_before(int64_t l, int kept) const { return left_out(l - 1, kept) ? run_first + run_len * kept - 1 : l - 1; }
+    int64_t layer_of_ring(int64_t k, int kept) const {   ///< the layer with k computed ones before it
+        return left_out(k, kept) || (kept > 0 && k >= run_first + run_len * runs_made) ? k + run_len * (runs_made - kept) : k;
+    }
+    int64_t left_out_before(int64_t l, int kept) const {
+        return kept > 0 ? std::clamp<int64_t>(l - (run_first + run_len * kept), 0, run_len * (runs_made - kept)) : 0;
     }
 
     /// The adapters served beside the weights (adapters.hpp), null: none, and nothing of them exists. `adapter_rank`: their

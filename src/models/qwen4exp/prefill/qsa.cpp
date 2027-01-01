@@ -83,7 +83,7 @@ bool Prefill::Run::Chunk::stage_history(int64_t l) {
     if (p0 == 0 || !m.history_copy || history_stage != HistoryStage::Undecided) return true;
     int64_t qsa_l = l;
     while (qsa_l < LE && !core::is_qsa_layer(g, qsa_l)) ++qsa_l;
-    if (qsa_l == LE) return true;
+    if (qsa_l == LE || g.left_out(qsa_l, run.kept)) return true;   // (left out: the one after them decides when its turn comes)
     const auto& st = ss.qsa_states[qsa_index];
     // ours: a split session over shared host pages stages its selected pages only, a short pool is an error in qsa(), and
     // a multi read stages each sequence's own history (qsa_multi)

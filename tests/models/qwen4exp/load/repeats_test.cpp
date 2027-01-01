@@ -94,6 +94,26 @@ int main(int argc, char** argv) {
     check(runs({0, 1, 1, 2, 3, 3, 4}).runs_made == 0, "two blocks: as they stand");
     check(runs({1, 1, 1, 1, 1, 1}).runs_made == 0, "more runs than a row has gains for");
     check(basalt::core::ModelGeometry{}.run_of(20) == -1, "a model without runs");
+    // the layers a window of fewer runs computes, as the recorder and the host's service of its rings each walk them
+    for (int kept = 0; kept <= g.runs_made; ++kept) {
+        std::vector<int64_t> walk, want;
+        for (int64_t l = 0; l < g.n_layers; l = g.layer_after(l, kept)) walk.push_back(l);
+        for (int64_t l = 0; l < g.n_layers; ++l) if (kept == 0 || g.run_of(l) < kept) want.push_back(l);
+        check(walk == want, "the layers a window computes");
+        bool ok = (int64_t) want.size() == g.n_layers - g.left_out_before(g.n_layers, kept);
+        for (size_t k = 0; k < want.size(); ++k)
+            ok = ok && g.layer_of_ring((int64_t) k, kept) == want[k] && want[k] - g.left_out_before(want[k], kept) == (int64_t) k &&
+                 (k == 0 || g.layer_before(want[k], kept) == want[k - 1]);
+        check(ok, "a layer's ring, and the layer before it");
+    }
+    {   // a model without runs: every layer, whatever is asked
+        basalt::core::ModelGeometry plain;
+        plain.n_layers = 48;
+        bool ok = plain.left_out_before(48, 0) == 0;
+        for (int64_t l = 0; l < 48; ++l)
+            ok = ok && plain.layer_after(l, 0) == l + 1 && plain.layer_before(l, 0) == l - 1 && plain.layer_of_ring(l, 0) == l && !plain.left_out(l, 0);
+        check(ok, "a model without runs walks every layer");
+    }
     basalt::core::SessionState s;
     check(s.run_gain(0) == 1.0f && s.run_gain(2) == 1.0f && s.run_gain(-1) == 1.0f, "all runs: nothing changes");
     s.runs = 2;

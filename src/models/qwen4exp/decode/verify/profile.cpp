@@ -299,6 +299,7 @@ void Verifier::collect_profile(const LoopPiece* pc) {
     // stamps (row L) are this run's only when the piece reaches the head
     const int64_t l0 = pc != nullptr ? pc->a : 0, l1 = pc != nullptr ? pc->b : L;
     const bool head = l1 >= L;
+    const int kept = pc != nullptr ? 0 : last_batch_ ? kept_win_ : solo_kept_;   // (a layer left out stamps nothing: its row is an earlier window's)
     auto at = [&](int64_t l, int i) { return prof_h_[(size_t) (l * kProfPer + i)]; };
     double before[2][kProfPer];
     if (pw_on_) std::copy(&prof_sum_[0][0], &prof_sum_[0][0] + 2 * kProfPer, &before[0][0]);
@@ -307,7 +308,7 @@ void Verifier::collect_profile(const LoopPiece* pc) {
     const auto gap = [](unsigned long long to, unsigned long long from) {
         return (from != 0 && to != 0 && to >= from) ? (double) (to - from) : 0.0;
     };
-    for (int64_t l = l0; l < l1; ++l) {
+    for (int64_t l = l0; l < l1; l = g.layer_after(l, kept)) {
         const int kind = is_qsa_layer(g, l) ? 1 : 0;
         unsigned long long prev = at(l, 0);
         for (int i = 1; i <= 24; ++i) {
@@ -316,7 +317,7 @@ void Verifier::collect_profile(const LoopPiece* pc) {
             prof_sum_[kind][i] += (double) (x - prev);
             prev = x;
         }
-        if (l + 1 < l1) prof_sum_[kind][25] += gap(at(l + 1, 0), at(l, 24));
+        if (const int64_t next = g.layer_after(l, kept); next < l1) prof_sum_[kind][25] += gap(at(next, 0), at(l, 24));
         // slot 30: the time CUDA1's done word was seen (device-planned tail), stamped by whichever launch polls it: the
         // TAG combine (production: inside stage 24) or dm_wait_kernel (--wait-stats: inside stage 23).  The CUDA1-bound
         // part of that stage moves to stage 30.

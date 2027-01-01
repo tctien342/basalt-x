@@ -87,15 +87,17 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;
-    if (ahead_n > 0 && l + 1 < LE && needs_route_guess(m.host_res, basalt::kernels::cpu::expert_layout().row(l + 1), g.n_expert)) {
-        const core::LayerView vn(*m.wt, l + 1);
+    // (the buffers of copies ahead go by a layer's parity: none across layers left out that keep it)
+    const int64_t next = g.layer_after(l, run.kept);
+    if (ahead_n > 0 && next < LE && ((next ^ l) & 1) != 0 && needs_route_guess(m.host_res, basalt::kernels::cpu::expert_layout().row(next), g.n_expert)) {
+        const core::LayerView vn(*m.wt, next);
         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
         std::string e2;
         if (wrn != nullptr && bf16_proj(m.gemm, wrn, m.mixed_bf, m.logits, T, vn.name("ffn_gate_inp.weight"), e2)) {
-            if (m.ss->experts != 0) kernels::expert_set_mask(m.logits, nullptr, m.ss->experts, l + 1, (int) T, m.cs);
+            if (m.ss->experts != 0) kernels::expert_set_mask(m.logits, nullptr, m.ss->experts, next, (int) T, m.cs);
             route(m.logits, m.guess_ids, m.guess_w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
             copy_i32(m.guess_host_dev, m.guess_ids, T * K, m.cs);
-            guess_for = l + 1;
+            guess_for = next;
         }
     }
     if (!shared_expert(v, wgi, wsg, wsu, wsd, gate_with_router)) return false;
@@ -123,13 +125,13 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
         return false;
     }
     core::progress_at("reading the prompt (batched): layer", l, p0);
-    if (guess_for == l + 1) {   // the guessed rows per expert of the next layer
+    if (guess_for > l) {   // the guessed rows per expert of the next layer
         m.guess_rows.assign((size_t) m.g->n_expert, 0);
         for (int64_t i = 0; i < T * K; ++i) {
             const int32_t e = m.guess_host[(size_t) i];
             if (e >= 0 && e < (int32_t) m.g->n_expert) ++m.guess_rows[(size_t) e];
         }
-        m.guess_layer = l + 1;
+        m.guess_layer = guess_for;
     }
     std::fill(m.cnt.begin(), m.cnt.end(), 0);
     for (int64_t i = 0; i < T * K; ++i) {

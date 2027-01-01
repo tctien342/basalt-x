@@ -69,12 +69,15 @@ struct Verifier::WindowRecorder {
     }
     /// layer l's ring ordinal (ring number - 1): its place in the window's rings, the rows of the host's service and the peer's
     /// persistent window.  A piece numbers its own rings from pc_->ring0 (a plain window: from the stage's first layer).
-    int64_t rord(int64_t l) const { return pc_ != nullptr ? pc_->ring0 + (l - pc_->a) : l - v_.lb_; }
+    int64_t rord(int64_t l) const { return pc_ != nullptr ? pc_->ring0 + (l - pc_->a) : l - v_.lb_ - g.left_out_before(l, kept_); }
     /// Where layer l's experts begin in the tables of places (ExpertLayout::row).
     int64_t table_row(int64_t l) const { return basalt::kernels::cpu::expert_layout().row(l) * g.n_expert; }
     /// Layer l is in a repeated run and the window has a row of fewer runs: both its writes take the rows' gains (kernels::run_gain).
     bool gained(int64_t l) const { return (v_.batch_rec_ ? v_.runs_win_ : v_.solo_runs_) && g.run_of(l) >= 0; }
     void run_gain(int64_t l) { kernels::run_gain(v_.bo_, T, N, v_.run_rows_d_ + g.run_of(l), ModelGeometry::kMaxRuns, cs); }
+    /// The layers recorded after and before l (the runs no row keeps are left out).
+    int64_t after(int64_t l) const { return g.layer_after(l, kept_); }
+    int64_t before(int64_t l) const { return g.layer_before(l, kept_); }
     bool lazy_layer(int64_t l) const { return lazy && l < v_.le_ && gdn_idx[(size_t) l] > gdn_first; }
 
     Verifier& v_;
@@ -86,6 +89,7 @@ struct Verifier::WindowRecorder {
     const int pass_;                      // the loop pass whose replay rows and sessions the piece uses (0: the window's own)
     bool after_loop_op_ = false;          // the next read follows a loop op, not a combine kernel
     const ModelGeometry& g = *v_.g_;
+    const int kept_ = pc_ != nullptr ? 0 : v_.batch_rec_ ? v_.kept_win_ : v_.solo_kept_;   // Verifier::runs_computed
     const WeightTable& wt = *v_.wt_;
     SessionState& ss = *v_.ss_;
     const int64_t N = g.n_embd, HC = g.hc, K = ss.k, C = g.ssm_conv_channels, ZV = g.ssm_value_dim;

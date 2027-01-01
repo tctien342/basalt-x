@@ -227,15 +227,16 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // projection weights into L2 while this layer's combine waits; forked after the routed experts and side
         // streams finish so its blocks do not hold SMs against the high-SMEM tile kernels, capped to half the
         // device so the next layer's fused read can still start via PDL
-        const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
+        const int64_t next = after(l);
+        const bool lz_next = lazy && next < v_.le_ && (lazy_layer(next) || is_qsa_layer(g, next));
         if (lz_next) {
             GdnLazyPf pf;
             {
-                const LayerView nv(wt, l + 1);
+                const LayerView nv(wt, next);
                 const char* names_gdn[] = {"attn_qkv.weight", "attn_gate.weight", "ssm_out.weight"};
                 const char* names_qsa[] = {"attn_q.weight", "attn_k.weight", "attn_v.weight", "indexer.q_proj.weight",
                                            "indexer.k_proj.weight", "attn_output.weight"};
-                const bool qsa = is_qsa_layer(g, l + 1);
+                const bool qsa = is_qsa_layer(g, next);
                 const int nr = qsa ? 6 : 3;
                 int r = 0;
                 auto add = [&](const void* p, uint64_t b) {
@@ -268,7 +269,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
-                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+                            lazy_layer(next) ? (int) (gdn_idx[(size_t) next] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &pf,
                             std::max(v_.solo_max_t(), T));
             cudaEventRecord(v_.lz_join_, v_.lz_s_);
@@ -281,7 +282,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         const volatile uint32_t* tag_done = !dm_tag ? nullptr : v_.dm_->xp.empty() ? v_.dm_->m_w + 16 : v_.dm_->m_w + 60;
         // profile stamp 30: the peers' (CUDA1) rows seen, by whichever launch polls for them (the wait or the combine)
         unsigned long long* peer_st = v_.prof_on_ ? v_.prof_ + l * Verifier::kProfPer + 30 : nullptr;
-        mixer_pf(l + 1);   // P1 prefetch: the next layer's first mixer weights into L2 during the wait
+        mixer_pf(next);   // P1 prefetch: the next layer's first mixer weights into L2 during the wait
         if (!v_.dm_->tags) {
             PdlScope pw(false);
             dec_moe_wait(v_.dm_->plan, v_.dm_->m_w + 16, v_.m_flag_, ring, cs, v_.dm_->wstat, (int) l, true, dm_tag,
@@ -310,7 +311,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             PdlScope ptp(pdl);
             tp_allreduce_f32(v_.bo_, v_.bo_, n * (int) N, *v_.tp_sync_, cs);
         } catch (const std::exception& e) { err = "verify combine (tp2): " + std::string(e.what()); return false; }
-    } else if (n <= comb_columns(l + 1) && l + 1 < b_ && !cvec().covers(l) && !steered(l) && dec_hc && K <= 16 && !wide_at(l) &&
+    } else if (n <= comb_columns(after(l)) && after(l) < b_ && !cvec().covers(l) && !steered(l) && dec_hc && K <= 16 && !wide_at(l) &&
                !(v_.ucen_rows_d_ != nullptr && ucen_covers(l, N)) && !gained(l)) {
         // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a
         // wide window keeps the kernel, whose work the read would repeat per token.  So does a max-thinking wide layer

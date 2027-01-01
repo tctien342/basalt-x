@@ -40,10 +40,11 @@ bool Verifier::WindowRecorder::run() {
                    !cvec().covers(g.n_layers - 1) && !steered(g.n_layers - 1);
     if (pc_ != nullptr && !loop_before(a_)) return false;
     if (!pre(a_)) return false;
-    for (int64_t l = a_; l < b_; ++l) {
+    for (int64_t l = a_, next; l < b_; l = next) {
+        next = after(l);
         if (!post(l)) return false;
-        if (l + 1 < b_ && !(pc_ == nullptr || loop_before(l + 1))) return false;
-        if (l + 1 < b_ && !pre(l + 1)) return false;
+        if (next < b_ && !(pc_ == nullptr || loop_before(next))) return false;
+        if (next < b_ && !pre(next)) return false;
     }
     if (pc_ != nullptr && !loop_after()) return false;
     if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);

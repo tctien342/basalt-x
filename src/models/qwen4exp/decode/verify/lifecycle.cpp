@@ -280,10 +280,23 @@ void Verifier::destroy_graphs(SoloGraphs& s) {
     for (auto& row : s.commit) kill(row);
 }
 
-// The bound slot's solo graphs are all of one kind, with the repeated runs' gains or without: another kind captures them anew.
+int Verifier::runs_computed(int runs, bool adapted) const {
+    static const bool on = basalt::core::exp_flag("skip_runs", 1) != 0;
+    const ModelGeometry& g = *g_;
+    if (!on || runs <= 0 || runs >= g.runs_made || g.run_first < 2 || lb_ != 0 || le_ != g.n_layers || tp_sync_ != nullptr || tp_peer_ != nullptr ||
+        gs_mixl_ != nullptr || (ss_ != nullptr && ss_->kv_disk != nullptr) || adapted)
+        return 0;
+    for (int64_t l = g.run_first + g.run_len * runs - 1; l < g.run_first + g.run_len * g.runs_made; ++l)
+        if (basalt::kernels::cvec().covers(l) || std::find(df_layers_.begin(), df_layers_.end(), (int) l) != df_layers_.end()) return 0;
+    return runs;
+}
+
+// The bound slot's solo graphs are all of one kind, with the repeated runs' gains and the layers left out or without: another kind captures them anew.
 void Verifier::pick_solo_runs() {
-    if (solo_runs_ == (ss_->runs != 0)) return;
+    const int kept = runs_computed(ss_->runs, ss_->adapter >= 0);
+    if (solo_runs_ == (ss_->runs != 0) && solo_kept_ == kept) return;
     solo_runs_ = ss_->runs != 0;
+    solo_kept_ = kept;
     (void) cudaDeviceSynchronize();
     auto drop = [](auto& row) { for (cudaGraphExec_t& e : row) { if (e) cudaGraphExecDestroy(e); e = nullptr; } };
     drop(exec_);

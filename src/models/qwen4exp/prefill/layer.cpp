@@ -256,7 +256,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R
         // in between (not the stage's last half, not before the PLE block of layer 1, not under a steered layer)
-        const int64_t nl = half == 0 ? l : l + 1;
+        const int64_t nl = half == 0 ? l : g.layer_after(l, run.kept);
         // (nor where a loop op changes R before layer nl)
         const bool fuse = nl < LE && !(half == 1 && nl == 1 && ple_on) &&
                           !(half == 1 && basalt::kernels::cvec().covers(l)) && !(half == 1 && adapted(l, basalt::models::qwen4exp::Proj::Stream)) &&

@@ -71,7 +71,13 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         prior_win_ = false;
         for (int s = 0; s < S; ++s) prior_win_ = prior_win_ || (slots_[(size_t) fs[s]]->prior != 0 && pc == nullptr && can_pick(R, true));
         runs_win_ = false;
-        for (int s = 0; s < S; ++s) runs_win_ = runs_win_ || slots_[(size_t) fs[s]]->runs != 0;
+        int most = 0;
+        for (int s = 0; s < S; ++s) {
+            const int runs = slots_[(size_t) fs[s]]->runs;
+            runs_win_ = runs_win_ || runs != 0;
+            most = std::max(most, runs != 0 ? runs : g_->runs_made);
+        }
+        kept_win_ = pc == nullptr ? runs_computed(most, adapted_) : 0;
         set_win_ = false;
         for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
         for (int s = 0; s < S; ++s) note_left_out(*slots_[(size_t) fs[s]], false, pc != nullptr);
@@ -385,8 +391,10 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
     LoopBd bd;   // (a looped piece's boundary clocks: only read when pc != nullptr)
     Clock::time_point bt = pc != nullptr ? Clock::now() : Clock::time_point{};
     const auto lap = [&](double& into) { if (pc != nullptr) { const Clock::time_point n = Clock::now(); into += std::chrono::duration<double, std::milli>(n - bt).count(); bt = n; } };
+    const int kept = pc != nullptr ? 0 : kept_win_;   // (the layers left out ring nothing)
+    const int64_t rings = l1 - l0 - g_->left_out_before(l1, kept);
     // (a piece's rings are its own, numbered from pc->ring0, and the peer's persistent window serves exactly those)
-    if (dm && !dm_begin(err, nullptr, pc != nullptr ? l1 - l0 : 0)) return false;
+    if (dm && !dm_begin(err, nullptr, rings)) return false;
     lap(bd.begin);
     order_after_commit();
     if (wait_ev_ != nullptr) {
@@ -419,7 +427,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
     volatile uint32_t* const seq = h_seq_;
     volatile uint32_t* const flag = h_flag_;
     // the zero-doorbell graph rings no layer; a piece serves its own layers' rings (ordinals ring0 + l - l0, a plain window's l - lb_)
-    const int64_t ring0 = pc != nullptr ? pc->ring0 : l0 - lb_, k0 = ring0, steps = ar_on() ? 0 : ring0 + (l1 - l0);
+    const int64_t ring0 = pc != nullptr ? pc->ring0 : l0 - lb_, k0 = ring0, steps = ar_on() ? 0 : ring0 + rings;
     // the GPU runs the window's head while the rows are gathered; the graph waits for the hand-off: of a device-planned window,
     // layer 0's, whose experts the pool computes meanwhile
     struct PleJoin {
@@ -446,8 +454,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
         }
     }
     if (ar_on()) ar_handoff();
-    for (int64_t k = k0; k < steps; ++k) {
-        const int64_t l = l0 + (k - ring0);
+    for (int64_t k = k0, l = l0; k < steps; ++k, l = g_->layer_after(l, kept)) {
         const uint32_t want = (uint32_t) (k + 1);
         const Clock::time_point a = Clock::now();
         auto last_flush = a;
@@ -521,7 +528,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             basalt::platform::store_fence();
         }
         *flag = want;
-        if (dm && l + 1 < l1) warm_next_layer(k, l, R);
+        if (dm && k + 1 < steps) warm_next_layer(k, g_->layer_after(l, kept), R);
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         ms_pool += ms_since(b);
         if (ov_.on && pc != nullptr)   // --exp loop_overlap=1 (host stats only; nothing here when off)

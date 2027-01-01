@@ -526,7 +526,7 @@ private:
     /// Plan a peer-only tail on the host while any expert has no copy on either card.
     bool peer_only_tail_ = false;
     /// After layer l's experts of a device-planned window, ring k of it: the parked workers read layer l + 1's likeliest ones (CpuWarm).
-    void warm_next_layer(int64_t k, int64_t l, int rows);
+    void warm_next_layer(int64_t k, int64_t next, int rows);
     bool tail_on() const { return dm_ != nullptr && !ar_on() && !(peer_only_tail_ && ar_off_); }
     /// An R-row batch window plans its experts on the device. The peers' persistent kernels take no adapter: with one that
     /// has factors for routed experts the host plans the window, and the peer computes its share by plain launches.
@@ -653,7 +653,7 @@ private:
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
         return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) (lora_win_ & 7) << 59) | ((uint64_t) (lora_win_ >> 3) << 58) |
-               (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull) | (trim_win_ ? (1ull << 55) : 0ull) | (prior_win_ ? (1ull << 54) : 0ull) | (runs_win_ ? (1ull << 53) : 0ull) | (adapted_ ? 1ull : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56, one with adaptive K bit 55, one with a route prior bit 54, one of fewer runs bit 53)
+               (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull) | (trim_win_ ? (1ull << 55) : 0ull) | (prior_win_ ? (1ull << 54) : 0ull) | (runs_win_ ? (1ull << 53) : 0ull) | ((uint64_t) kept_win_ << 1) | (adapted_ ? 1ull : 0ull);   // (bits 1-3: kept_win_; classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56, one with adaptive K bit 55, one with a route prior bit 54, one of fewer runs bit 53)
     }
     static int rows_of(uint64_t key) { return (int) (key >> 32 & 0xffff); }   ///< the row count in a key of bkey or of lkey_of(bkey): bits 32-47
     // an adapted window's own graphs and buffers (with a bank only)
@@ -931,6 +931,7 @@ private:
         bool stale[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_nr[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_lw[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {}, stale_commit[2][kCommitBuckets] = {};   // still pointed at an earlier session
         std::vector<uint8_t> in_place[2];   // in_place_
         bool runs = false;                  // solo_runs_
+        int kept = 0;                       // solo_kept_
         uint64_t bound = 0;   // when its session was last bound (bind_tick_)
     };
     static void destroy_graphs(SoloGraphs& s);
@@ -962,6 +963,10 @@ private:
     /// in a batch window's key; a slot's solo graphs are of one kind (solo_runs_) and captured again when it changes.
     bool runs_win_ = false, solo_runs_ = false;
     void pick_solo_runs();
+    /// How many runs the window computes when its rows keep at most `runs`; the layers after them are not recorded and ring nothing.
+    /// 0: every layer, where something else reads or changes a layer left out (the gains alone make those runs nothing then).
+    int runs_computed(int runs, bool adapted) const;
+    int kept_win_ = 0, solo_kept_ = 0;   ///< of the batch window (in its key) and of the slot's solo graphs
     uint8_t* wide_rows_h_ = nullptr;   // per row: its slot thinks (set_wide), mapped
     uint8_t* wide_rows_d_ = nullptr;
     /// Rows without their light experts (kernels/route_mode.hpp): the window has a row whose slot asks for a quality mode or for adaptive K's faster (SessionState::quality,
