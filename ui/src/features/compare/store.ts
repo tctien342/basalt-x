@@ -203,6 +203,8 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     },
     /** One answer once more, or without `round` those of a column that are over; the others stay. */
     again: (place: number, round?: number) => answers("again", place, round),
+    /** One try more for an answer that is over, from the file that is there. `said`: what is wrong with it. Throws why not. */
+    async mend(place: number, round: number, said: string) { const run = state.run; if (run) await calls.answer(run.id, mine(run, place, round)[0].n, "mend", { said }) },
     /** Ends one answer, or without `round` a whole column; what it wrote stays. */
     stop: (place: number, round?: number) => answers("stop", place, round),
     /** For the whole one. What comes of it is told by its events. */

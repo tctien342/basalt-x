@@ -5,7 +5,7 @@
 import type { Answer, Asked, Check, Fault, Queue, Row, Setting, Start, Whole } from "../src/features/compare/wire"
 
 type Files = { name: string; type: string; bytes: string }[]
-const ACTIVE = new Set(["reading", "writing", "checking", "paused"]), over = (s: string) => s === "done" || s === "stopped" || s === "failed", NONE = { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null }, FIRST = { try: 1, check: null, earlier: [], total: null }
+const ACTIVE = new Set(["reading", "writing", "checking", "paused"]), over = (s: string) => s === "done" || s === "stopped" || s === "failed", NONE = { prompt_tokens: null, tokens: null, thinking_tokens: null, answer_tokens: null }, FIRST = { try: 1, check: null, earlier: [], total: null, said: null, retries: null }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 class Refused extends Error {
   status: number; fields?: object
@@ -77,6 +77,11 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, was
     told(w)
   }
   const clear = (w: Whole, a: Answer, anew: Answer["anew"] = null) => { goes.set(`${w.id} ${a.n}`, (goes.get(`${w.id} ${a.n}`) ?? 0) + 1); Object.assign(a, { state: "waiting", why: null, text: "", thinking: "", by: a.try > 1 ? "patch" : null, patch: "", places: null, left_out: null, finish: null, error: null, anew, started: null, ended: null, figures: NONE, ...(a.try > 1 ? {} : { speed: null }) }); if (a.try === 1) gaveWay.delete(a); speeds(w); answer(w, a, true) }
+  /** The try that is there becomes the last of those before. */
+  const next = (a: Answer) => { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, by: a.by, patch: a.patch, places: a.places, left_out: a.left_out, said: a.said, finish: a.finish, figures: a.figures, check: a.check }]; a.try++; a.check = null; a.said = null }
+  /** One that was over is in the queue again. */
+  const begin = (w: Whole) => { if (order.includes(w.id)) return; w.state = "queued"; w.why = "queue"; w.ended = null; order.splice(runs() ? 1 : 0, 0, w.id); told(w) }
+  const gone = new Set<string>()
   const stop = (w: Whole, a: Answer) => { if (over(a.state)) return; Object.assign(a, { state: "stopped", why: null, ended: now() }); answer(w, a) }
   function add(s: Start & { by?: Whole["by"] }): Whole {
     const strange = s.aliases.filter((a) => !models.includes(a.model)).map((a) => a.model)
@@ -152,7 +157,14 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, was
     if (verb === "answers") {
       const a = w.answers[Number(n)]
       if (what === "stop") stop(w, a)
-      else { if (!over(a.state)) throw new Refused(409, "It is not over yet."); Object.assign(a, FIRST); clear(w, a); if (!order.includes(id)) { w.state = "queued"; w.why = "queue"; w.ended = null; order.splice(runs() ? 1 : 0, 0, id); told(w) } }
+      else if (what === "mend") {
+        const said = String(body.said ?? "").trim()
+        if (!over(a.state)) throw new Refused(409, "It is not over yet.")
+        if (gone.has(w.columns[a.column].model)) throw new Refused(409, `${w.columns[a.column].model}: this server has no such alias`)
+        if (!said) throw new Refused(400, "Say what is wrong.", { said: "say what is wrong" })
+        if (a.text.trim()) next(a)
+        Object.assign(a, { said, retries: a.try - 1 }); clear(w, a); begin(w)
+      } else { if (!over(a.state)) throw new Refused(409, "It is not over yet."); Object.assign(a, FIRST); clear(w, a); begin(w) }
     }
     step()
     return json({ ...w, place: placeOf(w) })
@@ -190,8 +202,8 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, was
       if (check.sound === false && a.left_out) { Object.assign(a, { by: "file", text: "", places: null, left_out: null, finish: null, state: "waiting", figures: NONE }); answer(w, a, true); a.state = "reading"; answer(w, a); emit(w, "text", { n, thinking: a.thinking, text: "", patch: a.patch }); return play?.(w.id, n, goes.get(`${w.id} ${n}`)!) }
       a.check = check
       if (check.sound !== false) Object.assign(a, { state: "done", total: spent(a), ended: now() })
-      else if (a.try > w.asked.retries) Object.assign(a, { state: "failed", why: "faulty", error: `Still faulty after ${a.try - 1} retries.`, total: spent(a), ended: now() })
-      else { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, by: a.by, patch: a.patch, places: a.places, left_out: a.left_out, finish: a.finish, figures: a.figures, check }]; a.try++; a.check = null; clear(w, a); return step() }
+      else if (a.try > (a.retries ?? w.asked.retries)) Object.assign(a, { state: "failed", why: "faulty", error: `Still faulty after ${a.try - 1} retries.`, total: spent(a), ended: now() })
+      else { next(a); clear(w, a); return step() }
       answer(w, a); step()
     },
     fail(id: string, n: number, error: string) { const f = at(id, n); if (!f) return; Object.assign(f.a, { state: "failed", why: null, error, ended: now() }); answer(f.w, f.a); step() },
@@ -205,6 +217,8 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, was
     rests(id: string, n: number, on: boolean) { const f = at(id, n)!; f.a.why = on ? "limit" : null; answer(f.w, f.a); step() },
     /** Whether this answer goes on now, and is still the one that began as number `go`. */
     writes: (id: string, n: number, go: number) => goes.get(`${id} ${n}`) === go && !over(at(id, n)?.a.state ?? "done"), still: (id: string, n: number) => at(id, n)?.a.state === "paused" || at(id, n)?.a.why === "limit",
+    /** This alias is not served any more. */
+    drop(model: string) { gone.add(model) },
     /** The server is away: every connection breaks and none is made. */
     away(on: boolean) { away = on; if (on) for (const set of watchers.values()) { for (const c of set) c.error(new TypeError("network error")); set.clear() } },
   }

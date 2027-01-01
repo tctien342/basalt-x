@@ -33,8 +33,8 @@ export function GrowingView({ source, writing, picture, width, title, paused, on
 }
 
 /** One that runs, from when it is mounted. */
-export function LiveView({ source, picture = false, width, full = false, title, zoom = 1, net = false, focused = false, onSeen, className }: {
-  source: string; /** It is an SVG. */ picture?: boolean; width: Width; /** As large as the box, not in the window all are drawn in. */ full?: boolean; title: string; /** Of a picture: 1 shows all of it. */ zoom?: number; /** It may load from the internet. */ net?: boolean; /** The keys are for it once it stands. */ focused?: boolean; onSeen?(): void; className?: string
+export function LiveView({ source, picture = false, width, full = false, title, zoom = 1, net = false, focused = false, onSeen, onFault, className }: {
+  source: string; /** It is an SVG. */ picture?: boolean; width: Width; /** As large as the box, not in the window all are drawn in. */ full?: boolean; title: string; /** Of a picture: 1 shows all of it. */ zoom?: number; /** It may load from the internet. */ net?: boolean; /** The keys are for it once it stands. */ focused?: boolean; onSeen?(): void; /** Its first error, with the lines of the page it comes from. */ onFault?(error: string, lines: number[]): void; className?: string
 }) {
   const area = useRef<HTMLDivElement>(null), host = useRef<HTMLDivElement>(null), page = useRef<LivePage>(null), first = useRef({ title, net }), [state, setState] = useState<PageState | null>(null), style = useFit(area, picture, width, full, zoom)
   useEffect(() => {
@@ -50,8 +50,9 @@ export function LiveView({ source, picture = false, width, full = false, title, 
     el.scrollLeft = (el.scrollLeft + el.clientWidth / 2) * by - el.clientWidth / 2
     el.scrollTop = (el.scrollTop + el.clientHeight / 2) * by - el.clientHeight / 2
   }, [zoom])
-  const { seen, error, stopped, wants } = state ?? { seen: false, error: "", stopped: "", wants: [] }, shown = seen || !!stopped
+  const { seen, error, lines, stopped, wants } = state ?? { seen: false, error: "", lines: undefined, stopped: "", wants: [] }, shown = seen || !!stopped
   useEffect(() => { if (shown) onSeen?.() }, [shown, onSeen])
+  useEffect(() => { if (error && lines) onFault?.(error, lines) }, [error, lines, onFault])
   useEffect(() => { if (seen && focused) page.current?.focus() }, [seen, focused])
   return (
     <div className={cn("flex min-h-0 flex-col", !shown && "opacity-0", className)}>

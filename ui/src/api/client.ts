@@ -286,7 +286,7 @@ export interface Api {
     /** What all of them do while another request runs; with `change` it is changed, and what is left out stays. */
     setting(change?: object): Promise<unknown>
     remove(id: string): Promise<unknown>
-    answer(id: string, n: number, verb: "stop" | "again"): Promise<unknown>
+    answer(id: string, n: number, verb: "stop" | "again" | "mend", body?: { said: string }): Promise<unknown>
   }
   /** Backgrounds for the shared picture; the shapes are in features/picture/own.ts. */
   grounds: {
@@ -741,7 +741,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       set: (id, body) => post(url.comparisons.one(id, "set"), body),
       setting: (change) => (change ? post(url.comparisons.setting(), change) : get(url.comparisons.setting())),
       remove: (id) => post(url.comparisons.one(id, "delete"), {}),
-      answer: (id, n, verb) => post(url.comparisons.answer(id, n, verb), {}),
+      answer: (id, n, verb, body) => post(url.comparisons.answer(id, n, verb), body ?? {}),
     },
     grounds: {
       list: () => get(url.grounds.list()),

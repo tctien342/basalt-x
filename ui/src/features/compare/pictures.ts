@@ -146,6 +146,21 @@ export async function thumbs(run: string, most: number): Promise<Blob[]> {
   } catch { return [] }
 }
 
+/** What went wrong with a page while it ran here, in a card or for its picture: the newest of each. `lines`: of its code, where it was thrown and from where that was called. */
+export interface Trouble { text: string; lines: number[] }
+const troubles = new Map<string, Trouble>()
+export const trouble = {
+  subscribe: pictures.subscribe,
+  at: (code: string): Trouble | undefined => troubles.get(digest(code)),
+  note(code: string, text: string, lines: number[] = []) {
+    const key = digest(code), had = troubles.get(key)
+    if (had?.text === text && had.lines.join() === lines.join()) return
+    troubles.delete(key); troubles.set(key, { text, lines })
+    if (troubles.size > 100) troubles.delete(troubles.keys().next().value!)
+    tell()
+  },
+}
+
 /** Which page runs: one at a time. */
 let one = ""
 const watchers = new Set<() => void>(), change = (id: string) => { one = id; for (const f of watchers) f() }

@@ -92,10 +92,10 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
   }, [models, run.order, run.hidden, run.columns])
   const over = run.sides.every((s) => isOver(s.state)), n = run.order.length, times = run.times, scale = scaleOf(run), [chosen, setRound] = useState<"all" | number>(() => (matchMedia("(max-width: 47.99rem)").matches ? 0 : "all")), round = times === 1 ? 0 : chosen
   // kept as they are while it goes on, so that only a column with news is drawn anew
-  const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), large: (place: number, round: number) => setLarge({ place, round }) }), [])
+  const acts = useMemo(() => ({ stop: (place: number, round?: number) => tried(compare.stop(place, round)), again: (place: number, round?: number) => tried(compare.again(place, round)), mend: (place: number, round: number, said: string) => compare.mend(place, round, said), large: (place: number, round: number) => setLarge({ place, round }) }), [])
   const cell = (place: number, r: number, className: string) => {
     const k = sideAt(run, place, r)
-    return <div key={k} className={className}><Column kind={run.kind} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onLarge={acts.large} /></div>
+    return <div key={k} className={className}><Column kind={run.kind} title={run.title} side={run.sides[k]} who={whos[place]} round={r} retries={run.retries} scale={scale} speeds={run.way === "measured" ? run.speeds[run.order[place]] : undefined} bare={round === "all"} view={view} width={width} onStop={acts.stop} onAgain={acts.again} onMend={acts.mend} onLarge={acts.large} /></div>
   }
   const scrolling = run.kind === "text" || view === "code"
   // the history shows them small: which they are is noted once it is over
@@ -134,7 +134,7 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
       </Covered>
       </Together>
       {shares ? <Share run={run} whos={whos} width={width} onClose={() => setShares(false)} /> : null}
-      {large === null ? null : <Large run={run} whos={whos} at={large} onAt={setLarge} view={view} onView={setView} width={width} onWidth={setWidth} onClose={() => setLarge(null)} />}
+      {large === null ? null : <Large run={run} whos={whos} at={large} onAt={setLarge} view={view} onView={setView} width={width} onWidth={setWidth} onMend={acts.mend} onClose={() => setLarge(null)} />}
     </>
   )
 }

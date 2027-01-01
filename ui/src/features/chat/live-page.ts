@@ -11,6 +11,8 @@ const PACE = { page: 2200, picture: 600, first: 500 }, REST = 8, SLOWEST = 12_00
 /** A whole page that never says it is loaded is shown after so long. */
 const LONGEST = 3000
 
+/** What a frame says of them is a stranger's word. */
+export const linesOf = (said: unknown): number[] => (Array.isArray(said) ? said.filter((n): n is number => Number.isInteger(n) && n > 0).slice(0, 5) : [])
 const drawnAgain = () => new Promise<void>((go) => { if (typeof requestAnimationFrame === "undefined") go(); else requestAnimationFrame(() => requestAnimationFrame(() => go())) })
 
 export function frameOf(doc: string, title: string): HTMLIFrameElement {
@@ -110,10 +112,11 @@ export function growingPage(host: HTMLElement, { picture, title, onSeen }: { pic
 export interface PageState {
   /** It stands. */ seen: boolean
   /** Its first error. */ error: string
+  /** Lines of the page: where that was thrown, and from where that was called. */ lines: number[]
   /** Taken away: a script of it never ended, or it loaded itself again and again. */ stopped: "" | "endless" | "reloads"
   /** It wants something from these hosts, and the network is shut. */ wants: string[]
 }
-const FRESH: PageState = { seen: false, error: "", stopped: "", wants: [] }
+const FRESH: PageState = { seen: false, error: "", lines: [], stopped: "", wants: [] }
 
 export interface LivePage {
   /** Once more from its beginning, with or without the network. */
@@ -141,7 +144,7 @@ export function livePage(host: HTMLElement, source: string, { picture, title, ne
     eye.runs(true)
     const w = whole = { frame: frameOf(wholeDoc(source, net, picture), title), hellos: 0, loaded() {} }
     const loaded = new Promise<void>((done) => { const t = setTimeout(done, LONGEST); w.loaded = () => { clearTimeout(t); done() } })
-    set({ error: "", wants: net ? [] : hosts(source) })
+    set({ error: "", lines: [], wants: net ? [] : hosts(source) })
     host.append(w.frame)
     eye.heard()
     await loaded
@@ -153,7 +156,7 @@ export function livePage(host: HTMLElement, source: string, { picture, title, ne
     if (!w || m?.basaltPreview !== 1 || e.source !== w.frame.contentWindow) return
     eye.heard()
     if (m.hello && ++w.hellos > 4) { clear(); return set({ ...FRESH, stopped: "reloads" }) }
-    if (typeof m.error === "string" && !state.error && !state.wants.length) set({ error: m.error.slice(0, 500) })
+    if (typeof m.error === "string" && !state.error && !state.wants.length) set({ error: m.error.slice(0, 500), lines: linesOf(m.lines) })
     if (m.loaded) w.loaded()
   }
   window.addEventListener("message", hear)

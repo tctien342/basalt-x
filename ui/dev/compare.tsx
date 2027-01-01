@@ -42,7 +42,7 @@ async function play(id: string, n: number, go: number) {
   if (query.has("fail") && column === 1 && alive()) return server.fail(id, n, "The engine ran out of room for this conversation.")
   // what is wrong at first, and goes with each retry: one line after the other
   const spoilt = (t: number) => { const bad = what === "svg" ? ["<!-- wheels -->", "<!-- the bird -->"] : ['<link href="https://fonts.googleapis.com/css2?family=Lora" rel="stylesheet">', '<meta name="theme" content="draft">'], head = /<svg[^>]*>|<head>|<title>/.exec(text)!; return text.replace(head[0], () => `${head[0]}${head[0] === "<title>" ? "" : "\n"}${what === "svg" || head[0] !== "<title>" ? bad.slice(Math.min(2, t - 1)).join("\n") : ""}`) }
-  const mends = w.answers[n].by === "patch" && column === 1, now = w.answers[n].try
+  const now = w.answers[n].try, mends = w.answers[n].by === "patch" && column === 1 && spoilt(now - 1) !== spoilt(now)
   if (mends) {
     const gone = spoilt(now - 1).split("\n"), lines = spoilt(now).split("\n"), from = gone.findIndex((l, i) => l !== lines[i]), changes = `<<<<<<< SEARCH\n${gone.slice(from - 1, from + 3).join("\n")}\n=======\n${[gone[from - 1], ...gone.slice(from + 1, from + 3)].join("\n")}\n>>>>>>> REPLACE\n`
     for (let i = 0; i < changes.length && alive(); i += 6) { server.patch(id, n, changes.slice(i, i + 6)); await wait(90 / Math.min(speed, 2)) }

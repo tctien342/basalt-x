@@ -7,7 +7,7 @@ import { Cover, GrowingView, LiveView, PageError, Stopped, Wants } from "@/featu
 import type { GrowingPage, Width } from "@/features/chat/live-page"
 import { hosts } from "@/features/chat/preview"
 import type { Kind } from "./kinds"
-import { keyOf, picture, pictures, runner, type Pic } from "./pictures"
+import { keyOf, picture, pictures, runner, trouble, type Pic } from "./pictures"
 
 /** Something lies over the cards: what is written behind it is not drawn. */
 export const Covered = createContext(false)
@@ -40,6 +40,9 @@ export function Page({ source, writing, kind, width, title, zoom = 1, large = fa
     picture(source, kind, width, stop.signal).catch(() => { /* not wanted any more */ })
     return () => stop.abort(new Error("away"))
   }, [key, near, source, kind, width, runs])
+  // one that wants something from outside fails for want of that, not by a fault of its own
+  const says = useMemo(() => (error: string, lines: number[]) => { if (net || !hosts(source).length) trouble.note(source, error, lines) }, [net, source]), had = pic?.url ? pic : undefined
+  useEffect(() => { if (had?.error) says(had.error, had.lines ?? []) }, [had, says])
   const some = grown || seen || live
   useEffect(() => { if (some) onSeen() }, [some, onSeen])
   const whole = !!key
@@ -58,7 +61,7 @@ export function Page({ source, writing, kind, width, title, zoom = 1, large = fa
           </div>
         ) : null}
         {shown?.fault && !runs ? <Stopped title="There is no picture of it" onRun={() => run()}>{shown.fault}</Stopped> : null}
-        {runs && key ? <LiveView key={String(net)} source={source} picture={svg} width={width} full={large} title={title} zoom={zoom} net={net} focused={!large} onSeen={() => setLive(true)} className="absolute inset-0 transition-opacity duration-150" /> : null}
+        {runs && key ? <LiveView key={String(net)} source={source} picture={svg} width={width} full={large} title={title} zoom={zoom} net={net} focused={!large} onSeen={() => setLive(true)} onFault={says} className="absolute inset-0 transition-opacity duration-150" /> : null}
         {runs && !large ? <Button label="Stop" title={title} always onClick={() => runner.leave(id)}><IconPlayerStopFilled /></Button>
           : shown?.url && !runs ? <Button label="Run" title={title} always={shown.moves} onClick={() => run()}><IconPlayerPlayFilled /></Button> : null}
       </div>

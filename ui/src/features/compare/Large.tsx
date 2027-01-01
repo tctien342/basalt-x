@@ -1,6 +1,6 @@
 // One output with the whole window; the arrow keys go through all of them, left and right to the other aliases, up and down to the other answers of the same one. Only the page that is looked at runs; a text or code that was looked at stays as it was left.
 import { useState, type KeyboardEvent } from "react"
-import { IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconCopy, IconX, IconZoomIn, IconZoomOut } from "@tabler/icons-react"
+import { IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconCopy, IconDownload, IconX, IconZoomIn, IconZoomOut } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Dialog } from "radix-ui"
 
@@ -11,7 +11,7 @@ import { int } from "@/lib/format"
 import { copy } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-page"
 import { atTry, codeOf, isOver, letter, rateSaid, sideAt, withFile, type Run } from "./domain"
-import { Doing, Name, Verdict, type Who } from "./Column"
+import { Doing, Name, save, Verdict, type Who } from "./Column"
 import { Output, type View } from "./Output"
 import { ViewChoice, WidthChoice } from "./choices"
 import { Strip } from "./Thumbs"
@@ -20,7 +20,7 @@ import { Strip } from "./Thumbs"
 export interface At { place: number; round: number }
 const ZOOMS = [1, 1.5, 2, 3, 4, 6, 8]
 
-export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClose }: { run: Run; whos: Who[]; at: At; onAt(at: At): void; view: View; onView(v: View): void; width: Width; onWidth(w: Width): void; onClose(): void }) {
+export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onMend, onClose }: { run: Run; whos: Who[]; at: At; onAt(at: At): void; view: View; onView(v: View): void; width: Width; onWidth(w: Width): void; onMend(place: number, round: number, said: string): Promise<void>; onClose(): void }) {
   const [been, setBeen] = useState<At[]>([at]), [zoom, setZoom] = useState(0), [looks, setLooks] = useState<Record<number, number>>({}), n = run.order.length, times = run.times, side = run.sides[sideAt(run, at.place, at.round)]
   const go = (x: number, y: number) => {
     const next = { place: (at.place + x + n) % n, round: (at.round + y + times) % times }
@@ -52,6 +52,7 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
                 <span className="flex items-center"><IconButton label="Smaller" size="sm" disabled={!zoom} onClick={() => setZoom(zoom - 1)}><IconZoomOut /></IconButton><span className="num w-11 text-center text-sm text-fg-2">{ZOOMS[zoom] * 100}%</span><IconButton label="Larger" size="sm" disabled={zoom === ZOOMS.length - 1} onClick={() => setZoom(zoom + 1)}><IconZoomIn /></IconButton></span>
               ) : null}
               <IconButton label={run.kind === "text" ? "Copy text" : "Copy code"} size="sm" onClick={() => void copy(code)}><IconCopy /></IconButton>
+              <IconButton label="Download" size="sm" disabled={!withFile(seen).text.trim()} onClick={() => save(seen, run.kind, run.title, whos[at.place], at.round)}><IconDownload /></IconButton>
               {times > 1 ? <span className="flex items-center"><IconButton label="The answer before (up arrow)" size="sm" onClick={() => go(0, -1)}><IconChevronUp /></IconButton><span className="num text-sm text-fg-2" aria-live="polite">Answer {at.round + 1} of {times}</span><IconButton label="The next answer (down arrow)" size="sm" onClick={() => go(0, 1)}><IconChevronDown /></IconButton></span> : null}
               <span className="flex items-center"><IconButton label="The one before (left arrow)" size="sm" onClick={() => go(-1, 0)}><IconChevronLeft /></IconButton><span className="num text-sm text-fg-2" aria-live="polite">{at.place + 1} of {n}</span><IconButton label="The next one (right arrow)" size="sm" onClick={() => go(1, 0)}><IconChevronRight /></IconButton></span>
               <Dialog.Close asChild><IconButton label="Close" size="sm"><IconX /></IconButton></Dialog.Close>
@@ -64,7 +65,7 @@ export function Large({ run, whos, at, onAt, view, onView, width, onWidth, onClo
             })}
           </div>
           {run.kind === "text" || n < 2 ? null : <Strip run={run} width={width} round={at.round} place={at.place} onPlace={(p) => go(p - at.place, 0)} />}
-          {run.kind === "text" ? null : <Verdict side={side} at={sees(here)} onAt={(k) => setLooks((l) => { const { [here]: _, ...rest } = l; return k === side.earlier.length ? rest : { ...rest, [here]: k } })} />}
+          {run.kind === "text" ? null : <Verdict key={here} side={side} at={sees(here)} kind={run.kind} hidden={run.hidden} onMend={(said) => onMend(at.place, at.round, said)} onAt={(k) => setLooks((l) => { const { [here]: _, ...rest } = l; return k === side.earlier.length ? rest : { ...rest, [here]: k } })} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

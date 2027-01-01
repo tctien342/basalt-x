@@ -32,8 +32,8 @@ export const interruptedSaid = (n: number): string => (n ? `Interrupted ${n === 
 /** One try at an answer; `check` null: a text, or not checked yet. */
 export interface Try extends Mended { text: string; thinking: string; figures: Figures; check: Check | null }
 /** How a retry was made. `by` null: the first try, or a text; "file": it was written again in full. */
-export interface Mended { by: "patch" | "file" | null; /** What the alias wrote as changes. Never a page: `text` is the whole file they led to. */ patch: string; /** How many places they changed, once they are in the file. */ places: number | null; /** How many of them did not fit and were left out. */ leftOut: number | null }
-export interface Side extends Mended { /** What its changes had led to, when they did not do and the same retry writes the whole file: it stays to be seen until that shows something. */ drawn?: string; /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one, which were faulty. */ earlier: Try[]; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still; `busy`: one that is measured waits until nothing else runs, before it begins or in its middle; `limit`: it rests for a while, its state stays what it was. */ held?: "hand" | "request" | "busy" | "limit"; speed: Speed | null; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
+export interface Mended { by: "patch" | "file" | null; /** What the alias wrote as changes. Never a page: `text` is the whole file they led to. */ patch: string; /** How many places they changed, once they are in the file. */ places: number | null; /** How many of them did not fit and were left out. */ leftOut: number | null; /** What a reader said was wrong with the try before, when this one was asked for by hand. */ said?: string | null }
+export interface Side extends Mended { /** What its changes had led to, when they did not do and the same retry writes the whole file: it stays to be seen until that shows something. */ drawn?: string; /** What the server calls it. */ n: number; state: State; text: string; thinking: string; figures: Spent; /** Of this try alone. */ own: Figures; check: Check | null; /** The tries before this one: faulty, or a reader had them mended. */ earlier: Try[]; /** How many retries it may have, when one was asked for by hand. */ retries?: number; /** It was checked, and is still faulty after all its retries. */ faulty?: boolean; /** Why it failed, or was cut off. */ why?: string; /** Why it stands still; `busy`: one that is measured waits until nothing else runs, before it begins or in its middle; `limit`: it rests for a while, its state stays what it was. */ held?: "hand" | "request" | "busy" | "limit"; speed: Speed | null; /** Why it was asked again from its start. */ anew?: "restart" | "dropped" | "skipped"; /** What of its alias was not any more as when the comparison was made. */ changed?: string[]; /** It ended at its token limit, so its count is no fair one. */ cut?: boolean; /** Counts its beginnings, so that a page is drawn anew; a retry is none. */ go: number }
 /** A file that goes with the prompt, by its number. */
 export interface Kept { name: string; type: string; size: number; file: number }
 export interface Run {
@@ -73,6 +73,30 @@ export function tallyOf(sides: readonly Side[]): string {
 }
 /** The answer with a whole file in any case: while a retry writes its changes, or was stopped there, that of the try before. */
 export const withFile = (s: Side): Side => (s.text.trim() || !s.earlier.length ? s : { ...s, text: s.earlier[s.earlier.length - 1].text })
+/** The name of a file, out of words: "tra-sua-coder". */
+export const slug = (t: string, most = 40): string => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, most).replace(/^-|-$/g, "")
+/** An answer as a file, with the whole page or drawing in any case; null when it has nothing. `whose`: its alias, or its letter while the names are hidden. */
+export function fileOf(s: Side, kind: Kind, title: string, whose: string, round: number): { name: string; text: string; type: string } | null {
+  const text = withFile(s).text, code = codeOf(text, kind, false), name = [slug(title) || "comparison", slug(whose), round ? String(round + 1) : ""].filter(Boolean).join("-")
+  if (!text.trim()) return null
+  if (!code) return { name: `${name}.md`, text, type: "text/markdown" }
+  return kind === "svg" ? { name: `${name}.svg`, text: named(code), type: "image/svg+xml" } : { name: `${name}.html`, text: code, type: "text/html" }
+}
+
+/** So much is told to the alias at most; the server takes no more. */
+export const SAID_MAX = 4000
+const line = (t: string, most = 160) => (t.length > most ? `${t.slice(0, most)}…` : t)
+/** What is known to be wrong with a page or drawing, as it is told to its alias: what the server's check found, and what went wrong in this browser with the code round it. "" when nothing is. */
+export function reportOf(check: Check | null, here: { text: string; lines: number[] } | undefined, code: string): string {
+  const out = (check?.errors ?? []).map((e) => `${e.text}${e.line === null ? "" : ` (line ${e.line}${e.source ? `: ${e.source}` : ""})`}`), bare = (t: string) => t.replace(/^Uncaught\s+|\s*\(line \d+\)$/g, "").trim()
+  if (here && !check?.errors.some((e) => bare(e.text) === bare(here.text))) {
+    const rows = code.trimStart().split("\n"), [at, ...calls] = here.lines.filter((n) => n <= rows.length)
+    out.push([`When it runs in a browser: ${line(here.text.trim(), 500)}`,
+      ...(at ? Array.from({ length: 5 }, (_, i) => at - 2 + i).filter((n) => rows[n - 1]?.trim()).map((n) => `${n === at ? ">" : " "} ${n} | ${line(rows[n - 1])}`) : []),
+      ...calls.map((n) => `called from line ${n}: ${line(rows[n - 1].trim())}`)].join("\n"))
+  }
+  return out.join("\n\n").slice(0, SAID_MAX - 500)
+}
 export const placesSaid = (n: number, leftOut?: number | null): string => `${n} ${n === 1 ? "place" : "places"} changed${leftOut ? `, ${leftOut} did not fit` : ""}`
 /** The changes of a patch as lines that go and lines that come, also while it is still written. */
 export function changesOf(patch: string): Line[] {
@@ -202,11 +226,12 @@ export function codeOf(text: string, kind: Kind, writing: boolean): string {
   return found.reduce((best, f) => (f.code.length > best.length ? f.code : best), "")
 }
 
+/** A drawing as a file of its own has to say that it is one. */
+const named = (svg: string) => (/^<svg\b[^>]*\sxmlns\s*=/i.test(svg) ? svg : svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"'))
 /** Browsers draw a careless SVG inside a page, but not as a file of its own: what they would say then. */
 export function fileFault(svg: string): string {
   if (typeof DOMParser === "undefined") return ""
-  const named = /^<svg\b[^>]*\sxmlns\s*=/i.test(svg) ? svg : svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
-  const bad = new DOMParser().parseFromString(named, "image/svg+xml").querySelector("parsererror")
+  const bad = new DOMParser().parseFromString(named(svg), "image/svg+xml").querySelector("parsererror")
   return bad ? /error on line[^\n]*/i.exec(bad.textContent ?? "")?.[0] ?? "it is not well-formed" : ""
 }
 

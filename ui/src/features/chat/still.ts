@@ -1,5 +1,6 @@
 // A picture of a page that this console may not read: the page describes itself from inside its frame, and what it says is only ever the source of an image, never part of a document here.
 import { watch } from "./frames"
+import { linesOf } from "./live-page"
 import { wholeDoc } from "./preview"
 
 /** What an element looks like, as XHTML with its styles. */
@@ -115,7 +116,7 @@ export interface Drawn {
   /** For a card, a slab of the shared picture and a place in a list. In a browser that lets nobody read such a picture they are all the drawing itself. */ small: Blob; fine: Blob; thumb: Blob
   /** Its size in the frame. */ w: number; h: number
   /** Something goes on in it: a frame loop, a clock, a movement without an end, a film. */ moves: boolean
-  /** The first error of its scripts. */ error: string
+  /** The first error of its scripts, and the lines of the page it comes from. */ error: string; lines?: number[]
 }
 /** How wide the files are, times the width of the page in the frame, and `thumb`: its box. */
 const SMALL = 0.8, FINE = 1.4, THUMB = [240, 150], SIDE = 16000
@@ -168,13 +169,13 @@ export async function pageStill(source: string, { picture, width, height, whole 
     signal.throwIfAborted()
     return await new Promise<Drawn>((done, fail) => {
       const timer = setTimeout(() => fail(new Error("The page did not get ready in time.")), LONGEST)
-      let hellos = 0, error = ""
+      let hellos = 0, error = "", lines: number[] = []
       const hear = (e: MessageEvent) => {
         const m = e.data
         if (e.source !== f.contentWindow || m?.basaltPreview !== 1) return
         eye.heard()
         if (m.hello && ++hellos > 4) fail(new Error("The page loads itself again and again."))
-        if (typeof m.error === "string") error ||= m.error.slice(0, 500)
+        if (typeof m.error === "string" && !error) { error = m.error.slice(0, 500); lines = linesOf(m.lines) }
         const s = m.still
         if (!s) return
         if (typeof s.fault === "string") return fail(new Error(s.fault.slice(0, 200)))
@@ -182,7 +183,7 @@ export async function pageStill(source: string, { picture, width, height, whole 
         // it is a stranger's word: a picture, or text that is only ever shown as one
         const files = m.files.map((x: unknown) => (x instanceof Blob && /^image\/(?:webp|png)$/.test(x.type) && x.size < 4e7 ? x : typeof x === "string" && x.length < 4e7 ? new Blob([x], { type: "image/svg+xml" }) : null))
         if (!files[0]) return fail(new NotDrawn("the browser gave no picture"))
-        done({ small: files[0], fine: files[1] ?? files[0], thumb: files[2] ?? files[0], w: Math.min(+s.w, 4000), h: Math.min(+s.h, 40000), moves: s.moves === true, error })
+        done({ small: files[0], fine: files[1] ?? files[0], thumb: files[2] ?? files[0], w: Math.min(+s.w, 4000), h: Math.min(+s.h, 40000), moves: s.moves === true, error, lines })
       }
       window.addEventListener("message", hear)
       signal.addEventListener("abort", () => fail(signal.reason))

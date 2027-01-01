@@ -5,11 +5,12 @@ const OPEN = "default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; form
 
 /** Gives pages that keep something a store that forgets, as the browser has none for them. */
 const STORES = `for(const k of ["localStorage","sessionStorage"])try{window[k].length}catch{const m=new Map();Object.defineProperty(window,k,{value:{getItem:n=>m.has(String(n))?m.get(String(n)):null,setItem:(n,v)=>{m.set(String(n),String(v))},removeItem:n=>{m.delete(String(n))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}})}`
-/** Runs first in the frame: tells its height and its errors. */
+/** Runs first in the frame: tells its height and its errors. `lines`: where an error was thrown and from where that was called; our own script stands on line 1. */
 const HELPER = `(()=>{const say=m=>parent.postMessage({basaltPreview:1,...m},"*");
 ${STORES}
-addEventListener("error",e=>{if(e.message)say({error:e.message+(e.lineno?" (line "+e.lineno+")":"")})});
-addEventListener("unhandledrejection",e=>say({error:String(e.reason&&e.reason.message||e.reason)}));
+const lines=(x,n)=>[...new Set([n,...[...String(x&&x.stack||"").matchAll(/(?:about:srcdoc|data:text\\/javascript[^\\s:]*):(\\d+):\\d+/g)].map(m=>+m[1]).filter(l=>l>1)])].filter(Boolean).slice(0,5);
+addEventListener("error",e=>{if(e.message)say({error:e.message+(e.lineno?" (line "+e.lineno+")":""),lines:lines(e.error,e.lineno)})});
+addEventListener("unhandledrejection",e=>{const r=e.reason;say({error:String(r&&r.message||r),lines:lines(r)})});
 const size=()=>{const b=document.body;if(b)say({height:Math.ceil(Math.max(document.documentElement.offsetHeight,b.scrollHeight))})};
 addEventListener("DOMContentLoaded",()=>{size();new ResizeObserver(size).observe(document.documentElement);new ResizeObserver(size).observe(document.body)});addEventListener("load",size)})()`.replace(/\n/g, "")
 
@@ -58,9 +59,27 @@ addEventListener("message",e=>{const m=e.source===parent&&e.data||{};if(m.basalt
 addEventListener("DOMContentLoaded",fit);
 addEventListener("load",async()=>{await rest(60);const ends=document.getAnimations().filter(a=>a.effect&&a.effect.getComputedTiming().endTime<1e5).map(a=>a.finished);await Promise.race([Promise.allSettled(ends),rest(900)]);say({loaded:true})});
 say({hello:true})})()`.replace(/\n/g, "")
+const SCRIPT = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script\s*>/gi, RUNS = /\stype\s*=\s*(?:""|''|["']?\s*(?:(?:text|application)\/(?:java|ecma)script|module)\s*(?:["'\s]|$))/i
+/**
+ * Safari takes the scripts that stand in a frame without an origin for those of another site, and says only "Script error." of them. Not of one that comes from a data: address, which the frame's rules
+ * allow as they are: so each script becomes one, with as many empty lines before it as stand before it in the page, and the line named in an error is still the page's own.
+ */
+export function readable(page: string): string {
+  return page.replace(SCRIPT, (all: string, about: string, code: string, at: number) => {
+    if (!code.trim() || /\ssrc\s*=/i.test(about) || (/\stype\s*=/i.test(about) && !RUNS.test(about))) return all
+    const before = page.slice(0, at + "<script>".length + about.length).split("\n").length - 1, bytes = new TextEncoder().encode("\n".repeat(before) + code)
+    let s = ""
+    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192))
+    // only a script with an address of its own can be late
+    return `<script${/\bmodule\b/i.test(about) ? about : about.replace(/\s(?:async|defer)\b(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"']+))?/gi, "")} src="data:text/javascript;charset=utf-8;base64,${btoa(s)}"></script>`
+  })
+}
+/** Safari, and every browser on an iPhone. */
+const MASKS = typeof navigator !== "undefined" && /^Apple/.test(navigator.vendor ?? "")
 /** `more`: a script of ours that runs before the page, such as the one that describes it for a picture (still.ts). */
-export function wholeDoc(source: string, net: boolean, picture: boolean, more = ""): string {
-  return `${headOf(net, `${HELPER};${WHOLE};${more.replace(/<(?=\/script|!--)/gi, "\\x3c")}`)}${picture ? GROUND : ""}${source.replace(/^\s*(?:<\?xml[^>]*>\s*)?(?:<!doctype[^>]*>)?/i, "")}`
+export function wholeDoc(source: string, net: boolean, picture: boolean, more = "", masks = MASKS): string {
+  const page = source.replace(/^\s*(?:<\?xml[^>]*>\s*)?(?:<!doctype[^>]*>)?/i, "")
+  return `${headOf(net, `${HELPER};${WHOLE};${more.replace(/<(?=\/script|!--)/gi, "\\x3c")}`)}${picture ? GROUND : ""}${masks && !picture ? readable(page) : page}`
 }
 
 const LOADS = [/<(?:script|img|link|iframe|video|audio|source|embed)\b[^>]*?\b(?:src|href)\s*=\s*["']?((?:https?:)?\/\/[^"'\s>]+)/gi, /\burl\(\s*["']?((?:https?:)?\/\/[^"')\s]+)/gi, /\b(?:from|import|fetch\(|import\()\s*["'`](https?:\/\/[^"'`\s]+)/gi]
