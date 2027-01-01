@@ -169,7 +169,7 @@ Result Engine::slot_restore_cells(int b, const std::vector<basalt::core::Convers
     }
     if (!cards_idle("restoring cells", e)) return {Status::Error, e};
     if (solo_rule_slot_ == b || solo()) reset_solo_rule(-1);
-    if (df_on) dflash2.forget_before(b, 0);
+    if (df_on) dflash2.forget_before(b, positions);   // (the cells of a saved chat come without the block drafter's rings)
     return {};
 }
 
@@ -306,7 +306,7 @@ Result Engine::slot_restore_cells_read(int b, const std::vector<basalt::core::Co
         return {Status::Error, e};
     }
     if (solo_rule_slot_ == b || solo()) reset_solo_rule(-1);
-    if (df_on) dflash2.forget_before(b, 0);
+    if (df_on) dflash2.forget_before(b, positions);   // (the cells of a saved chat come without the block drafter's rings)
     return {};
 }
 

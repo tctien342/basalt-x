@@ -267,8 +267,11 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             capacity < SharedKvPages::pages_for((uint32_t) o.max_context) || cells > SharedKvPages::pool_cells ||
             SharedKvPages::pages_for((uint32_t) o.max_context) <= SharedKvPages::pages_for((uint32_t) resident) || g.n_qsa_layers() <= 0)
             return fatal_start_error("shared host KV requires text FP16 or INT8 streaming with batch slots on distinct devices");
-        if (o.spec > 1 && (o.mtp.empty() || !o.dflash2.empty() || o.mtp_window <= 0 || o.mtp_window >= o.max_context))
-            return fatal_start_error("shared host KV speculation requires MTP with a bounded draft window");
+        // the drafter's own state must be bounded and on the main card: the MTP's window, or the block drafter's rings
+        if (o.spec > 1 && !o.dflash2.empty() && o.gpus.mode == basalt::program::GpuMode::Split)
+            return fatal_start_error("shared host KV: the DFlash2 drafter does not run on a layer split");
+        if (o.spec > 1 && o.dflash2.empty() && (o.mtp.empty() || o.mtp_window <= 0 || o.mtp_window >= o.max_context))
+            return fatal_start_error("shared host KV speculation requires DFlash2, or MTP with a bounded draft window");
 
         // FP16: K and V planes of 2 bytes a value. INT8: K and V codes (1 byte a value) then their FP16 scales (2 bytes a 64 values).
         const bool int8 = o.kv == "int8";
@@ -947,6 +950,9 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str());
             return 1;
         }
+        // the expert cache gives no room back for a ring set under the shared host K/V: every slot's is taken before it is sized
+        for (int b = 1; shared_pages != nullptr && b < o.batch; ++b)
+            if (!dflash2.rings_for(b, err)) return fatal_start_error(err + vram_free_note());
     }
     const bool df_on = dflash2.on();
     // the DMTP drafter (the pack's dmtp section): the MTP's T1 plus a block for T2..T7; one ring set per slot

@@ -244,6 +244,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     if (dm_on && claimed) dmtp.note_prompt(ids32, last + 1);
     if (!df_rings(b, e)) return 1;
     df_read_sess = b;
+    if (df_on) dflash2.rewind_to(b, r.pos);
     sp.should_stop = [&] { return r.stop && r.stop(); };
     sp.set_ple_warm(ids, r.pos, r.pos + r.n_tokens, last);
     struct Others {

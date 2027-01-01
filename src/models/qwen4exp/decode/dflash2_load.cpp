@@ -396,7 +396,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     host.shrink_to_fit();
     cap_ = ring_cells(c_);
     rings_.assign((size_t) std::max(sessions, 1), std::vector<Ring>((size_t) c_.layers));
-    from_.assign(rings_.size(), 0);
+    held_.assign(rings_.size(), {});
     if (!rings_for(0, err)) return false;
     const int B = c_.block;
     // the draft scratch: a block per batch slot (draft takes the first block's rows)
