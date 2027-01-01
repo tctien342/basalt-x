@@ -272,25 +272,71 @@ class Convert(unittest.TestCase):
 
 
 class OtherModelTest(unittest.TestCase):
-    """Flash-Next and Agnes-3.1-Pro have one shape and other layers: only the base's name tells their adapters apart."""
+    """Flash-Next (48 layers) and Agnes-3.1-Pro (56, of which 20 to 31 are three runs of four) have one shape and other layers."""
+    FN, AGNES = "Qwen/Qwen3.8-Flash-Next", "Agnes-AI/Agnes-3.1-Pro"
 
-    def test_an_adapter_of_the_other_model_is_refused(self):
-        here = {n: lora.Geometry(n_embd=8, n_vocab=12, n_layers=n, attn_every=4, v_heads=4, k_heads=2, head=2) for n in (4, 48, 56)}
-        fn, agnes = "Qwen/Qwen3.8-Flash-Next", "Agnes-AI/Agnes-3.1-Pro"
-        for base, layers, fits in ((fn, 48, True), (fn, 56, False), ("unsloth/qwen3.8-flash-next-FP8", 56, False), (agnes, 56, True), (agnes, 48, False),
-                                   (fn, 4, True), ("My own adapter", 56, True), (None, 56, True)):
-            with self.subTest(base=base, layers=layers):
-                if fits:
-                    lora.check_base(Path("a"), {"base_model_name_or_path": base}, here[layers])
-                else:
-                    with self.assertRaisesRegex(lora.AdapterError, rf"made for {base} \(\d+ layers\), the model here has {layers}"):
-                        lora.check_base(Path("a"), {"base_model_name_or_path": base}, here[layers])
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
 
-    def test_reading_the_adapter_says_so(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            src = write_peft(Path(tmp) / "fn", {}, base_model_name_or_path="Qwen/Qwen3.8-Flash-Next")
-            with self.assertRaisesRegex(lora.AdapterError, "the model here has 56"):
-                lora.peft_modules(src, 1.0, lora.Geometry(n_embd=8, n_vocab=12, n_layers=56, attn_every=4, v_heads=4, k_heads=2, head=2))
+    @staticmethod
+    def geo(n):
+        return lora.Geometry(n_embd=8, n_vocab=12, n_layers=n, attn_every=4, v_heads=4, k_heads=2, head=2)
+
+    def map(self, base, layers, n):
+        return lora.layer_map(Path("a"), {"base_model_name_or_path": base}, layers, self.geo(n))
+
+    def test_which_adapters_are_mapped(self):
+        all48, all56 = range(-1, 48), range(-1, 56)
+        for base, layers, n in ((self.FN, all48, 48), (self.AGNES, all56, 56), (self.AGNES, [3], 56), (self.FN, range(4), 4), ("My own", all56, 56),
+                                (None, all48, 48), (None, [3], 48), (self.FN, [-1], 56), (None, [-1], 56)):
+            with self.subTest(base=base, n=n):
+                self.assertIsNone(self.map(base, layers, n))
+        for base, layers in ((self.FN, all48), ("unsloth/qwen3.8-flash-next-FP8", [3]), ("My own", all48), (None, all48)):
+            with self.subTest(base=base):
+                to = self.map(base, layers, 56)
+                self.assertEqual(sorted(x for v in to.values() for x in v), [*range(-1, 56)])
+                self.assertEqual([to[x] for x in (-1, 0, 19, 20, 23, 24, 47)], [[-1], [0], [19], [20, 24, 28], [23, 27, 31], [32], [55]])
+                self.assertTrue(all(x % 4 == k % 4 for k, v in to.items() if k >= 0 for x in v))       # a full-attention layer stays one
+
+    def test_what_is_refused(self):
+        for base, layers, n, why in ((self.AGNES, range(56), 48, r"made for .* \(56 layers\), the model here has 48"), (None, range(56), 48, "56 layers"),
+                                     (None, range(30), 56, "says which model"), ("My own", [3], 56, "says which model"), (self.FN, range(50), 56, "has 48 layers")):
+            with self.subTest(base=base, n=n), self.assertRaisesRegex(lora.AdapterError, why):
+                self.map(base, layers, n)
+
+    def test_the_modules_go_to_every_run_and_the_outputs_are_shared_out(self):
+        rng = np.random.default_rng(3)
+        ab = lambda n_in, n_out: (bf16_exact(rng, (2, n_in)), bf16_exact(rng, (n_out, 2)))      # noqa: E731
+        want = {(19, "o_proj"): ab(8, 8), (23, "q_proj"): ab(8, 8), (23, "o_proj"): ab(8, 8), (24, "shared_expert.down_proj"): ab(8, 8),
+                (22, "shared_expert.down_proj"): ab(8, 8), (47, "q_proj"): ab(8, 8)}
+        tensors = {f"{PFX}.{n}.{'self_attn' if m[1] == '_' else 'mlp'}.{m}.lora_{x}.weight": t for (n, m), t2 in want.items() for x, t in zip("AB", t2)}
+        src = write_peft(self.tmp / "fn", tensors, base_model_name_or_path=self.FN)
+        got = {(m.layer, m.kind): m for m in lora.peft_modules(src, 1.0, self.geo(56))}
+        own = {(m.layer, m.kind): m for m in lora.peft_modules(src, 1.0, self.geo(48))}
+        self.assertEqual(set(own), set(want))
+        runs = {19: [19], 22: [22, 26, 30], 23: [23, 27, 31], 24: [32], 47: [55]}
+        self.assertEqual(set(got), {(x, m) for n, m in want for x in runs[n]})
+        for (n, m), (a, b) in want.items():
+            for x in runs[n]:
+                share = len(runs[n]) if m != "q_proj" else 1
+                self.assertAlmostEqual(got[x, m].scale, own[n, m].scale / share)
+                np.testing.assert_array_equal(got[x, m].a, a)
+                np.testing.assert_array_equal(got[x, m].b, b)
+
+    def test_the_ucen_rows(self):
+        rows = np.random.default_rng(4).standard_normal((48, 16)).astype("<f4")
+        path = self.tmp / "u.f32le"
+        rows.tofile(path)
+        self.assertEqual(lora.ucen_file(str(path), self.geo(48), self.tmp / "c"), str(path))
+        out = lora.ucen_file(str(path), self.geo(56), self.tmp / "c")
+        self.assertEqual(out, lora.ucen_file(str(path), self.geo(56), self.tmp / "c"))
+        got = np.fromfile(out, dtype="<f4").reshape(56, 16)
+        for here, there in ((0, 0), (20, 20), (24, 20), (31, 23), (32, 24), (55, 47)):
+            np.testing.assert_array_equal(got[here], rows[there])
+        rows[:26].tofile(path)                       # no model's: the engine refuses it
+        self.assertEqual(lora.ucen_file(str(path), self.geo(56), self.tmp / "c"), str(path))
 
 
 class Bits8(unittest.TestCase):

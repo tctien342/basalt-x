@@ -312,6 +312,18 @@ class Names(unittest.TestCase):
         other = self.choice("flash NVFP4")
         self.assertEqual((other.owner_of("flash"), other.owner_of("coder"), other.owner_of("poet")), (None, None, "glimmer"))
 
+    def test_a_model_of_an_architecture_can_lack_more_than_the_others(self):
+        from tools.model_file import ModelWriter
+        rows, tmp = {}, tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for layers in (48, 56):
+            path = Path(tmp.name) / f"{layers}.basalt"
+            w = ModelWriter(str(path))
+            w.add_bytes("meta", json.dumps({"gguf_kv": {"general.architecture": "qwen4exp", "qwen4exp.block_count": layers}}).encode())
+            w.close()
+            rows[layers] = model_choice.ModelChoice._row(SimpleNamespace(_beside=lambda n: False, took={}), {"name": "x", "alias": "x", "about": "", "file": str(path), "source": None})["lacks"]
+        self.assertEqual((rows[48], "Looped model" in rows[56], "2-bit copies of experts" in rows[56]), ([], True, True))
+
     def test_two_packs_of_one_model_share_its_settings_and_no_file_they_write(self):
         self.assertEqual([(c.alias, c.plain) for c in map(self.choice, (None, "flash NVFP4", "nemo"))], [("flash", True), ("flash", True), ("nemo", False)])
         with self.assertRaisesRegex(ValueError, "same expert-profile-save"):

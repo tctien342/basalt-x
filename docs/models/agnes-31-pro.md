@@ -3,8 +3,8 @@
 [Agnes-AI/Agnes-3.1-Pro](https://huggingface.co/Agnes-AI/Agnes-3.1-Pro) is [Flash-Next](qwen38-flash-next.md) fine-tuned, with layers 20 to 23
 written out three times: 56 layers where Flash-Next has 48, every width the same. It runs on Flash-Next's code and kernels (`qwen4exp`).
 
-**Nothing here has run on the released weights yet.** The converter, the chat template and the RoPE are tested on small models with random weights,
-and the converter's plan on a GGUF header of the real size.
+**It has not run on the cards here yet.** The converter, the chat template, the RoPE and the layer map for adapters are tested on the CPU, and the
+metadata of one published pack was read (below).
 
 ## Pack
 
@@ -33,6 +33,13 @@ python3 tools/agnes_profile.py data/profiles/qwen4exp-48x512.prof agnes-56x512.p
 basalt serve Agnes-3.1-Pro-Q4_K_M.basalt --kv int8 --expert-profile agnes-56x512.prof --expert-profile-save agnes-learned-56x512.prof
 ```
 
+A finished pack is published by somebody else: [d0p3/Agnes-3.1-Pro-NVFP4-Basalt](https://huggingface.co/d0p3/Agnes-3.1-Pro-NVFP4-Basalt) (118 GB, with a profile
+`qwen4exp-56x512.prof`). Its meta has the YaRN keys and the released chat template. Its drafter is DFlash2, made for Flash-Next, with its taps moved to
+layers 5, 15, 33, 43 and 53; it has no MTP. Beside K/V streamed from RAM for several slots
+(`--kv-resident` with `--max-running` above 1 and a context longer than the resident part) the engine refuses to start with DFlash2. It starts with
+`--spec 0`, which writes one token a step without drafts or prompt lookup, or without `--kv-resident`: the K/V then lie on the card and take the
+experts' room as the chats grow.
+
 ## Architecture
 
 42 gated delta-net layers and 14 QSA layers with an indexer (every fourth), hidden size 2,560, 4 hyper-connection streams of rank 320, the n-gram
@@ -51,7 +58,11 @@ into every system turn. The server keeps it, in the first lines of the original 
 
 ## Files made for Flash-Next
 
-Adapters, expert profiles, expert lists, 2-bit copies and the loop file of Flash-Next are for 48 layers and are refused. The features work with files
-made for this model (2-bit copies: a GGUF of all 56 layers with Q2_0 experts, as `--q2-experts`), except the loop, which exists for Flash-Next's layers only, and training here: the trainer knows the plain RoPE
-only and refuses this pack. Adapters trained elsewhere on this model load. An adapter is told by the base model it names: one that names none, or
-names something else, is not recognised as Flash-Next's. PLE packs change the n-gram table, which is the same in both models.
+LoRA adapters and the ucen artifact of Flash-Next are put on this model's layers when they are loaded: 0-23 go to 0-23, 24-47 to 32-55, and 20-23 to each of
+their three runs. What writes to the residual stream there (`o_proj`, `out_proj`, the experts' and the shared expert's `down_proj`) is added at a third, for the model's own
+weights there are a third of Flash-Next's (measured: 0.33, the routed experts' included; 1.0 in the other layers). Whose an adapter is its base model's name says, else its last
+layer, 47 or 55; when neither does it is refused. This model is fine-tuned, so an adapter may fit it less well: how well is not measured.
+
+Expert profiles, expert lists, 2-bit copies and the loop file of Flash-Next are for 48 layers and are refused; leave them out of this model's entry. The features work with
+files made for this model (2-bit copies: a GGUF of all 56 layers with Q2_0 experts, as `--q2-experts`), except the loop, which exists for Flash-Next's layers only, and training
+here: the trainer knows the plain RoPE only and refuses this pack. PLE packs change the n-gram table and are accepted by its identity.
