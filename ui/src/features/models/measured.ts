@@ -23,18 +23,15 @@ export const MEASURED: Record<Optimisation, string | null> = {
   "prior-light": `no gain in speed found with one chat, about 11% faster with four. About 98% of the next words are the full model's, KL divergence 0.006. ${PRIOR_RUN}`,
   "prior-medium": `no gain in speed found with one chat, about 26% faster with four. About 96% of the next words are the full model's, KL divergence 0.010. ${PRIOR_RUN}`,
   "prior-strong": `no gain in speed found with one chat, about 33% faster with four. About 95% of the next words are the full model's, KL divergence 0.021. ${PRIOR_RUN}`,
-  looped: null,
+  // on the build after that release, which counts passes for each alias (n49-loop, window 3)
+  looped: "on the build after it, with one chat, 2 passes write about 27% slower than a plain reply and 3 passes about 40% slower (68 and 56 against 94 tokens a second). A new prompt of 5,000 tokens is read at about 700 and 500 tokens a second against 1,400. Whether the answers get better is not measured.",
 }
 
-/** The same in a few words, for a choice before it is made. null: not measured. */
-export const SHORT: Record<Optimisation, string | null> = {
+/** The same in a few words, for a choice in a list before it is made. null: not measured. */
+export const SHORT = {
   list: null,
   "list-code": "No gain in speed found",
-  "list-code-reads-all": null,
   auto: "No gain in speed found",
-  needed: "No gain in speed found",
-  fast: "+7% with one chat, +10% with four",
-  faster: "+20% with one chat, +40 to 65% with four",
   "copies-drafts": "No gain found with one chat, four not measured",
   "copies-all": "No gain in speed found",
   "copies-prompt": "13% less time for prompts of 150 tokens, no gain found from 400 on",
@@ -42,11 +39,10 @@ export const SHORT: Record<Optimisation, string | null> = {
   "prior-light": "No gain found with one chat, +11% with four",
   "prior-medium": "No gain found with one chat, +26% with four",
   "prior-strong": "No gain found with one chat, +33% with four",
-  looped: null,
-}
+} satisfies Partial<Record<Optimisation, string | null>>
 /** What a choice does, behind what it was measured to give. */
-export const withShort = (what: Optimisation, pack: string | undefined, about: string, lines = SHORT): string =>
-  `${ofPack(pack) ? lines[what] ?? "Speed not measured" : "Speed not measured on this pack"}. ${about}`
+export const withShort = (what: keyof typeof SHORT, pack: string | undefined, about: string): string =>
+  `${ofPack(pack) ? SHORT[what] ?? "Speed not measured" : "Speed not measured on this pack"}. ${about}`
 
 /** Whether these figures are of the pack in use; undefined while it is not known. */
 export const ofPack = (pack?: string) => !pack || pack === RUN.pack

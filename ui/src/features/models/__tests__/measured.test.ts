@@ -13,5 +13,5 @@ test("a choice says in short what it gave before it is made, and both lists know
   expect(withShort("prior-medium", RUN.pack, "More.")).toBe("No gain found with one chat, +26% with four. More.")
   expect(withShort("list", RUN.pack, "More.")).toBe("Speed not measured. More.")
   expect(withShort("prior-medium", "Another pack", "More.")).toBe("Speed not measured on this pack. More.")
-  for (const k of Object.keys(MEASURED) as (keyof typeof MEASURED)[]) if (k !== "list-code-reads-all") expect([k, SHORT[k] === null]).toEqual([k, MEASURED[k] === null])
+  for (const k of Object.keys(SHORT) as (keyof typeof SHORT)[]) expect([k, SHORT[k] === null]).toEqual([k, MEASURED[k] === null])
 })

@@ -311,7 +311,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 const { expert_reads: _, ...rest } = draft.defaults
                 set({ defaults: on ? { ...rest, expert_reads: "full" } : rest })
               }} />
-                  {measured(expert === "full" ? "" : modeFigure(expert, readsAll))}
+                  {measured(expert === "full" ? "" : expert === "code" && readsAll ? "list-code-reads-all" : modeFigure(expert))}
                 </div>
               ) : null}
               {data.expert_modes?.length ? (

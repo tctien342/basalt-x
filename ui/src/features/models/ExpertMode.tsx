@@ -2,11 +2,11 @@ import { cn } from "cn"
 
 import { Field, Switch } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
-import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack, withShort, type Optimisation } from "./measured"
+import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack, withShort } from "./measured"
 import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2, type Prior } from "./domain"
 
 /** Under which name a list or a pair of bounds was measured. */
-export const modeFigure = (id: string, readsAll = false): Optimisation => (id === "auto-128-512" ? "auto" : id !== "code" ? "list" : readsAll ? "list-code-reads-all" : "list-code")
+export const modeFigure = (id: string) => (id === "auto-128-512" ? "auto" : id === "code" ? "list-code" : "list")
 
 const STEPS = Array.from({ length: 13 }, (_, i) => 128 + 32 * i)
 
