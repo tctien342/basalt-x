@@ -18,7 +18,8 @@ export const MEASURED: Record<Optimisation, string | null> = {
   "copies-all": "no gain in speed found, with one chat or with four. A chat that runs alone uses none. About 99% of the next words are the full model's.",
   "copies-prompt": "a new prompt of about 150 tokens is read in about 13% less time. At 400 to 2,600 tokens no gain was found.",
   performance: "about 8% faster with one chat, about 25 to 45% with four. About 97% of the next words are the full model's. With several chats it is quicker and closer than Fast, with one about as quick.",
-  looped: null,
+  // on the build after that release, which counts passes for each alias (n49-loop, window 3)
+  looped: "on the build after it, with one chat, 2 passes write about 27% slower than a plain reply and 3 passes about 40% slower (68 and 56 against 94 tokens a second). A new prompt of 5,000 tokens is read at about 700 and 500 tokens a second against 1,400. Whether the answers get better is not measured.",
 }
 
 /** Whether these figures are of the pack in use; undefined while it is not known. */

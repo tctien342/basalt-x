@@ -187,8 +187,8 @@ export const MEASURED: Record<string, Measured> = {
   "loop-guard-mode": NOT_MEASURED,
   "loop-seats": NOT_MEASURED,
   "loop-depth": {
-    result: "two passes write 46 to 58 tokens/s, one pass 61 to 70", date: "24 Dec", old: older, setup: `${IQ4_SIX}. Four problems, looped and plain.`,
-    more: "On 9 Dec: 53.9 against 78.5 tokens/s, a prompt of 20,000 tokens read at 576 against 1,308 tokens/s, 6.9% fewer expert places, and 50 of 50 tasks right both ways, so a gain in quality was not shown. Three passes were not tried with this model.",
+    result: "2 passes write 27% slower than a plain reply, 3 passes 40% slower", date: "1 Jan", setup: "Flash-Next NVFP4-DQ8. One chat, 6 given texts of 250 to 300 tokens, each once with 1, 2 and 3 passes.",
+    more: "68 and 56 against 94 tokens/s; over the texts -27 ± 3% and -40 ± 2%. Two new prompts of 5,150 tokens each: read at 729 and 523 against 1,421 tokens/s. An engine started for 3 passes holds 2,696 experts on the main card instead of 2,875; plain chats were not slower for it (+1 ± 1%). Quality was not measured here. On 9 Dec, with another model file, 50 of 50 tasks were right with 1 and with 2 passes, so a gain was not shown.",
   },
   drafter: {
     result: "the block drafter wrote 35 to 45% slower than the draft layer", date: "19 Oct", old: older, setup: "Flash-Next on the engine used before this one. Three prompts, 256 tokens each.",
