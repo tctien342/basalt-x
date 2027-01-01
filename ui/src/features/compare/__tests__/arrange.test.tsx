@@ -101,7 +101,11 @@ test("while it is held the browser neither selects text nor drags a selection of
   await pointer("pointerdown", grip("base"), 5)
   expect(both()).toEqual([true, true])
   await pointer("pointermove", window, 250); expect(both()).toEqual([true, true])
+  // and nothing has a transition then, which would make each place that is measured an old one
+  const moving = () => [...document.querySelectorAll<HTMLElement>("[data-item]")].filter((e) => e.querySelector("section")).map((e) => e.style.transition)
+  expect(moving()).toEqual(["none", "none", "none"])
   await drop(250)
+  expect(moving().join("")).toBe("")
   expect([both(), regions()]).toEqual([[false, false], ["coder", "writer", "base"]])
 })
 test("in rows: down and up to the place it is over", async () => {

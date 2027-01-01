@@ -115,7 +115,10 @@ export function useArrange(box: RefObject<HTMLElement | null>, order: readonly n
     }
 
     const ends = new AbortController(), off = () => { ends.abort(); cancelAnimationFrame(frame); stop.current = null }
-    const loose = () => { for (const el of mine) { el.style.transform = ""; delete el.dataset.held } }
+    const loose = () => {
+      for (const el of mine) { el.style.transform = ""; delete el.dataset.held }
+      for (const el of [...mine, ...others]) { void el.offsetWidth; el.style.removeProperty("transition") }
+    }
     const end = (keep: boolean) => {
       off()
       if (!on) return
@@ -142,6 +145,8 @@ export function useArrange(box: RefObject<HTMLElement | null>, order: readonly n
         on = true
         by.setPointerCapture?.(pointerId)
         for (const el of mine) el.dataset.held = ""
+        // with reduced motion all things have a very short transition: what is measured would be where they stood before
+        for (const el of [...mine, ...others]) el.style.setProperty("transition", "none", "important")
         frame = requestAnimationFrame(tick)
       }
       moved = true
