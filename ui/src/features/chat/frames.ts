@@ -60,6 +60,8 @@ export function createLine(clock: { now(): number; after(f: () => void, ms: numb
   return {
     next,
     holder: () => holder,
+    /** Somebody waits for a turn. */
+    others: () => line.length > 0,
     join(row: object, grows?: Grows) { return new Promise<(drew?: boolean) => void>((go) => { line.push({ row, go, grows }); next() }) },
     leave(row: object) { drawn.delete(row); for (let i = line.length - 1; i >= 0; i--) if (line[i].row === row) line.splice(i, 1); if (holder === row) holder = null; next() },
     /** One more or one less is run by hand. */
@@ -84,7 +86,7 @@ function beat() {
 }
 
 /** Puts a frame under watch. `turn` waits for its place in the line; what it gives must be called when that is done, with false when nothing was drawn. */
-export function watch(it: Watched): { heard(): void; turn(grows?: Grows): Promise<(drew?: boolean) => void>; /** It is run by hand, or is no more. */ runs(on: boolean): void; /** Not asked until `heard` is called: there is no frame just now. */ rest(): void; stop(): void } {
+export function watch(it: Watched): { heard(): void; turn(grows?: Grows): Promise<(drew?: boolean) => void>; /** Others wait for theirs. */ others(): boolean; /** It is run by hand, or is no more. */ runs(on: boolean): void; /** Not asked until `heard` is called: there is no frame just now. */ rest(): void; stop(): void } {
   const row: Row = { it, asked: 0, strikes: 0 }
   let on = false
   const runs = (v: boolean) => { if (v !== on) { on = v; line.runs(v ? 1 : -1) } }
@@ -101,6 +103,7 @@ export function watch(it: Watched): { heard(): void; turn(grows?: Grows): Promis
       if (!timer) { last = Date.now(); timer = setInterval(beat, BEAT) }
     },
     turn: (grows) => line.join(row, grows),
+    others: line.others,
     runs, rest: leave, stop: leave,
   }
 }

@@ -5,6 +5,9 @@ import type { Kind } from "./kinds"
 
 /** `url`: of the small one. `fault`: why there is none. */
 export type Pic = (Drawn & { url: string; fault?: undefined }) | { fault: string; /** It is tried again when somebody asks. */ again?: boolean; url?: undefined }
+/** Tried in this visit. */
+const tried = new Set<string>()
+const poor = (key: string, d: Drawn) => !!d.unready && d.unready < TRIES && !tried.has(key)
 /** So much is kept for the next visit, and so many are at hand. The oldest go. */
 const MOST = 400, LONG = 150e6, AT_HAND = 60
 
@@ -19,7 +22,7 @@ export function digest(text: string): string {
   return `${part(1)}.${part(2)}`
 }
 /** Changes when the way they are drawn does: older ones are then not found and go in time. */
-const DRAWN = 1
+const DRAWN = 2
 /** A page is always shown on a light ground, so the theme of the console is no part of it. */
 export const keyOf = (code: string, kind: Kind, width: Width, whole = false): string => `${DRAWN}.${kind === "svg" ? "svg" : `${width}${whole ? ".whole" : ""}`}.${digest(code)}`
 
@@ -30,8 +33,11 @@ export const pictures = {
   at: (key: string): Pic | undefined => hand.get(key),
 }
 function keepAtHand(key: string, pic: Pic): Pic {
+  const had = hand.get(key)
   hand.delete(key); hand.set(key, pic)
-  for (const [k, p] of hand) { if (hand.size <= AT_HAND) break; hand.delete(k); if (p.url) { const { url } = p; setTimeout(() => URL.revokeObjectURL(url), 60_000) } }
+  const away = (p?: Pic) => { if (p?.url && p !== pic) { const { url } = p; setTimeout(() => URL.revokeObjectURL(url), 60_000) } }
+  away(had)
+  for (const [k, p] of hand) { if (hand.size <= AT_HAND) break; hand.delete(k); away(p) }
   tell()
   return pic
 }
@@ -60,23 +66,32 @@ async function draw(code: string, svg: boolean, width: number, height: number, w
   }
 }
 
+/** One that was not ready in its time is tried again at so many visits. */
+const TRIES = 3
 const jobs = new Map<string, { pic: Promise<Pic>; users: number; stop: AbortController }>()
 /** The picture of one: from memory, from the last visit, or drawn now. When nobody waits for it any more it is not drawn. Never rejects but for `signal`. */
 export async function picture(code: string, kind: Kind, width: Width, signal: AbortSignal, whole = false): Promise<Pic> {
   const key = keyOf(code, kind, width, whole), there = hand.get(key)
-  if (there && !(there.url === undefined && there.again)) return there
+  if (there && !(there.url === undefined ? there.again : poor(key, there))) return there
   let job = jobs.get(key)
   if (!job) {
     const stop = new AbortController()
     const make = async (): Promise<Pic> => {
       const kept = await read(key)
-      if (kept) return keepAtHand(key, { ...kept, url: URL.createObjectURL(kept.small) })
+      if (kept) {
+        // a poor one is shown until there is a better
+        const pic = keepAtHand(key, { ...kept, url: URL.createObjectURL(kept.small) })
+        if (!poor(key, kept)) return pic
+      }
       try {
         const { w, h } = WINDOWS[kind === "svg" ? "desktop" : width], d = await draw(code, kind === "svg", w, h, whole, stop.signal)
+        if (d.unready) d.unready += kept?.unready ?? 0
+        tried.add(key)
         void write(key, d)
         return keepAtHand(key, { ...d, url: URL.createObjectURL(d.small) })
       } catch (e) {
         if (stop.signal.aborted) throw e
+        if (kept) { tried.add(key); return hand.get(key) ?? keepAtHand(key, { ...kept, url: URL.createObjectURL(kept.small) }) }
         return keepAtHand(key, { fault: e instanceof Error ? e.message : String(e), again: e instanceof NotDrawn })
       }
     }
