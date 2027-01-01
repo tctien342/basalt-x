@@ -1,8 +1,8 @@
 // How what stands on a ground looks: its colours, the body of a card, the signature. No React.
-import { MARK_AT, MARK_BLOCK, MARK_BOX, MARK_TONES } from "@/lib/mark"
+import { ADDRESS, MARK_AT, MARK_BLOCK, MARK_BOX, MARK_TONES } from "@/lib/mark"
 import { brightOf, contrast, INKS } from "./ground"
 import { tint } from "./grounds/tools"
-import { font, type Pen } from "./letters"
+import { font, short, type Pen } from "./letters"
 import type { Box } from "./stone"
 
 export interface Paint { ink: string; quiet: string; slab: string; slabInk: string; slabQuiet: string; edge: string; accent: string; /** Theme of a text in a slab. */ theme: "dark" | "light"; ok: string; warn: string; err: string }
@@ -37,15 +37,34 @@ export function card(x: Pen, c: Style, s: Box, hue: string) {
     x.stroke()
   }
 }
-/** The bottom line: the mark and its name at the left, `said` at the right. Says how wide that is. `u`: the size of letters. */
-export function sign(x: Pen, c: Style, { w, margin, y, u }: { w: number; margin: number; y: number; u: number }, said: string): number {
+/** The bottom line of a picture: how wide the mark with its name and the address is at the left, and what stands at the right, in two rows when one has no room. */
+export interface Signed { left: number; /** From the upper one to the lowest. */ rows: { t: string; w: number }[] }
+/** Between the things in the bottom line; from a row to the next; the letters at the right; the name; the address, and how far it is from the name. */
+const APART = 24, ROW = 19, SAID = 15, NAME = 19, WHERE = 17, GAP = 12
+/** `said`: in the order it is read, what may not be cut comes last. `among`: how much room something between both needs. */
+export function signedOf(x: Pen, { w, margin, u }: { w: number; margin: number; u: number }, said: readonly string[], among = 0): Signed {
+  font(x, "Basalt-X", NAME * u, 600, -0.01); const name = x.measureText("Basalt-X").width
+  font(x, ADDRESS, WHERE * u, 400); const left = (34 + GAP) * u + name + x.measureText(ADDRESS).width
+  const parts = said.filter(Boolean), all = parts.join(", "), room = w - 2 * margin - left - APART * u, low = room - (among ? among + APART * u : 0)
+  const row = (t: string, most: number) => { font(x, t, SAID * u, 400); const own = short(x, t, most); return { t: own, w: x.measureText(own).width } }
+  font(x, all, SAID * u, 400)
+  return { left, rows: x.measureText(all).width <= low || parts.length < 2 ? [row(all, low)] : [row(parts.slice(0, -1).join(", "), room), row(parts.at(-1)!, low)] }
+}
+/** How much higher the bottom line is than with one row, in `u`. */
+export const higher = (s: Signed) => (s.rows.length - 1) * ROW
+/** Where the ground is calm for it: at the left, then each row at the right. */
+export const signedAt = (s: Signed, { w, margin, y, u }: { w: number; margin: number; y: number; u: number }): Box[] => [{ x: margin, y: y - 22 * u, w: s.left, h: 24 * u }, ...s.rows.map((r, i) => ({ x: w - margin - r.w, y: y - (17 + (s.rows.length - 1 - i) * ROW) * u, w: r.w, h: (ROW - 1) * u }))]
+/** Draws it. `u`: the size of letters. */
+export function sign(x: Pen, c: Style, { w, margin, y, u }: { w: number; margin: number; y: number; u: number }, s: Signed) {
   const tone = MARK_TONES[c.theme], k = (24 * u) / MARK_BOX
-  font(x, said, 15 * u, 400); const signed = x.measureText(said).width
-  x.fillStyle = c.quiet; x.textAlign = "right"; x.fillText(said, w - margin, y - 3 * u); x.textAlign = "left"
+  x.fillStyle = c.quiet; x.textAlign = "right"
+  s.rows.toReversed().forEach(({ t }, i) => { font(x, t, SAID * u, 400); x.fillText(t, w - margin, y - (3 + i * ROW) * u) })
+  x.textAlign = "left"
   MARK_AT.forEach((top, r) => MARK_AT.forEach((left, col) => {
     x.fillStyle = r === 1 && col === 1 ? tone.middle : r !== 1 && col !== 1 ? tone.corners[r ? (col ? 2 : 3) : col ? 1 : 0] : tone.empty
     x.fillRect(margin + left * k, y - 21 * u + top * k, MARK_BLOCK * k, MARK_BLOCK * k)
   }))
-  font(x, "Basalt-X", 19 * u, 600, -0.01); x.fillStyle = c.ink; x.fillText("Basalt-X", margin + 34 * u, y - 3 * u)
-  return signed
+  font(x, "Basalt-X", NAME * u, 600, -0.01); x.fillStyle = c.ink; x.fillText("Basalt-X", margin + 34 * u, y - 3 * u)
+  const at = margin + (34 + GAP) * u + x.measureText("Basalt-X").width
+  font(x, ADDRESS, WHERE * u, 400); x.fillStyle = c.quiet; x.fillText(ADDRESS, at, y - 3 * u)
 }

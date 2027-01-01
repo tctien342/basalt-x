@@ -1,5 +1,6 @@
 /** What the shared report of the benchmark says: one or several runs, the machine, what made it fast, and what to mind. Drawn by picture.ts. No React. */
 import { aliasName, fixed, int, isNum } from "@/lib/format"
+import { ADDRESS } from "@/lib/mark"
 import { atOnce, FIXTURES, ORDER, type Fixture, type Result, type Row } from "./bench"
 
 export const MOST = 8
@@ -94,5 +95,5 @@ export function markdown(r: Report): string {
       all.length ? `${span(all.map((x) => x.acc!), 0)} % kept, ${span(all.map((x) => x.len!), 1)} tokens a step` : "–", ...(head.includes("Its settings") ? [listed(e.differs) || "–"] : []), ...(head.includes("Mind") ? [e.mind.join(", ") || "–"] : [])]
   })
   const facts = [["Machine", r.machine], ["Model", r.model], ["On", listed(r.on)], ["Measured", [...r.measured, atOnceOf(r), r.day, r.release].filter(Boolean).join("; ")], ["Mind", r.mind.join(" ")]].filter(([, t]) => t)
-  return ["**Basalt-X benchmark**, tokens a second", "", line(head), line(head.map(() => "---")), ...rows.map(line), "", ...facts.map(([k, t]) => `- ${k}: ${t}`), ""].join("\n")
+  return ["**Basalt-X benchmark**, tokens a second", "", line(head), line(head.map(() => "---")), ...rows.map(line), "", ...facts.map(([k, t]) => `- ${k}: ${t}`), "", ADDRESS, ""].join("\n")
 }

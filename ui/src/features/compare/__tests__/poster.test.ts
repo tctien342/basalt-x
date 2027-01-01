@@ -20,11 +20,12 @@ test("the same prompt always grows the same field, another one another; the colu
 const plates = (counts: number[], text: boolean): Plate[] => counts.map((n, i) => ({ name: `alias-${i}`, colour: "", note: "Low thinking, temperature 0.6", apart: "", figures: [{ big: "2,090", labels: ["tokens: 26 thinking, 2,064 answer", "tokens"], best: false }], outs: Array.from({ length: n }, (): Out => ({ shown: null, why: "", size: "", tokens: null, verdict: text ? null : { said: "Sound at once", end: "once" }, line: n > 1 ? ["2,090 tokens"] : [] })) }))
 const of = (prompt: string, kind: Kind, counts: number[], measured = "") => ({ title: "", about: `HTML, ${counts.length} aliases`, prompt, same: ["high thinking"], measured, kind, scale: 900, plates: plates(counts, kind === "text"), model: "flash-next", at: 0 })
 test("one to six aliases, one to three answers, every kind and shape: all inside, none over another, over the label or over the signature; the prompt is small", async () => {
+  const models = ["flash-next", "flash-next and agnes-3.1-pro", "a-model-with-a-rather-long-name-48b-instruct, another-of-that-kind-120b-a12b and one-more-that-nobody-could-shorten"]
   const long = "Trang giới thiệu một quán cà phê nhỏ ở Đà Lạt, có thực đơn và giờ mở cửa. ".repeat(40)
   for (const prompt of ["A cat.", long]) for (const kind of ["text", "html", "svg"] as const) for (const shape of ["wide", "tall", "full"] as Shape[]) for (let n = 1; n <= 6; n++) for (const times of [1, 2, 3]) for (const ratio of prompt === long ? [0.75] : [0.5, 0.75, 2.4]) {
     // one of them has nothing to show, and one answer was left out
     const counts = Array.from({ length: n }, (_, i) => (i === 0 && times > 1 ? times - 1 : times)), say = `${kind} ${shape} ${n}x${times} ${ratio} ${prompt.length}`
-    const p: Plan = await plan(x, of(prompt, kind, counts, n % 2 ? "Speed measured alone at the engine" : ""), shape, kind === "html" ? 0.625 : kind === "svg" ? ratio : 0.9, async (i, _, w) => (i === 1 ? 0 : w * ratio)), faults: string[] = []
+    const p: Plan = await plan(x, { ...of(prompt, kind, counts, n % 2 ? "Speed measured alone at the engine" : ""), model: models[(n + times) % 3] }, shape, kind === "html" ? 0.625 : kind === "svg" ? ratio : 0.9, async (i, _, w) => (i === 1 ? 0 : w * ratio)), faults: string[] = []
     const outs = p.places.flatMap((q) => q.outs), under = p.under.bar + p.under.line
     if (p.places.map((q) => q.outs.length).join() !== counts.join()) faults.push("not all of them")
     p.places.forEach(({ slab: s, outs: own }, i) => {
@@ -35,6 +36,9 @@ test("one to six aliases, one to three answers, every kind and shape: all inside
     })
     if (outs.some((o, i) => outs.slice(i + 1).some((q) => meet(o, q)))) faults.push("answers over each other")
     if (outs.some((o) => o.w < 150 || o.h < 60)) faults.push("too small")
+    // the bottom line: who made it with the address, what the bars are, and the model with the day
+    const [, ...foot] = p.calm
+    if (foot.length < 3 || foot.some((a, i) => a.x < p.margin - 0.01 || a.x + a.w > p.w - p.margin + 0.01 || foot.slice(i + 1).some((b) => meet(a, b)) || meet(a, p.label) || p.places.some((q) => meet(a, q.slab)))) faults.push("the bottom line has no room")
     const l = p.label, asked = p.words.filter((v) => v.of === prompt), large = n === 1 && l.x > p.margin ? ALONE : 1
     if (l.y + l.h > p.foot - 22 * p.u) faults.push("the label is over the signature")
     if (p.words.some((v) => v.x < l.x || v.x + v.t.length * v.size * 0.55 > l.x + l.w || v.y > l.y + l.h || v.y - v.size * 0.92 < l.y - 1)) faults.push("words outside the label")

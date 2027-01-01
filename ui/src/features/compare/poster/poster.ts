@@ -2,7 +2,7 @@
 import type { Spec } from "@/features/picture/ground"
 import { tint } from "@/features/picture/grounds/tools"
 import { font, short, wrap, type Pen as Ctx } from "@/features/picture/letters"
-import { card, sign, type Paint, type Style } from "@/features/picture/style"
+import { card, higher, sign, signedAt, signedOf, type Paint, type Signed, type Style } from "@/features/picture/style"
 import type { Box } from "@/features/picture/stone"
 import type { Shape } from "@/features/picture/PictureDialog"
 import type { Card, Told } from "./said"
@@ -111,7 +111,8 @@ const SHAPES = { wide: { W: 1600, least: 760, usual: 900, most: 1280, u: 1, marg
  * `high`: how high an answer is at a width, in the picture's own pixels; 0 for one that has nothing to show. The picture is as high as its answers need, within its shape; higher only when they would be too small to tell apart.
  */
 export async function plan(x: Ctx, p: Text & Pick<Poster, "kind" | "scale" | "plates" | "model" | "at">, shape: Shape, want: number, high: (i: number, k: number, width: number) => Promise<number>): Promise<Plan> {
-  const { W, least, usual, most: most_, u, margin, gap } = SHAPES[shape], counts = p.plates.map((q) => q.outs.length), n = counts.length, times = Math.max(...counts), underAt = (slabW: number) => underOf(p, u, want > 1 && p.kind !== "text" ? 0 : slabW), full = W - 2 * margin, foots = 24 * u + 12
+  const { W, least, usual, most: most_, u, margin, gap } = SHAPES[shape], counts = p.plates.map((q) => q.outs.length), n = counts.length, times = Math.max(...counts), underAt = (slabW: number) => underOf(p, u, want > 1 && p.kind !== "text" ? 0 : slabW), full = W - 2 * margin
+  const legend = p.scale ? legendOf(x, p, u).reduce((a, v) => a + v.w, 0) : 0, signed = signedOf(x, { w: W, margin, u }, signature(p), legend), foots = (24 + higher(signed)) * u + 12
   const lines = linesOf(x, p.prompt), area = (H: number) => SHARE * W * H, label = (H: number) => labelOf(x, p, lines, full, u, H * 0.4, area(H))
   // as high as makes the answers as large as they can be, and no higher
   const at = (H: number) => { const l = label(H).h; return gridOf(n, times, shape, want, { w: full, h: (free) => H - 2 * margin - foots - margin * 0.6 - (free ? 0 : l + gap * 0.8) }, gap, underAt) }
@@ -161,20 +162,18 @@ export async function plan(x: Ctx, p: Text & Pick<Poster, "kind" | "scale" | "pl
   const spare = Math.max(0, all - end), parts = rows + (strip ? 1 : 0)
   if (spare) { places.forEach((q, i) => { const by = (spare / (parts + 1)) * (Math.floor(i / cols) + 1); q.slab.y += by; for (const o of q.outs) o.y += by }); box.y += (spare / (parts + 1)) * parts }
   const by = all - margin
-  font(x, "0", 15 * u, 400)
-  const signed = x.measureText(signature(p)).width, legend = p.scale ? legendOf(x, p, u).reduce((a, v) => a + v.w, 0) : 0
   return { w: W, h: all, u, places, label: box, words: words_.map((v) => ({ ...v, x: v.x + box.x, y: v.y + box.y })), foot: by, margin, under,
-    calm: [box, { x: margin, y: by - 22 * u, w: 122 * u, h: 24 * u }, { x: W - margin - signed, y: by - 17 * u, w: signed, h: 20 * u }, ...(legend ? [{ x: legendAt(W, margin, signed, legend, u), y: by - 17 * u, w: legend, h: 20 * u }] : [])] }
+    calm: [box, ...signedAt(signed, { w: W, margin, y: by, u }), ...(legend ? [{ x: legendAt(W, margin, signed, legend, u), y: by - 17 * u, w: legend, h: 20 * u }] : [])] }
 }
-const signature = (p: Pick<Poster, "model" | "at">) => [p.model, new Date(p.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })].filter(Boolean).join(", ")
+const signature = (p: Pick<Poster, "model" | "at">) => [p.model, new Date(p.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })]
 /** What the bars are, with the width each part takes. */
 function legendOf(x: Ctx, p: Pick<Poster, "plates">, u: number): { t: string; hue: "" | "accent" | "ink" | "warn"; w: number }[] {
   font(x, "0", 13.5 * u, 400)
   const retries = p.plates.some((q) => q.outs.some((o) => o.tokens?.more))
   return ([["Output tokens:", ""], ["thinking", "accent"], ["answer", "ink"], ...(retries ? [["retries", "warn"]] : [])] as [string, "" | "accent" | "ink" | "warn"][]).map(([t, hue]) => ({ t, hue, w: x.measureText(t).width + (hue ? 34 : 12) * u }))
 }
-/** In the middle, or further left when the signature needs the room. */
-const legendAt = (W: number, margin: number, signed: number, legend: number, u: number) => Math.min(W / 2 - legend / 2, W - margin - signed - 24 * u - legend)
+/** In the middle, or further to one side when what stands at the other needs the room. */
+const legendAt = (W: number, margin: number, s: Signed, legend: number, u: number) => Math.max(margin + s.left + 24 * u, Math.min(W / 2 - legend / 2, W - margin - s.rows.at(-1)!.w - 24 * u - legend))
 
 /** What the ground is told of a plan. `hues`: the colour of each alias. */
 export const specOf = (p: Plan, seed: number, hues: string[], scale: number): Spec => ({ w: p.w, h: p.h, scale, seed, title: p.calm[0], foot: p.calm.slice(1), cards: p.places.map((q, i) => ({ ...q.slab, hue: hues[i] ?? "" })) })
@@ -322,10 +321,11 @@ export function draw(canvas: HTMLCanvasElement, d: Poster, p: Plan, ground: Canv
   for (const v of p.words) { font(x, v.of, v.size, v.weight); x.fillStyle = c[v.tone]; x.fillText(v.t, v.x, v.y) }
 
   // signed like a print
-  const y = p.foot, signed = sign(x, c, { w: p.w, margin: p.margin, y, u }, signature(d))
+  const y = p.foot, foot = { w: p.w, margin: p.margin, y, u }, parts = d.scale ? legendOf(x, d, u) : [], legend = parts.reduce((a, v) => a + v.w, 0), signed = signedOf(x, foot, signature(d), legend)
+  sign(x, c, foot, signed)
   if (d.scale) {
-    const parts = legendOf(x, d, u)
-    let at = legendAt(p.w, p.margin, signed, parts.reduce((a, v) => a + v.w, 0), u)
+    let at = legendAt(p.w, p.margin, signed, legend, u)
+    font(x, "0", 13.5 * u, 400)
     for (const { t, hue, w } of parts) {
       const from = at + (hue ? 20 * u : 0)
       if (hue === "warn") hatch(x, at, y - 11 * u, 14 * u, 5 * u, c.warn); else if (hue) { x.fillStyle = c[hue]; x.fillRect(at, y - 11 * u, 14 * u, 5 * u) }

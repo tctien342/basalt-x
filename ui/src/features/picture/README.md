@@ -7,7 +7,7 @@ A picture made in the browser, on a background, in three shapes. The Comparison 
 | `PictureDialog.tsx` | The dialog: shape, background, the picture, Share, Copy, Download, and why there is none |
 | `paint.ts` | A ground by its id, made calm enough for the words, with the colours of all that stands on it |
 | `letters.ts` | Fonts, lines, cutting |
-| `style.ts` | The colours (`styleOf`), the body of a card, the bottom line (`sign`) |
+| `style.ts` | The colours (`styleOf`), the body of a card, the bottom line (`signedOf` how it is laid, `sign`): the mark, the name and the address of the project (`ADDRESS` in `lib/mark.ts`) at the left, what the picture is of at the right; that goes into two rows, then is cut, before anything lies over another |
 | `ground.ts` | What a ground is told (`Spec`, `At`) and what is wrong with one that was drawn (`judged`) |
 | `grounds/` | Ours, a function each; `index.ts` is the list, `tools.ts` noise, veils, colours. `stone.ts`: the columns of basalt |
 | `run.ts`, `worker.ts` | Draws one away from the page's thread: ours in a worker, one by a model in a worker inside a shut frame |

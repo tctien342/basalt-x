@@ -4,7 +4,7 @@ import type { Box } from "@/features/picture/stone"
 import { brightOf, contrast, type Spec } from "@/features/picture/ground"
 import { css, mix, ramp, rgb } from "@/features/picture/grounds/tools"
 import { font, short, wrap } from "@/features/picture/letters"
-import { sign, type Style } from "@/features/picture/style"
+import { sign, signedAt, signedOf, type Style } from "@/features/picture/style"
 import { atOnceOf, listed, signed, WRITING, type Entry, type Report } from "./report"
 
 /** `full`: each prompt of each run has a bar of its own. */
@@ -157,9 +157,11 @@ export function plan(x: Ctx, r: Report, shape: Shape): Plan {
   const need = y + 30 * u + FOOT * u, H = Math.round(tall ? Math.max(1500, need + 260) : Math.max(860, need)), down = H - need, rule = H - FOOT * u
   for (const q of tall ? [...words, ...marks, ...calm] : [...words.slice(from[0]), ...marks.slice(from[1]), calm.at(-1)!]) q.y += down
   marks.push({ kind: "rule", x: left, y: rule, w: W - 2 * left, h: 1 })
-  calm.push({ x: left, y: rule + 22 * u, w: 150 * u, h: 36 * u }, { x: W - left - 470 * u, y: rule + 22 * u, w: 470 * u, h: 36 * u })
+  const foot = { w: W, margin: left, y: H - 42 * u, u }
+  calm.push(...signedAt(signedOf(x, foot, saidOf(r)), foot))
   return { w: W, h: H, left, words, marks, calm }
 }
+const saidOf = (r: Report) => [atOnceOf(r), r.release, r.day]
 /** What the ground is told: only words, no cards. */
 export const specOf = (p: Plan, seed: number, scale: number): Spec => ({ w: p.w, h: p.h, scale, seed, foot: p.calm, cards: [] })
 
@@ -199,7 +201,8 @@ export function draw(canvas: HTMLCanvasElement, r: Report, p: Plan, seats: reado
     else { x.fillStyle = quiet; x.globalAlpha = 0.45; x.fillRect(m.x, m.y, m.w, m.h); x.globalAlpha = 1 }
   }
   for (const q of p.words) { font(x, q.t, q.size, q.weight, q.tight); x.fillStyle = q.ink === "ink" ? ink : quiet; x.fillText(q.t, q.x, q.y) }
-  sign(x, style, { w: p.w, margin: p.left, y: p.h - 42 * u, u }, [atOnceOf(r), r.release, r.day].filter(Boolean).join(", "))
+  const foot = { w: p.w, margin: p.left, y: p.h - 42 * u, u }
+  sign(x, style, foot, signedOf(x, foot, saidOf(r)))
 }
 /** For those who do not see it. */
 export const saidAloud = (r: Report): string => `The benchmark as a picture: ${r.entries.map((e) => `${e.name}, writing ${fixed(e.writing, 1)} and reading ${fixed(e.reading, 0)} tokens a second`).join("; ")}`

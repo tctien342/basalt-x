@@ -11,3 +11,5 @@ export const MARK_TONES: Readonly<Record<"dark" | "light", MarkTone>> = {
 }
 /** The eight places round the middle that the outer blocks step along, clockwise from the upper left. */
 export const MARK_RING = [[0, 0], [23, 0], [46, 0], [46, 23], [46, 46], [23, 46], [0, 46], [0, 23]] as const
+/** Where the project is to be found. It stands beside the mark in every picture that is made to be shared. */
+export const ADDRESS = "basalt-x.botlm.app"

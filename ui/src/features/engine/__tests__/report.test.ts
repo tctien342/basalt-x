@@ -1,4 +1,4 @@
-import { blocksFor, seated } from "../picture"
+import { blocksFor, plan, seated } from "../picture"
 import { expect, test } from "bun:test"
 
 import type { AliasRow } from "@/features/models/domain"
@@ -45,6 +45,7 @@ test("the text has the picture's facts, and no name breaks its table", () => {
   expect(lines[2]).toBe("| Alias | Writing | Conversation | Prose | Structured JSON | Prompt reading | Against flash | Drafts | Its settings | Mind |")
   expect(lines[4]).toBe("| a\\|b | 132.0 | 110.0 | 110.0 | 220.0 | 1,000 | writing +10 %, reading 0 % | 50 to 97 % kept, 2.0 to 7.7 tokens a step | – | Other work was running |")
   expect(text).toContain("- Machine: 2 × RTX 5060 Ti; Xeon, 200 GB RAM\n- Model: Flash-DQ8\n- On: MTP drafting")
+  expect(text.endsWith("\n\nbasalt-x.botlm.app\n")).toBe(true)
 })
 test("only what helps these prompts and is on counts as an acceleration", () => {
   const set = (o: Record<string, unknown>) => Object.entries({ drafter: "mtp", gpu: "0,1", "gpu-mode": "peer", "expert-preload": 64, "expert-preload-all": 0, "quality-mode": 0, ...o }).map(([key, value]) => ({ key, value })) as EngineSetting[]
@@ -55,6 +56,13 @@ test("only what helps these prompts and is on counts as an acceleration", () => 
   expect(speedupsOf(undefined, engine, null, 1)).toEqual(["MTP drafting, up to 8 tokens ahead", "Repeated text drafted from its copy"]) // settings not read
 })
 
+test("who made the picture, with the address, and what it is of have room beside each other in every shape", () => {
+  const pen = { font: "", letterSpacing: "", measureText: (t: string) => ({ width: t.length * parseFloat(/ ([\d.]+)px/.exec(pen.font)![1]) * 0.55 }) } as unknown as CanvasRenderingContext2D
+  for (const build of ["v1", "v0.11.0-a-long-name-of-a-release-candidate · 5b057857c3 and so on and so on and so on and on"]) for (const n of [1, 2, 8]) for (const shape of ["wide", "tall", "full"] as const) {
+    const p = plan(pen, reportOf(Array.from({ length: n }, (_, i) => run(`m${i}`, 100, { build, parallel: 4 }))), shape), rule = p.marks.find((m) => m.kind === "rule")!, [left, ...rows] = p.calm.filter((b) => b.y > rule.y)
+    expect([left.x, rows.length > 0, rows.filter((r) => left.x + left.w >= r.x || Math.round(r.x + r.w) !== p.w - p.left || r.y + r.h >= p.h)]).toEqual([p.left, true, []])
+  }
+})
 test("a run keeps its colour when others come and go", () => {
   expect(seated(["a"], ["a", "b", "c"])).toEqual(["a", "b", "c"])
   expect(seated(["a", "b", "c"], ["c", "b"])).toEqual(["", "b", "c"])
