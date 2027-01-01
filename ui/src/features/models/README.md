@@ -35,6 +35,8 @@ The Model tab: `thinking_switch` (a switch, shown when `/v1/aliases` says `think
 
 `expert_prior` (`ExpertPrior` in `ExpertMode.tsx`, shown on an engine with quality modes): off, light, medium, strong; `off` is not stored. Its figures are in `measured.ts` like all others, with the run they come from. No other setting locks or hides it.
 
+`layer_runs` (`LayerRuns` in `ExpertMode.tsx`, shown when `/v1/lora/aliases` has `layer_runs: M`, a model whose file holds some layers M times): 1 to M passes; M is not stored. Not the looped form, which goes through other layers again.
+
 `loop_guard` (`LoopGuard.tsx`, Model tab): what happens to a reply that repeats itself, as the engine (not stored), `observe` or `off`. The engine's own mode comes as `loop_guard` of `/v1/lora/aliases`; when it is lower, the field says so, and without it there is no control.
 
 `looped` (Model tab): Off, 2 or 3 passes. A stored `true` shows as the setting's number (`loop.default` of `/v1/lora/aliases`) and stays `true` unless another is picked; 3 is offered unless `loop.most` is 2. What the running engine does otherwise comes as a warning of the check.

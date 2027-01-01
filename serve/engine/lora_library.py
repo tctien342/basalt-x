@@ -777,7 +777,7 @@ class LoraLibrary(Edits, Trained):
         _, arena = self.shown()
         info = getattr(self.engine, "info", None) or {}
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, "context_choices": context_size.choices(context_size.cells(self.engine), self.folds), **({"modes": True} if info.get("modes") else {}),
-                **({"missed_q2": True} if info.get("missed_q2") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}), **({"loop_guard": mode} if (mode := self.loop_guard()) else {}),
+                **({"missed_q2": True} if info.get("missed_q2") else {}), **({"layer_runs": int(info["runs"])} if info.get("runs") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}), **({"loop_guard": mode} if (mode := self.loop_guard()) else {}),
                 **({"loop": loop} if (loop := self.loop_choices()) else {}),
                 "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
 

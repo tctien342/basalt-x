@@ -17,6 +17,7 @@ export function setupOf(a: AliasRow | undefined, data: Pick<AliasesData, "expert
     d.expert_prior && d.expert_prior !== "off" ? `Experts on the cards preferred (${d.expert_prior})` : "",
     !copies ? "" : d.missed_q2 === "drafts" ? "2-bit copies for drafts" : d.missed_q2 === "all" ? "2-bit copies for all tokens" : "",
     copies && d.prompt_mode === "performance" ? "Short prompts in Performance" : "",
+    d.layer_runs ? `Repeated layers run ${Number(d.layer_runs) === 1 ? "once" : `${d.layer_runs} times`}` : "",
     d.quality_mode ? `${String(d.quality_mode)[0].toUpperCase()}${String(d.quality_mode).slice(1)} mode` : "",
   ].filter(Boolean).slice(0, MOST).map((t) => (t.length > LONG ? `${t.slice(0, LONG - 1)}…` : t))
 }

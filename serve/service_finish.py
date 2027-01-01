@@ -146,7 +146,7 @@ class ServiceFinish:
             "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
             "model": st.get("model"), "n_ctx": st.get("n_ctx"),
             "reasoning_effort": st.get("reasoning_effort"), "quality_mode": st.get("quality_mode"), "expert_mode": st.get("expert_mode"), "adaptive_k": st.get("adaptive_k"), "expert_prior": st.get("expert_prior"),
-            "missed_q2": st.get("missed_q2"), "prompt_mode": st.get("prompt_mode"), "loop": st.get("loop"), "left_out": expert_modes.left_out((info := getattr(self.engine, "info", None) or {}).get("left_slot%s" % self._slot_of(st))),
+            "missed_q2": st.get("missed_q2"), "layer_runs": st.get("layer_runs"), "prompt_mode": st.get("prompt_mode"), "loop": st.get("loop"), "left_out": expert_modes.left_out((info := getattr(self.engine, "info", None) or {}).get("left_slot%s" % self._slot_of(st))),
             "experts": expert_modes.shown(st.get("expert_mode"), st.get("adaptive_k"), info.get("experts_slot%s" % self._slot_of(st))), "thinking_template": st.get("thinking_template"),
             "thinking_mode": ran.row() if (ran := st.get("ran")) is not None else None,
             "vision_route": st.get("vision_route"), "vision_encode_ms": st.get("vision_encode_ms"),

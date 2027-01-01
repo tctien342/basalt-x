@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, mock, test } from "bun:test"
 import { keepBounds, modeRow, type ExpertModeRow } from "../domain"
-import { AdaptiveK, ExpertMode, ExpertPrior, MissedExperts, PromptMode } from "../ExpertMode"
+import { AdaptiveK, ExpertMode, ExpertPrior, LayerRuns, MissedExperts, PromptMode } from "../ExpertMode"
 
 const row = (id: string, name: string): ExpertModeRow => ({ id, name, about: `${name}.`, source: "", kept: 1, of: 2, fewest: 1, most: 2 })
 const modes = [row("auto-128-512", "Moving"), row("auto-256", "Auto 256"), row("code", "Code")]
@@ -95,4 +95,15 @@ test("experts on the cards: four strengths", () => {
   expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-option"))).toEqual(["off", "light", "medium", "strong"])
   fireEvent.click(screen.getByRole("option", { name: /Medium/ }))
   expect(set).toHaveBeenCalledWith("medium")
+})
+
+test("the repeated layers: as the model was made, and a number over that is that", () => {
+  const { rerender } = render(<LayerRuns value={3} made={3} onChange={() => {}} />)
+  const field = () => screen.getByLabelText("Passes of the repeated layers").textContent
+  expect(field()).toContain("3, as the model was made")
+  rerender(<LayerRuns value={4} made={3} onChange={() => {}} />)
+  expect(field()).toContain("3, as the model was made")
+  rerender(<LayerRuns value={1} made={3} onChange={() => {}} />)
+  expect(field()).toContain("1 pass")
+  expect(field()).not.toContain("made")
 })

@@ -25,7 +25,7 @@ class Config(unittest.TestCase):
 
     def test_malformed_defaults_are_refused(self):
         for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, {"quality_mode": "fast"}, {"quality_mode": "balance"},
-                    {"expert_prior": "some"}, {"expert_prior": 1}, {"missed_q2": "some"}, {"missed_q2": True}, {"missed_q2": ["all"]}, {"prompt_mode": "fast"}, {"prompt_mode": True}, [1]):
+                    {"expert_prior": "some"}, {"expert_prior": 1}, {"missed_q2": "some"}, {"missed_q2": True}, {"missed_q2": ["all"]}, {"prompt_mode": "fast"}, {"prompt_mode": True}, {"layer_runs": 0}, {"layer_runs": True}, {"layer_runs": "2"}, {"layer_runs": None}, [1]):
             with self.assertRaises(lora.AdapterError, msg=bad):
                 lora.parse_plan({}, {"q": {"adapters": [], "defaults": bad}})
 
@@ -81,6 +81,27 @@ class Request(unittest.TestCase):
         self.assertNotIn("prior", wire({"expert_prior": "off"}))
         svc.request_ctx.model = "q"
         self.assertNotIn("prior", wire({}))
+
+    def test_layer_runs_follow_the_engine_that_runs(self):
+        from serve.engine.process_batch import match_words
+        svc = self.service()
+        svc.lora_plan = lora.parse_plan({}, {"q": [], "q-short": {"adapters": [], "defaults": {"layer_runs": 2}}})
+        wire = lambda req: svc.engine.sampling_keys(svc.for_engine(svc.with_defaults(req), req))
+        svc.request_ctx.model = "q-short"
+        svc.engine.info.update(runs=3)
+        self.assertIn(" runs=2", wire({}))
+        self.assertIn(" runs=1", wire({"layer_runs": 1}))
+        self.assertNotIn("runs=", wire({"layer_runs": 3}))                                          # all there are: the same conversation as without
+        self.assertIn(" runs=2", match_words(svc.for_engine(svc.with_defaults({}), {}), ""))
+        with self.assertRaisesRegex(ValueError, "3 times at the most"):
+            wire({"layer_runs": 4})
+        svc.engine.info.pop("runs")                                                                 # another model: the alias's is off, a request's own refused
+        self.assertNotIn("runs=", wire({}))
+        with self.assertRaisesRegex(ValueError, "no repeated layers"):
+            wire({"layer_runs": 2})
+        svc.request_ctx.model = "q"
+        svc.engine.info.update(runs=3)
+        self.assertNotIn("runs=", wire({}))
 
     def test_expert_prior_goes_with_every_other_setting(self):
         from itertools import product

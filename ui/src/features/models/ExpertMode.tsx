@@ -136,6 +136,19 @@ export function ExpertPrior({ value, pack, onChange }: { value: Prior; pack?: st
   )
 }
 
+/** How often the layers run that the model's file holds `made` times (`layer_runs`). All of them is not stored. */
+export function LayerRuns({ value, made, pack, onChange }: { value: number; made: number; pack?: string; onChange(runs: number): void }) {
+  const runs = Math.min(value, made)
+  return (
+    <Field label="Passes of the repeated layers" hint="For prompt and reply, and for requests that do not say. A running chat is read again once after a change.">
+      {(c) => <Select {...c} className="w-full" value={String(runs)} onChange={(v) => onChange(Number(v))} options={Array.from({ length: made }, (_, i) => made - i).map((n) => ({
+        value: String(n), title: n === made ? `${n}, as the model was made` : n === 1 ? "1 pass" : `${n} passes`,
+        about: n === made ? "Every layer of the file runs." : withShort(n === 1 ? "runs-1" : "runs-2", pack, "Further from the model as it was made."),
+      }))} />}
+    </Field>
+  )
+}
+
 /** How new prompt parts under about 6,000 tokens are read. `there`: the engine has the 2-bit copies. */
 export function PromptMode({ performance, pack, there, onChange }: { performance: boolean; pack?: string; there: boolean; onChange(performance: boolean): void }) {
   return (

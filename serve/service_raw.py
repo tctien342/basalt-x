@@ -103,7 +103,7 @@ class ServiceRaw:
                     with (self.fifo if par else contextlib.nullcontext()):
                         self.ensure_loaded()
                     max_new = self.limited(ids, max_new)
-                    sampling = self.missed_q2(sampling, asked)
+                    sampling = self.for_engine(sampling, asked)
                     adapter = turn.enter_context(self.adapter_seats(sampling))    # seated until the request ends
                     with self.status_lock:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,

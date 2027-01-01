@@ -473,6 +473,20 @@ class ServiceCore:
         own = int(self.engine_settings.stored.get("quality-mode", 0))
         return (sampling or {}).get("quality_mode") or next((m for m, n in QUALITY_MODES.items() if n == own), "quality")
 
+    def for_engine(self, sampling, asked):
+        """`sampling` (its alias's defaults in it) without what the engine that runs now does not have; a request's own (in `asked`) is refused."""
+        return self.layer_runs(self.missed_q2(sampling, asked), asked)
+
+    def layer_runs(self, sampling, asked):
+        """`layer_runs` for the running engine: gone when it is all the runs its model has, or when an alias asks a model without repeated runs."""
+        runs = (sampling or {}).get("layer_runs")
+        if runs is None:
+            return sampling
+        made = int((getattr(self.engine, "info", None) or {}).get("runs", 0))
+        if runs > made and (asked or {}).get("layer_runs") is not None:
+            raise ValueError(f"layer_runs: this model's repeated layers run {made} times at the most" if made else "layer_runs: this model has no repeated layers")
+        return sampling if runs < made else {k: v for k, v in sampling.items() if k != "layer_runs"}
+
     def missed_q2(self, sampling, asked):
         """`sampling` (its alias's defaults in it) for the engine that runs now. One without the 2-bit copies computes every expert as
         the pack stores it: an alias's `missed_q2` and `prompt_mode` are then off, a request's own (in `asked`, as it came) is refused."""

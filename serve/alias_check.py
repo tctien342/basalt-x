@@ -60,7 +60,7 @@ from serve.train.store import read_lines
 
 PATH, WHAT = "/v1/alias-check", "Closeness test"
 # the original: `quality_mode` quality leaves no expert out (the engine writes no row of that mode, kernels/route_mode.hpp)
-ORIGINAL = {"quality_mode": "quality", "expert_mode": "full", "expert_reads": "full", "adaptive_k": 0, "expert_prior": "off", "missed_q2": "off", "prompt_mode": "quality"}
+ORIGINAL = {"quality_mode": "quality", "expert_mode": "full", "expert_reads": "full", "adaptive_k": 0, "expert_prior": "off", "missed_q2": "off", "prompt_mode": "quality", "layer_runs": None}
 KINDS = {"vi": "vietnamese", "code": "code", "en": "knowledge"}         # kind of text -> its file
 PATHS = ("reading", "writing", "alias")
 COUNTED = {"writing": ("missed_q2", "off", "used"), "reading": ("prompt_mode", "quality", "read_used")}      # what a path's copies hang on, and the engine's count of them
@@ -88,7 +88,8 @@ def effective(svc, settings: dict) -> dict:
     out["quality_mode"] = svc.quality_mode(settings) or "quality"
     if out["expert_mode"] == "full" or expert_modes.auto(out["expert_mode"]) is not None:
         out["expert_reads"] = "full"            # says nothing there
-    return svc.missed_q2(out, {})
+    out = svc.for_engine(out, {})
+    return {**out, "layer_runs": out.get("layer_runs")}
 
 
 def paths_of(settings: dict) -> dict:

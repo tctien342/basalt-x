@@ -31,6 +31,17 @@ QUALITY_MODES = {"quality": 0, "performance": 2}
 # a request's or an alias's `expert_prior` as the engine's `prior=` numbers it: how far an expert on a card is preferred to one of nearly the same weight that the
 # CPU would compute (kernels/route_swap.hpp; 0.25, 0.5 or 1 on the router's logit)
 EXPERT_PRIOR = {"off": 0, "light": 1, "medium": 2, "strong": 3}
+# a request's or an alias's `layer_runs`: how often the layers run that stand several times in the model's file (the engine's `runs=`; INFO
+# `runs=M` says how many times they stand there, Agnes-3.1-Pro: 3). M, like none, is the whole model
+MOST_RUNS = 4
+
+
+def layer_runs(value) -> int | None:
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MOST_RUNS):
+        raise ValueError(f"layer_runs: a whole number from 1 to {MOST_RUNS}, not {value!r}")
+    return value
+
+
 # a request's or an alias's `missed_q2` as the engine's `q2miss=` numbers it: which tokens may use the 2-bit copy of a light expert
 # that no card holds
 MISSED_Q2 = {"off": 0, "drafts": 1, "all": 2}
@@ -66,6 +77,8 @@ def experts_key(sampling) -> str:
         adapt += f" q2miss={q2}" + (" q2alone=1" if sampling.get(Q2_ALONE_KEY) else "")
     if (sampling or {}).get("prompt_mode") == "performance":
         adapt += " pmode=1"
+    if runs := (sampling or {}).get("layer_runs"):
+        adapt += f" runs={runs}"
     if digest and digest.startswith("keep"):
         return f" expkeep={digest[4:]}{adapt}"
     return (f" experts={digest}" if digest else "") + (" expreads=0" if reads_all(sampling) else "") + adapt

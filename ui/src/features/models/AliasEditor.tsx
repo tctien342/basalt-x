@@ -41,7 +41,7 @@ import {
   aliasLooks, changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, LOOP_GUARD, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, withDraft, type Adapter, type AliasesData, type AliasRow, type Draft, type LoopGuardMode, type MissedQ2, type Prior, type Section, type Skill,
 } from "./domain"
-import { AdaptiveK, ExpertMode, ExpertPrior, MissedExperts, PromptMode, countRange, expertCount, modeFigure } from "./ExpertMode"
+import { AdaptiveK, ExpertMode, ExpertPrior, LayerRuns, MissedExperts, PromptMode, countRange, expertCount, modeFigure } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -228,7 +228,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   }
   const [params] = useSearchParams(), knows = data.aliases.some((a) => a.knowledge !== undefined), [chosen, setPart] = useState<PartId>(params.get("part") === "knowledge" ? "knowledge" : "basics"), part = chosen === "knowledge" && !knows ? "basics" : chosen
   const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = expertCount(draft.defaults.adaptive_k), [fewest, most] = countRange(adaptiveK)
-  const context = contextOf(draft.defaults), missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2, prior = String(draft.defaults.expert_prior ?? "off") as Prior
+  const context = contextOf(draft.defaults), missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2, prior = String(draft.defaults.expert_prior ?? "off") as Prior, runs = Math.min(Number(draft.defaults.layer_runs ?? data.layer_runs ?? 1), data.layer_runs ?? 1)
   const count = (n: number) => (n ? int(n) : undefined)
   // in the head and in the form: the saved one, or the one just picked
   const named = withDraft(data, draft), look = lookOf(looksOf(named), draft.name.trim())
@@ -404,6 +404,16 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     set({ defaults: v === "off" ? rest : { ...rest, expert_prior: v } })
                   }} />
                   {measured(prior === "off" ? "" : `prior-${prior}`)}
+                </div>
+              ) : null}
+              {data.layer_runs ? (
+                <div className="grid gap-3">
+                  <Explained art={<LoopArt on={runs > 1} />}>This model's file holds a block of its middle layers {data.layer_runs} times, one after the other with the same weights, and every word goes through all of them. Here the alias can go through the block fewer times.</Explained>
+                  <LayerRuns value={runs} made={data.layer_runs} pack={pack} onChange={(n) => {
+                    const { layer_runs: _, ...rest } = draft.defaults
+                    set({ defaults: n === data.layer_runs ? rest : { ...rest, layer_runs: n } })
+                  }} />
+                  {measured(runs === data.layer_runs ? "" : runs === 1 ? "runs-1" : "runs-2")}
                 </div>
               ) : null}
               {data.loop_guard ? <LoopGuard value={draft.defaults.loop_guard as LoopGuardMode | undefined} engine={data.loop_guard} onChange={(mode) => {

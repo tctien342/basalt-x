@@ -5,7 +5,7 @@
  */
 export const RUN = { pack: "Flash-Next NVFP4-DQ8", engine: "1a", date: "1 Jan 2027" }
 
-export type Optimisation = "list" | "list-code" | "list-code-reads-all" | "auto" | "needed" | "fast" | "faster" | "copies-drafts" | "copies-all" | "copies-prompt" | "performance" | "prior-light" | "prior-medium" | "prior-strong" | "looped"
+export type Optimisation = "list" | "list-code" | "list-code-reads-all" | "auto" | "needed" | "fast" | "faster" | "copies-drafts" | "copies-all" | "copies-prompt" | "performance" | "prior-light" | "prior-medium" | "prior-strong" | "runs-1" | "runs-2" | "looped"
 /** The one run of "Prefer experts on the cards": a test build of that release with the setting in it, 1 Jan 2027. */
 const PRIOR_RUN = "Performance in the same run: about 31% faster with four, KL divergence 0.015. A small run on a test build (n49-prior): two sets of four chats, each twice, and seven texts with one chat, English and code."
 export const MEASURED: Record<Optimisation, string | null> = {
@@ -23,6 +23,8 @@ export const MEASURED: Record<Optimisation, string | null> = {
   "prior-light": `no gain in speed found with one chat, about 11% faster with four. About 98% of the next words are the full model's, KL divergence 0.006. ${PRIOR_RUN}`,
   "prior-medium": `no gain in speed found with one chat, about 26% faster with four. About 96% of the next words are the full model's, KL divergence 0.010. ${PRIOR_RUN}`,
   "prior-strong": `no gain in speed found with one chat, about 33% faster with four. About 95% of the next words are the full model's, KL divergence 0.021. ${PRIOR_RUN}`,
+  "runs-1": null,         // Agnes-3.1-Pro only
+  "runs-2": null,
   // on the build after that release, which counts passes for each alias (n49-loop, window 3)
   looped: "on the build after it, with one chat, 2 passes write about 27% slower than a plain reply and 3 passes about 40% slower (68 and 56 against 94 tokens a second). A new prompt of 5,000 tokens is read at about 700 and 500 tokens a second against 1,400. Whether the answers get better is not measured.",
 }
@@ -39,6 +41,8 @@ export const SHORT = {
   "prior-light": "No gain found with one chat, +11% with four",
   "prior-medium": "No gain found with one chat, +26% with four",
   "prior-strong": "No gain found with one chat, +33% with four",
+  "runs-1": null,
+  "runs-2": null,
 } satisfies Partial<Record<Optimisation, string | null>>
 /** What a choice does, behind what it was measured to give. */
 export const withShort = (what: keyof typeof SHORT, pack: string | undefined, about: string): string =>
