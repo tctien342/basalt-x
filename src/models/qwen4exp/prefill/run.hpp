@@ -251,7 +251,7 @@ struct Prefill::Run::Chunk {
     // the peer takes a balanced share of a routed-only chunk up to its buffers' size (never under stream_all, TP, or adapted
     // experts); past kPeerSlowRows not while decode windows run
     PeerPrefill* peer_for_rows() const {
-        return !stream_all && m.tp_sync == nullptr && m.pp && m.peer_share && !expert_steps && (!owner.decision_moe_ || owner.decision_cards_) && !run.xl_on && T <= m.pp->T_max &&
+        return !stream_all && m.tp_sync == nullptr && m.pp && m.peer_share && !expert_steps && !run.xl_on && T <= m.pp->T_max &&
                        (T <= kPeerSlowRows || !overlaps)
                    ? m.pp.get() : nullptr;
     }

@@ -82,6 +82,7 @@ struct DecisionRead {
     bool cards = false;   ///< performance mode (Prefill::set_decision_moe); one for the pass
     bool copies = false;  ///< an EMB text's performance mode (Engine::CopiesRead); one for the pass
     DecisionRoot* keep = nullptr;   ///< the state after the prompt goes there (it may be `root`; without one the read starts empty, and its GDN rows are zeros)
+    const DecisionRoot* as = nullptr;   ///< without `root`: how the prompt is read, and the ids of its shared prefix; no state
 };
 
 /// What a pass found for a decision: its greedy pick (the likeliest id of the prompt's last row, ties to the lower id), the pick's log

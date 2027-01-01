@@ -312,7 +312,7 @@ bool Runtime::try_next_line(std::string& out) {
 // in the queue and the lines behind it come first; with every line held the caller runs a decode window
 bool Runtime::try_next_line_gated(std::string& out) {
     std::lock_guard<std::mutex> lk(in_mu);
-    if (take_dnow(in_lines)) decision_gate.next_at = 0;   // a chat request waits for the decisions' control: they run now, once
+    if (take_dnow(in_lines)) decision_gate.open_once();   // a chat request waits for the decisions' control: they run now, once
     const bool open = decision_gate.open(true, gate_now_ms());
     bool held_any = false;
     const size_t i = next_line_index(in_lines, open, [&](const std::string& l) {

@@ -189,6 +189,8 @@ public:
     void set_decision_moe(bool on, bool cards = false) { decision_moe_ = on; decision_cards_ = on && cards; }
     bool decision_moe() const { return decision_moe_; }
     bool decision_cards() const { return decision_cards_; }
+    /// A decision of quality mode: every expert the router picks, and bits that do not follow which card computes one or what else the run has.
+    bool decision_exact() const { return decision_moe_ && !decision_cards_; }
     /// The next runs' chunks below `stream_all_min()` compute every expert no card holds from its Q2_0 copy where it has one (prefill/copies.cpp);
     /// null: from the pack's weights.  The caller keeps `r` until it sets null again.
     void set_copies(core::Q2Read* r) { copies_ = r; }

@@ -3,6 +3,7 @@
 #include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -255,24 +256,29 @@ void test_moe_plan() {
 #pragma GCC diagnostic pop
 }  // namespace
 
-// the duty-cycle gate: decisions beside a decoding chat slot use at most one in kDecisionDutyOneIn of the engine's time
+// the gate: beside a decoding chat a decision waits for one window; only a long run of them is held to one in kDecisionDutyOneIn of the time
 void test_gate() {
-    check(kDecisionDutyOneIn == 10, "decisions use at most 10% of the engine's time beside chat");
     DecisionGate g;
     check(g.open(false, 0) && g.open(false, 1e9) && g.wait_ms(false, 5) == 0, "no chat active: the gate is open, whatever it holds");
     g.ran(false, 1000, 87);
-    check(g.next_at == 0 && g.open(false, 1001), "a pass that ran with no chat sets nothing (idle behaviour unchanged)");
+    check(g.next_at == 0 && g.paid_at == 0 && g.open(false, 1001), "a pass that ran with no chat sets nothing (idle behaviour unchanged)");
     check(g.open(true, 0), "chat active and no pass yet: the first decision starts at once");
-    g.ran(true, 1000, 87);   // a pass of 87 ms that ended at t=1000 beside chat
-    check(g.next_at == 1000 + 9 * 87, "a pass beside chat holds the next one for 9 x its time (the pass is 10% of pass + wait)");
-    check(!g.open(true, 1000) && !g.open(true, 1782.9) && g.open(true, 1783) && g.open(true, 5000), "chat active: closed until next_at, open from it");
-    check(g.wait_ms(true, 1100) == 1783 - 1100 && g.wait_ms(true, 1783) == 0, "the wait is the time left");
-    check(g.open(false, 1100) && g.wait_ms(false, 1100) == 0, "chat ends: the gate opens at once, before next_at");
-    check(!g.open(true, 1100), "a chat request that starts again while the gate is shut: decisions wait");
-    g.ran(true, 2000, 276);
-    check(g.next_at == 2000 + 9 * 276, "the next pass's time sets the next wait (a bigger pass waits longer)");
-    const double wait = g.next_at - 2000, used = 276;
-    check(used / (used + wait) <= 0.1000001, "pass time / (pass + wait) is at most 10%");
+    g.ran(true, 1000, 400);
+    check(!g.open(true, 1000) && g.open(true, 1000 + kDecisionGapMs), "after a pass the gate is shut for a moment (a window runs), then the next may start");
+    check(g.wait_ms(true, 1000) == kDecisionGapMs && g.open(false, 1000), "the wait is the time left; chat ends: open at once");
+    // decisions of 400 ms without end, a window of 80 ms after each: the first ones follow each other, then two thirds of the time are the chats'
+    double now = 1000, used = 0, first = 0;
+    DecisionGate f;
+    for (int i = 0; now < 600000; ++i) {
+        now += std::max(80.0, f.wait_ms(true, now));
+        if (i == 5) first = now;
+        now += 400;
+        used += 400;
+        f.ran(true, now, 400);
+    }
+    check(first < 1000 + 6 * 480 + 1, "a few decisions one after the other wait for nothing but a window each");
+    check(used / now < 1.0 / kDecisionDutyOneIn + 0.02 && used / now > 1.0 / kDecisionDutyOneIn - 0.02, "a long run of them gets its share and no more");
+    check(!g.open(true, 1001), "a chat request that starts again while the gate is shut: decisions wait");
 
     // the queue: while the gate is shut a chat request is not held behind the decisions; every line held: a decode window runs
     const std::string chat = "BGEN 1 400 temperature=0.7 @9";
@@ -290,12 +296,12 @@ void test_gate() {
         DecisionGate s;
         s.ran(true, 1000, 87);
         std::deque<std::string> dq{dec(70, 1), dec(71, 2), "DNOW"};
-        check(!s.open(true, 1100) && next_line_index(dq, false, held) == 2, "queue [decision, decision, DNOW], gate shut: the decisions are held, only DNOW comes out");
+        check(!s.open(true, 1001) && next_line_index(dq, false, held) == 2, "queue [decision, decision, DNOW], gate shut: the decisions are held, only DNOW comes out");
         check(take_dnow(dq) && dq.size() == 2 && dq[0] == dec(70, 1), "DNOW is consumed wherever it is, the decisions keep their order");
-        s.next_at = 0;
-        check(s.open(true, 1100) && next_line_index(dq, s.open(true, 1100), held) == 0, "the next take returns the first decision");
+        s.open_once();
+        check(s.open(true, 1001) && next_line_index(dq, s.open(true, 1001), held) == 0, "the next take returns the first decision");
         s.ran(true, 1300, 130);
-        check(s.next_at == 1300 + 9 * 130 && !s.open(true, 1400), "the pass that ran sets the next wait as usual: DNOW opened the gate once");
+        check(!s.open(true, 1300), "the pass that ran sets the next wait as usual: DNOW opened the gate once");
         std::deque<std::string> one{"DNOW"};
         check(take_dnow(one) && one.empty() && !take_dnow(one), "DNOW alone: consumed, nothing else changes");
         std::deque<std::string> mid{dec(70, 1), "DNOW", chat, "DNOW"};

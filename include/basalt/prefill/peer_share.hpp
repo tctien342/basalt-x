@@ -71,6 +71,7 @@ public:
         int gu_type = -1, d_type = -1;
         int up_type = -1;
         size_t up_at = 0;
+        bool tiling = false;                      ///< mmq::Product::tiling: a row's bits do not follow the launch's size
         size_t blob_bytes = 0, stride = 0;        ///< staging by copies: blob i of a group at stage + i stride
         size_t gu_stride = 0, down_off = 0, d_stride = 0;
         /// Peer-resident blobs can be read in place via Product::w_ptrs without a device-to-device copy when `stage` is

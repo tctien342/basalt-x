@@ -98,6 +98,7 @@ public:
         keys_.push_back(key);
         return false;
     }
+    bool has(uint64_t key) const { return std::find(keys_.begin(), keys_.end(), key) != keys_.end(); }
     static constexpr size_t kMax = 64;
 private:
     std::vector<uint64_t> keys_;

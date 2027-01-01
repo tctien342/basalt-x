@@ -55,6 +55,7 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         L.gu_stride = gub;
         L.down_off = down_at;
         L.d_stride = db;
+        L.tiling = owner.decision_exact();
         const bool native = lay.native;
         const size_t up_off = f.up_off, down_off = f.down_off, tail = f.tail, bytes = f.bytes;
         L.stage = [=](const std::vector<std::pair<const uint8_t*, bool>>& blobs, uint8_t* grp, void* stream) {

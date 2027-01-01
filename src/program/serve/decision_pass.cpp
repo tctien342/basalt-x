@@ -178,7 +178,7 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
 }
 
 // One part of the read of `line`'s prompt (ModelSession::decision_grow), then the line waits at the head of the queue again: an idle engine takes it at
-// once, beside chats the gate opens when their windows have had as long.  False: the part failed, nothing was answered.
+// once, beside chats after a window of theirs.  False: the part failed, nothing was answered.
 bool Runtime::decision_part(const std::string& line, uint64_t key, const basalt::model::ModelSession::DecisionPrompt& prompt) {
     const bool chat = batch_on();
     const double t0 = gate_now_ms();
@@ -192,7 +192,7 @@ bool Runtime::decision_part(const std::string& line, uint64_t key, const basalt:
     }
     if (decision_under_way.key != key) decision_under_way = {key, have, 0.0};
     decision_under_way.ms += ms;
-    decision_gate.part(chat, t0 + ms, ms);
+    decision_gate.ran(chat, t0 + ms, ms);
     basalt::log::info("basalt serve", "decision pass: a part of a prompt of %lld tokens, on from %lld, %.1f ms%s", (long long) prompt.n, (long long) have, ms,
                       chat ? "; chat active" : "");
     std::lock_guard<std::mutex> lk(in_mu);

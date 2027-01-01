@@ -87,6 +87,7 @@ void PeerShare::Impl::products(const Layer& L, const Launch& l, int sb, int b, b
     p.w = zc ? nullptr : (l.stage + L.gu_stride * (size_t) l.q0);
     p.w_ptrs = zc ? (w_ptrs[sb] + l.q0) : nullptr;
     p.type = L.gu_type;
+    p.tiling = L.tiling;
     p.w_rows = 2 * d.n_ff;
     p.w_cols = d.n_embd;
     p.expert_bytes = L.gu_stride;

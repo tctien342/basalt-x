@@ -11,6 +11,7 @@
 #include "basalt/model/segments.hpp"
 #include "basalt/model/lora_weights.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -177,29 +178,28 @@ inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines
     return take;
 }
 
-/// While a chat request decodes, decisions may use this share of the engine's time: one in kDecisionDutyOneIn (10%).  A decision
-/// pass (or a decision read on a real slot) of `ms` that ran beside chat holds the next one back for (kDecisionDutyOneIn - 1) * ms,
-/// so the chat's decode windows have the rest.  A fixed constant of the engine: no key, no flag.
-inline constexpr int kDecisionDutyOneIn = 10;
+/// While a chat request decodes, a decision waits for the window that runs and no longer; only a long run of decisions is held to this share of the
+/// engine's time: one in kDecisionDutyOneIn.  A pass of `ms` (a part of a long read, or a decision read on a real slot) owes the chats' windows
+/// (kDecisionDutyOneIn - 1) * ms, and the next one is held back while more than kDecisionOweMs is owed.  Fixed constants of the engine: no key, no flag.
+inline constexpr int kDecisionDutyOneIn = 3;
+inline constexpr double kDecisionOweMs = 10000;
+/// After each pass the gate is shut for a moment, in which the batch loop finds every decision held and runs a window: never two passes in a row.
+inline constexpr double kDecisionGapMs = 5;
 
-/// The gate: decisions wait for `next_at` only while chat is active.  Times in ms on one clock.
+/// The gate: decisions wait only while chat is active.  Times in ms on one clock.
 struct DecisionGate {
     double next_at = 0;
-    double owed = 0;   ///< the parts' time of a decision under way
-    bool open(bool chat, double now) const { return !chat || now >= next_at; }
-    double wait_ms(bool chat, double now) const { return open(chat, now) ? 0.0 : next_at - now; }
-    /// A run of `ms` that ended at `end`: while chat was active it sets the next start; with no chat it changes nothing.
+    double paid_at = 0;   ///< when the windows have had what the passes so far owe them
+    double wait_ms(bool chat, double now) const { return chat ? std::max({0.0, next_at - now, paid_at - kDecisionOweMs - now}) : 0.0; }
+    bool open(bool chat, double now) const { return wait_ms(chat, now) == 0; }
+    /// A run of `ms` that ended at `end`: with no chat it changes nothing.
     void ran(bool chat, double end, double ms) {
-        if (chat) next_at = end + (kDecisionDutyOneIn - 1) * (ms + owed);
-        owed = 0;
-    }
-    /// A part of a decision's read (ModelSession::decision_grow): the chat's windows have as long as it took before the next one, and the rest of
-    /// their share after the answer.
-    void part(bool chat, double end, double ms) {
         if (!chat) return;
-        next_at = end + ms;
-        owed += ms;
+        next_at = end + kDecisionGapMs;
+        paid_at = std::max(paid_at, end - ms) + kDecisionDutyOneIn * ms;   // (the pass's own time and what it owes)
     }
+    /// DNOW: the next pass waits for nothing.
+    void open_once() { next_at = paid_at = 0; }
 };
 
 /// A line the gate holds back while it is shut: a decision the pass or the serial read answers (`plain`, no `more=1` hold: that
@@ -210,7 +210,7 @@ inline bool decision_gated_line(const std::string& line) {
 }
 
 /// `DNOW` (the server's: a chat request is waiting for the decision pipeline's control): no reply, the gate opens once.  The line is
-/// consumed wherever it is in the queue; true if there was one (the caller then sets `DecisionGate::next_at = 0`).
+/// consumed wherever it is in the queue; true if there was one (the caller then opens the gate: `DecisionGate::open_once`).
 inline bool take_dnow(std::deque<std::string>& lines) {
     const size_t before = lines.size();
     for (auto it = lines.begin(); it != lines.end();) it = *it == "DNOW" ? lines.erase(it) : it + 1;

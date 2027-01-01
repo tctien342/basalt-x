@@ -233,7 +233,7 @@ Flow Runtime::dispatch() {
         }
         bool held = hold_r == 1;
         if (held && line == "DNOW") {   // not the awaited admission either: the gate opens (below) and the hold ends
-            decision_gate.next_at = 0;
+            decision_gate.open_once();
             held = false;
         }
         if (held && line == "TRACE") {   // a TRACE is not the awaited admission: it is answered here (no wait,
@@ -348,7 +348,7 @@ Flow Runtime::dispatch() {
     }
     if (line.rfind("BYIELD", 0) == 0) return Flow::next;   // for a prompt read that has ended meanwhile
     if (line == "DNOW") {   // no reply: with the decision gate shut the next take runs the held decisions (try_next_line_gated took it
-        decision_gate.next_at = 0;   // already when slots decode); idle or without a gate it changes nothing
+        decision_gate.open_once();   // already when slots decode); idle or without a gate it changes nothing
         return Flow::next;
     }
     if (line.rfind("ENC ", 0) == 0 || line.rfind("ENCM ", 0) == 0 || line.rfind("ENCV ", 0) == 0) {   // the in-engine encoder, between requests and windows

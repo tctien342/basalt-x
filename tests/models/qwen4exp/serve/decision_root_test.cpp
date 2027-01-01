@@ -49,6 +49,7 @@ int main() {
     CHECK(root_key(pa, 3, false, 0) == root_key(pa, 3, false, 0));
     RootSeen seen;
     CHECK(!seen.again(root_key(pa, 3, false, 4)));
+    CHECK(seen.has(root_key(pa, 3, false, 4)) && !seen.has(root_key(pb, 3, false, 4)));
     CHECK(seen.again(root_key(pa, 3, false, 4)));
     CHECK(!seen.again(root_key(pb, 3, false, 4)));
     for (uint64_t k = 0; k < 2 * RootSeen::kMax; ++k) CHECK(!seen.again(1000 + k));   // one-off prefixes only push each other out

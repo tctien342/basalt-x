@@ -169,7 +169,8 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
                 if (!in_ahead) ram_bytes += eb;
             }
         }
-        const int64_t red_cap = (ppc->share && ppc->share->can_reduce((int) T)) ? T : 0;
+        // (a sum made on the peer adds a token's rows in another order: an exact decision's rows come back one by one)
+        const int64_t red_cap = (!owner.decision_exact() && ppc->share && ppc->share->can_reduce((int) T)) ? T : 0;
         const PeerDecision dec = balance_peer_layer(
             ppc->rates, fp4_l, peer_excl, ppc->cap_rows, n_main_exp, main_comp_rows, ram_bytes,
             N * (int64_t) sizeof(float), peer_act_payload_bytes(T, N), cands, cpu_share, red_cap);
@@ -199,7 +200,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
             if (on_cpu[(size_t) e]) { m.off[(size_t) e] = r; r += m.cnt[(size_t) e]; }
         m.off[(size_t) m.g->n_expert] = r;
     }
-    if (rows_peer > T && m.link_cost > 0) pair_h.resize((size_t) (T * K));   // (peer_experts)
+    if (rows_peer > T && m.link_cost > 0 && !owner.decision_exact()) pair_h.resize((size_t) (T * K));   // (peer_experts)
     std::vector<int32_t> fill(m.off.begin(), m.off.end() - 1);
     for (int64_t i = 0; i < T * K; ++i) {
         const int32_t e = ids_h[(size_t) i];
