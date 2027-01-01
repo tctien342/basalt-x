@@ -7,7 +7,7 @@ probability of every label token at the next position (`sampling["_lpids"]`). Th
     request -> parse (schema, limits) -> Question list + shared state parts
             -> Prompt per engine request (rendered question, label token ids)
             -> run(): the first prompt alone (it reads the state and the engine checkpoints it: `_mark`), then the rest
-               concurrently, at most `decisions.max_slots` in flight bridge-wide, first come first served
+               concurrently; all of them at once where the engine reads several in one pass (`in_passes`); at most `decisions.max_slots` in flight bridge-wide, first come first served
             -> score: label logits (logsumexp of the token variants) -> calibration -> softmax -> the answer fields
 
 `Service.decide` sends one Prompt to the engine; this module knows nothing about the engine, the template or HTTP.
@@ -404,7 +404,7 @@ def state_parts(state, files=()) -> list[dict]:
 
 
 def parse_mode(body: dict) -> str | None:
-    """`quality_mode`: "performance" answers with the experts the graphics cards hold, "quality" with every expert."""
+    """`quality_mode`: "performance" prefers the experts on the graphics cards and leaves out light ones elsewhere, "quality" takes what the router picks."""
     mode = body.get("quality_mode")
     if mode is not None and mode not in QUALITY_MODES:
         raise ValueError(f"quality_mode: expected {', '.join(QUALITY_MODES)}, not {mode!r}")
@@ -704,9 +704,17 @@ def plan(q: Question, system: str, tokens: Tokens, cal: Calibration, beta: bool)
     return prompts, round1
 
 
-def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cancel: threading.Event) -> Result:
+def in_passes(engine, adapter: dict, own: dict, parts: list) -> bool:
+    """Whether the engine reads these prompts without a slot, several in one pass: then it keeps the state for all of them by itself.
+    Not where the state may pass the 4096 tokens it reads that way: slots would each read it anew."""
+    info = getattr(engine, "info", None)
+    return isinstance(info, dict) and bool(info.get("decision_batch")) and not adapter.get("packs") and not own.get("_experts") \
+        and all(p.get("type") == "text" for p in parts) and sum(len(p["text"]) for p in parts) <= 8192
+
+
+def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cancel: threading.Event, together: bool = False) -> Result:
     """Answer every question. `ask(prompt) -> Reply` sends one engine request (thread-safe). The first prompt goes alone
-    (it reads the state, which the engine checkpoints), the rest follow concurrently, `decisions.max_slots` at a time
+    (it reads the state, which the engine checkpoints) unless `together` (in_passes), the rest follow concurrently, `decisions.max_slots` at a time
     across the whole bridge. A client that leaves (`cancel`) raises Cancelled; a full queue (`Gate.cap`) refuses the call with
     Busy before anything ran; any other failure sets `cancel` to stop the rest and is raised."""
     system = system_for(req.questions)
@@ -723,6 +731,8 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
         waited = time.monotonic()
         with decisions.gate.slot(cancel, admit):
             entered = time.monotonic()
+            if admit and together:
+                begun.set()
             reply = ask(prompt)
         reply.timing.queue += (entered - waited) * 1000.0
         with count:
@@ -764,17 +774,19 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
                     fail(e)
 
             for i, p in enumerate(prompts):
-                if warm is not None and i == 0:
-                    f = Future()
-                    f.set_result(warm)
-                else:
-                    f = pool.submit(call, p)
+                f = warm if warm is not None and i == 0 else pool.submit(call, p)
                 f.add_done_callback(lambda f, i=i: got(i, f))
         gather(prompts, then, warm)
         return done
 
     try:
-        warm = call(plans[0][0][0], True)       # the first prompt alone: its slot reads the state and checkpoints it (the queue may refuse it: Busy)
+        # the first prompt alone: its slot reads the state and checkpoints it; with `together` only until the queue has let it in (it may refuse it: Busy)
+        begun = threading.Event()
+        warm = pool.submit(call, plans[0][0][0], True)
+        warm.add_done_callback(lambda _: begun.set())
+        begun.wait()
+        if not together or warm.done():
+            warm.result()
         futures = [start(p, t, warm if i == 0 else None) for i, (p, t) in enumerate(plans)]
         finished, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for f in finished:
@@ -788,9 +800,9 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
     pool.shutdown(wait=False)
     # the timing of a call with one engine request is that request's; of several: the first (it ran alone) and the
     # slowest later one (the rest ran beside it), which stands for the longest chain except for a hierarchical choice's
-    # second round
-    timing = replies[0].timing
-    if len(replies) > 1:
+    # second round; `together` the slowest one is that
+    timing = max((r.timing for r in replies), key=Timing.total) if together else replies[0].timing
+    if len(replies) > 1 and not together:
         timing = timing + max((r.timing for r in replies[1:]), key=Timing.total)
     timing = replace(timing, post=(time.monotonic() - last_at[0]) * 1000.0)
     return Result(answers, total["in"], total["cached"], timing)

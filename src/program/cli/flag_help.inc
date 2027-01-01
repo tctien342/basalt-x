@@ -141,7 +141,7 @@
 "                       of the batched prompt path (default 64, 0 = off)\n"
 "  --decision-batch N   --serve: read up to N decisions (lpids=, plain profile, a stored system-prompt root)\n"
 "                       in one slotless pass of the prompt path (default 0 = off, at most 16)\n"
-"  --decision-cap N     --serve: the cells of a decision's pocket, its whole prompt (default 256, 64..2048)\n"
+"  --decision-cap N     --serve: the cells of a decision's pocket; a longer prompt is read alone (default 256, 64..2048)\n"
 "  --embed-batch N      --serve: the EMB command (prefill-only embeddings, base weights) takes up to N texts a call\n"
 "                       on the decision pockets (default 0 = off, at most 16)\n"
 "  --embed-cap N        --serve: the most tokens of an EMB text (default 256, 16..1024)\n"

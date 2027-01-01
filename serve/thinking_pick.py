@@ -186,7 +186,8 @@ class Choice:
         request = systemone.Request([{"type": "text", "text": self.state}], [q for q, _ in asked], None, False, "performance")
         with svc.adapter_seats(own) as adapter:
             got = systemone.run(request, arm, decisions.tokens(svc.tok), decisions,
-                                lambda prompt: svc.decide(prompt, request.parts, self.cancel, None, adapter, arm.alias, path, request.mode, own.get("_experts"), own.get("layer_runs")), self.cancel)
+                                lambda prompt: svc.decide(prompt, request.parts, self.cancel, None, adapter, arm.alias, path, request.mode, own.get("_experts"), own.get("layer_runs")), self.cancel,
+                                systemone.in_passes(svc.engine, adapter, own, request.parts))
         out = {}
         for question, names in asked:
             probs = [got.answers[question.id]["probabilities"][k] for k in question.keys]

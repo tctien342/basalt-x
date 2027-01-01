@@ -52,11 +52,9 @@ bool Engine::embed_init(std::string& e) {
     return true;
 }
 
-// Pocket i of stage k to an empty sequence: what a slot's zeroing does to its cells, indexer and PLE history, the GDN rows come from emb_gdn0_.
-bool Engine::decision_zero(size_t k, int i, std::string& e) {
-    DecisionKit::Stage& sk = dec_->stage[k];
-    const basalt::core::OnDevice on(sk.dev);
-    basalt::core::SessionState& p = sk.pocket[(size_t) i];
+// Pocket `p` of stage k to an empty sequence: what a slot's zeroing does to its cells, indexer and PLE history, the GDN rows come from emb_gdn0_ (a decision's: from the root it fills).
+bool Engine::decision_zero(size_t k, basalt::core::SessionState& p, std::string& e) {
+    const basalt::core::OnDevice on(dec_->stage[k].dev);
     for (int64_t j = 0; j < p.qsa_alloc; ++j) basalt::core::qsa_state_zero(p.qsa_states[p.qsa_ord0 + j], g, nullptr);
     if (p.ple_hist != nullptr) {
         basalt::core::ConversationStateSizes z;

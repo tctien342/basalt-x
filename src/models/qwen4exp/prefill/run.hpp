@@ -170,7 +170,8 @@ struct Prefill::Run::Chunk {
     bool ple_rows_multi();
     void steps_multi();
     bool moe(int64_t l, const core::LayerView& v);
-    bool mask_to_cards(int64_t l);
+    bool lean_to_cards(int64_t l);      // a decision in performance mode, before its picks are made ...
+    bool leave_light_out(int64_t l);    // ... and after
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);
     /// The run's adapter at layer l: `x` [T][in] (FP16) through its factors at each place onto the place's rows, BF16 or FP32.
@@ -251,7 +252,7 @@ struct Prefill::Run::Chunk {
     // the peer takes a balanced share of a routed-only chunk up to its buffers' size (never under stream_all, TP, or adapted
     // experts); past kPeerSlowRows not while decode windows run
     PeerPrefill* peer_for_rows() const {
-        return !stream_all && m.tp_sync == nullptr && m.pp && m.peer_share && !expert_steps && (!owner.decision_moe_ || owner.decision_cards_) && !run.xl_on && T <= m.pp->T_max &&
+        return !stream_all && m.tp_sync == nullptr && m.pp && m.peer_share && !expert_steps && !run.xl_on && T <= m.pp->T_max &&
                        (T <= kPeerSlowRows || !overlaps)
                    ? m.pp.get() : nullptr;
     }

@@ -489,7 +489,10 @@ void Engine::lora_retire_end(int bit, basalt::model::ModelSession::LoraRetired& 
     K::lora_pool_forget(bit);
     lora_pool_.freed(bit);
     // the decision roots read with it: they are matched by mask bit, which another adapter may take
-    std::erase_if(dec_roots_, [bit](const std::unique_ptr<DecisionRoot>& r) { return ((r->lora >> bit) & 1u) != 0; });
+    const auto with_it = [bit](const std::unique_ptr<DecisionRoot>& r) { return r != nullptr && ((r->lora >> bit) & 1u) != 0; };
+    std::erase_if(dec_roots_, with_it);
+    for (std::unique_ptr<DecisionRoot>* r : {&dec_new_, &dec_part_})
+        if (with_it(*r)) r->reset();
     lora_publish();
     done.bits |= 1u << bit;
     if (kv) done.kv |= 1u << bit;

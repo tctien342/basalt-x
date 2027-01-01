@@ -333,6 +333,24 @@ class Hierarchical(unittest.TestCase):
         self.assertEqual([o[0] for o in order[:2]], ["start", "end"])        # the first ends before another starts
         self.assertEqual(len(order), 10)
 
+    def test_an_engine_that_reads_in_passes_gets_them_all_at_once(self):
+        together, seen = threading.Barrier(5), []
+
+        def ask(prompt):
+            together.wait(5)                     # broken unless all five are on their way
+            seen.append(prompt.mark)
+            return s1.Reply({i: -1.0 for i in prompt.ids}, 10, 0)
+        req = s1.parse_systemone({"state": "s", "questions": {f"q{i}": choice(2) for i in range(5)}})
+        with patch.object(self.decisions, "gate", s1.Gate(8)), patch.object(self.decisions, "max_slots", 8):
+            got = s1.run(req, self.decisions.arms["d"], self.tokens, self.decisions, ask, threading.Event(), True)
+        self.assertEqual((len(got.answers), seen), (5, [True] * 5))
+        engine = SimpleNamespace(info={"decision_batch": 16})
+        text, picture = [{"type": "text", "text": "s"}], [{"type": "image_url"}]
+        self.assertTrue(s1.in_passes(engine, {}, {}, text))
+        for other in ((SimpleNamespace(info={}), {}, {}, text), (SimpleNamespace(), {}, {}, text), (engine, {"packs": ()}, {"_experts": "code"}, text),
+                      (engine, {"packs": "x"}, {}, text), (engine, {}, {}, picture), (engine, {}, {}, [{"type": "text", "text": "s" * 8193}])):
+            self.assertFalse(s1.in_passes(*other))
+
     def test_a_failure_cancels_the_rest(self):
         cancel = threading.Event()
 

@@ -577,7 +577,7 @@ public:
     struct DecisionDone {
         std::string fields;       ///< the P line's fields (" <tok> <lp> <id>:<lp> ...")
         int32_t tok = 0;
-        int64_t n = 0, mark = 0;  ///< the prompt's tokens, the root's
+        int64_t n = 0, mark = 0;  ///< the prompt's tokens, those not read for it
         double ms = 0;            ///< the pass's time
         bool stop = false;        ///< the pick ends the reply
         bool pt = false;          ///< the request's prompt was text (`@<seq>`): a PT line precedes the rest
@@ -585,6 +585,9 @@ public:
     std::map<uint64_t, DecisionDone> decision_done{};
     static constexpr int kVirtualSlots = 64;   ///< slotless decisions' numbers: past the engine's slots, below this
     bool decision_pass(const std::string& line, int slot, bool virt = false);
+    bool decision_part(const std::string& line, uint64_t key, const basalt::model::ModelSession::DecisionPrompt& prompt);
+    /// The decision whose prompt is read in parts: its line's key, the tokens that were kept before the first one, the parts' time.
+    struct { uint64_t key = 0; int64_t from = 0; double ms = 0; } decision_under_way{};
     /// The duty-cycle gate (decision_batch.hpp): while a batch slot decodes, a decision starts only at gate.next_at.  Command thread only.
     DecisionGate decision_gate{};
     Clock::time_point decision_held_since{};   ///< when the gate first held a decision back in this wait (zero: none held)

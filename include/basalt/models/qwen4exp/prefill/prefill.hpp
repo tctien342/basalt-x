@@ -45,6 +45,8 @@ struct PrefillStats {
     int64_t experts_resident = 0;   ///< expert-layer groups served from the VRAM tier
     int64_t experts_cpu = 0;        ///< experts computed on the CPU pool instead of streamed
     int64_t expert_rows_peer = 0;   ///< (token, expert) rows the second card computed
+    double weight_left = 0;         ///< routed weight that decisions in performance mode left out, over ...
+    int64_t weight_rows = 0;        ///< ... these rows, a layer's each
     double cpu_share = 0;           ///< the share of the streamed experts the CPU took last
     double ms_ple = 0;
 };
@@ -184,11 +186,13 @@ public:
     /// The next runs are a decision's (`wread=0`: the serial read, the slotless pass): the MoE products take no stream-k split
     /// (`mmq::Product::tiling`), the CPU and peer shares are off and the LoRA hooks take the row kernels at any T
     /// (`lora_window_path`), so a row computes the same bits whatever else is in the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
-    /// `cards` (performance mode): the router picks among the experts the cards hold when the layer runs, and the peer computes its
-    /// own, so nothing comes over PCIe; the bits then follow what the cards hold.
+    /// `cards` (performance mode): the router prefers the experts that the cards hold when the layer runs, and a missed one that is light in every row
+    /// is left out (Chunk::lean_to_cards); the bits then follow what the cards hold and what else the run has.
     void set_decision_moe(bool on, bool cards = false) { decision_moe_ = on; decision_cards_ = on && cards; }
     bool decision_moe() const { return decision_moe_; }
     bool decision_cards() const { return decision_cards_; }
+    /// A decision of quality mode: every expert the router picks, and bits that do not follow which card computes one or what else the run has.
+    bool decision_exact() const { return decision_moe_ && !decision_cards_; }
     /// The next runs' chunks below `stream_all_min()` compute every expert no card holds from its Q2_0 copy where it has one (prefill/copies.cpp);
     /// null: from the pack's weights.  The caller keeps `r` until it sets null again.
     void set_copies(core::Q2Read* r) { copies_ = r; }
@@ -297,10 +301,14 @@ public:
     /// the single-sequence path, unchanged.
     /// `gdn[i]` (optional, same length as `rows`): a sequence that starts from a stored root has no GDN rows of its own: `from` is
     /// the root's rows on this stage (laid out as the session's `gdn_state`: row `ordinal - gdn_ord0`; host memory or device
-    /// memory), `work` one layer's scratch (`gdn_state_floats`) the recurrence runs on after the layer's rows are copied into it.
+    /// memory), `work` one layer's scratch (`gdn_state_floats`) the recurrence runs on after the layer's rows are copied into it,
+    /// `base` another that keeps the root's rows for the next sequence of the same root.  All the sequences of a run may share both.
+    /// `to` (optional, laid out as `from`, which it may be): where the rows go after the sequence's; there once the stage's stream has ended.
     struct SegGdn {
         const float* from = nullptr;
         float* work = nullptr;
+        float* base = nullptr;
+        float* to = nullptr;
     };
     void set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions, std::vector<SegGdn> gdn = {});
     /// The bound session's running state after the rows before position `pos`, copied to host bytes while a run goes on past it:

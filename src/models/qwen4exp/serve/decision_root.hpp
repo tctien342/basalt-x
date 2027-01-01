@@ -67,6 +67,16 @@ inline bool root_fits(const std::vector<int32_t>& root, const int32_t* ids, int6
     return true;
 }
 
+/// Where the read stops that brings the state of a prompt's first `have` tokens nearer to its answer: never past the shared prefix (`mark`), whose
+/// state serves other prompts too, and after it so that at least the last token is left for the pass that answers.  `rows`: what one pass reads.
+inline int64_t grow_to(int64_t have, int64_t mark, int64_t n, int64_t rows) {
+    return std::min(have + rows, have < mark ? mark : n - 1);
+}
+
+/// Whether a shared prefix of `mark` tokens of a prompt of `n` that is not kept is read by itself and kept, before the rest.  It is when it is the larger
+/// part, which another question on the same text saves, or when a long one shows again; else the whole prompt is read in one pass.
+inline bool prefix_first(int64_t mark, int64_t n, bool seen) { return mark > n - mark || (seen && mark >= 128); }
+
 /// The key a root is told by: its tokens and the read settings (FNV-1a, 64 bits).
 inline uint64_t root_key(const int32_t* ids, int64_t n, bool ucen, uint32_t lora, uint32_t wtag = 0) {
     uint64_t h = 1469598103934665603ull;
@@ -79,7 +89,7 @@ inline uint64_t root_key(const int32_t* ids, int64_t n, bool ucen, uint32_t lora
     return h;
 }
 
-/// The prefixes seen lately (a ring of keys).  A root costs a copy of the running state and the cells to the host (~100 MiB for a long one)
+/// The prefixes seen lately (a ring of keys).  A stored root costs a copy of the running state and the cells to the host (~100 MiB for a long one)
 /// and a slot of the few the engine keeps, so a prefix is kept only the second time a decision shows it: a prefix that is different on every
 /// request (a prompt whose "system" part carries its own options) would otherwise be copied out each time and push the roots that serve
 /// passes out of the store.
@@ -92,14 +102,20 @@ public:
         keys_.push_back(key);
         return false;
     }
+    bool has(uint64_t key) const { return std::find(keys_.begin(), keys_.end(), key) != keys_.end(); }
     static constexpr size_t kMax = 64;
 private:
     std::vector<uint64_t> keys_;
 };
 
-/// The root to drop from a full store: the one with the oldest stamp (captured or resumed from longest ago).
-inline size_t lru_victim(const std::vector<uint64_t>& stamps) {
-    return (size_t) (std::min_element(stamps.begin(), stamps.end()) - stamps.begin());
+/// The root to drop from a full store: of those that served the fewest prompts the one with the oldest stamp (captured or found longest ago), so that
+/// the texts of a busy hour do not push out a system prompt that is asked about all day.  `uses` are halved: what is not asked for any more goes in time.
+inline size_t root_victim(const std::vector<uint64_t>& stamps, std::vector<uint32_t>& uses) {
+    size_t v = 0;
+    for (size_t i = 1; i < stamps.size(); ++i)
+        if (uses[i] != uses[v] ? uses[i] < uses[v] : stamps[i] < stamps[v]) v = i;
+    for (uint32_t& u : uses) u /= 2;
+    return v;
 }
 
 /// Whether a decision of `n` tokens after a root of `root_len` fits a pocket of `cap` cells (it appends n - root_len rows).

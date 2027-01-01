@@ -1005,17 +1005,24 @@ Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer,
     return {};
 }
 int64_t Session::decision_rows() const { return e_.decision_rows(); }
-bool Session::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                             const float* lora_w, bool cards, int runs) const {
+int64_t Session::decision_cap() const { return e_.dec_ ? e_.dec_->cap : 0; }
+Result Session::decision_grow(const DecisionPrompt& prompt, const std::function<bool()>& stop, int64_t& have) {
+    std::string err;
+    if (!e_.decision_grow(prompt, stop, have, err)) return {Status::Error, err};
+    return {};
+}
+int64_t Session::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
+                                const float* lora_w, bool cards, int runs) const {
     return e_.decision_ready(ids, n, mark, ucen, lora, lora_w, cards, runs);
 }
 
 Result Session::decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
     std::vector<DecisionRead> reads;
+    std::vector<std::unique_ptr<DecisionRoot>> whole;   // (the prompts read from their first token on)
     for (const DecisionPrompt& p : prompts) {
         const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w, p.cards, p.runs);
-        if (root == nullptr) return {Status::Error, "decide: no root for a prompt"};
-        reads.push_back({root, p.ids, p.n, p.cards});
+        if (root == nullptr) whole.push_back(Engine::decision_as(p));
+        reads.push_back({root, p.ids, p.n, p.cards, false, nullptr, root == nullptr ? whole.back().get() : nullptr});
     }
     std::vector<DecisionOut> got;
     std::string err;

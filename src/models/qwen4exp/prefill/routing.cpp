@@ -16,30 +16,38 @@
 namespace basalt::prefill {
 using namespace detail;
 
-// A decision in performance mode: the logits of the layer's experts that neither this card nor the peer holds go to -inf, so that the
-// router's picks need no copy.  A layer with fewer than K experts on the cards keeps its whole choice.
-bool Prefill::Run::Chunk::mask_to_cards(int64_t l) {
-    const int64_t E = m.g->n_expert;
-    const size_t bytes = (size_t) (m.g->n_layers * E) * sizeof(float);
-    if ((m.on_host == nullptr && cudaHostAlloc((void**) &m.on_host, bytes, cudaHostAllocPortable) != cudaSuccess) ||
-        (m.on_dev == nullptr && cudaMalloc((void**) &m.on_dev, bytes) != cudaSuccess)) {
+// A decision in performance mode takes an expert that this card or the peer holds for one that none does and that weighs nearly the same (the gain of a chat's
+// medium route prior, kernels/route_swap.hpp), and leaves out a missed one that is light in every row; each other missed expert is fetched as in quality mode.
+constexpr float kDecisionGain = 0.5f, kDecisionCut = 0.03f;
+
+bool Prefill::Run::Chunk::lean_to_cards(int64_t l) {
+    const int64_t E = m.g->n_expert, all = m.g->n_layers * E;
+    if ((m.on_host == nullptr && cudaHostAlloc((void**) &m.on_host, (size_t) (all + m.g->n_layers) * sizeof(float), cudaHostAllocPortable) != cudaSuccess) ||
+        (m.on_dev == nullptr && cudaMalloc((void**) &m.on_dev, (size_t) (all + E + 1) * sizeof(float)) != cudaSuccess)) {
         err = "prefill: no memory for the table of the experts on the cards";
         return false;
     }
     float* on = m.on_host + l * E;   // (one part of the table a layer: the last run's copy of it has long ended)
-    int64_t n_on = 0;
     for (int64_t e = 0; e < E; ++e) {
         const bool here = m.host_res && m.cache && m.host_res[m.at(l, e)] >= 0;
         on[e] = here || (ppc && ppc->peer && ppc->peer->has(l, (int32_t) e)) ? 1.0f : 0.0f;
-        n_on += on[e] != 0.0f;
     }
-    if (n_on < K) return true;
     if (cudaMemcpyAsync(m.on_dev + l * E, on, (size_t) E * sizeof(float), cudaMemcpyHostToDevice, m.cs) != cudaSuccess) {
         err = "prefill: cannot submit the table of the experts on the cards";
         return false;
     }
-    mask_logits(m.logits, m.on_dev + l * E, T, E, m.cs);
+    if (m.g->norm_topk) lean_logits(m.logits, m.on_dev + l * E, kDecisionGain, T, E, m.cs);
     return true;
+}
+
+// The picks are made.
+bool Prefill::Run::Chunk::leave_light_out(int64_t l) {
+    const int64_t E = m.g->n_expert, all = m.g->n_layers * E;
+    int* const top = (int*) (m.on_dev + all);
+    leave_light(m.ids, m.w, m.on_dev + l * E, m.g->norm_topk ? kDecisionGain : 0.0f, kDecisionCut, top, T, E, K, m.cs);
+    if (cudaMemcpyAsync(m.on_host + all + l, top + E, sizeof(float), cudaMemcpyDeviceToHost, m.cs) == cudaSuccess) return true;
+    err = "prefill: cannot read the weight left out";
+    return false;
 }
 
 bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
@@ -83,9 +91,10 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     if (!lora(lora::kRouter, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.logits)) return false;
     // the conversation's expert set, before everything that reads the picks
     if (m.ss->experts != 0) kernels::expert_set_mask(m.logits, nullptr, m.ss->experts, l, (int) T, m.cs);
-    if (owner.decision_cards_ && !mask_to_cards(l)) return false;
+    if (owner.decision_cards_ && !lean_to_cards(l)) return false;
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
+    if (owner.decision_cards_ && !leave_light_out(l)) return false;
     if (!publish_route(l)) return false;
     // (the buffers of copies ahead go by a layer's parity: none across layers left out that keep it)
     const int64_t next = g.layer_after(l, run.kept);
@@ -123,6 +132,10 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
         err = "prefill: waiting for expert routing failed";
         return false;
+    }
+    if (owner.decision_cards_) {
+        owner.stats_.weight_left += m.on_host[m.g->n_layers * m.g->n_expert + l];
+        owner.stats_.weight_rows += T;
     }
     core::progress_at("reading the prompt (batched): layer", l, p0);
     if (guess_for > l) {   // the guessed rows per expert of the next layer
@@ -169,7 +182,8 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
                 if (!in_ahead) ram_bytes += eb;
             }
         }
-        const int64_t red_cap = (ppc->share && ppc->share->can_reduce((int) T)) ? T : 0;
+        // (a sum made on the peer adds a token's rows in another order: an exact decision's rows come back one by one)
+        const int64_t red_cap = (!owner.decision_exact() && ppc->share && ppc->share->can_reduce((int) T)) ? T : 0;
         const PeerDecision dec = balance_peer_layer(
             ppc->rates, fp4_l, peer_excl, ppc->cap_rows, n_main_exp, main_comp_rows, ram_bytes,
             N * (int64_t) sizeof(float), peer_act_payload_bytes(T, N), cands, cpu_share, red_cap);
@@ -199,7 +213,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
             if (on_cpu[(size_t) e]) { m.off[(size_t) e] = r; r += m.cnt[(size_t) e]; }
         m.off[(size_t) m.g->n_expert] = r;
     }
-    if (rows_peer > T && m.link_cost > 0) pair_h.resize((size_t) (T * K));   // (peer_experts)
+    if (rows_peer > T && m.link_cost > 0 && !owner.decision_exact()) pair_h.resize((size_t) (T * K));   // (peer_experts)
     std::vector<int32_t> fill(m.off.begin(), m.off.end() - 1);
     for (int64_t i = 0; i < T * K; ++i) {
         const int32_t e = ids_h[(size_t) i];

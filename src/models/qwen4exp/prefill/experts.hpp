@@ -238,7 +238,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     int32_t* ids_h = grp_mapped ? m.grp_host : m.ids_host.data();
     int32_t* slot_h = grp_mapped ? m.grp_host + m.grp_tk : m.slot_host.data();
     int32_t* src_h = grp_mapped ? m.grp_host + 2 * m.grp_tk : m.src_host.data();
-    const bool cpu_maybe = !owner.decision_moe_ && !xl_l && owner.cpu_pool_ != nullptr && !chunk.expert_steps && !chunk.overlaps && !stream_all && m.tp_sync == nullptr && m.src != nullptr && lay.native &&
+    const bool cpu_maybe = !owner.decision_exact() && !xl_l && owner.cpu_pool_ != nullptr && !chunk.expert_steps && !chunk.overlaps && !stream_all && m.tp_sync == nullptr && m.src != nullptr && lay.native &&
                            owner.next_ == nullptr && owner.stage_lb_ == 0;
     const bool pre_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
     std::vector<char> on_peer;

@@ -334,7 +334,7 @@ class EngineSlots:
         `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
         lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline.
         A chat request (not `pipe`) that waits while the pipeline has lines written sends `DNOW` once per pipeline: the engine may hold the
-        decision lines (its duty-cycle gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle.
+        decision lines (its gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle.
         `background`: a call of the server's own takes no turn while a request of the owner runs, and nobody waits for it, however short.
         `rider` (`reads_done` when it began to wait): its slot's rows go with another request's read (`_may_ride`), so the waiting requests that do
         not wait for it go first, until one of them has read. `aside`: too long for company itself, it lets the riders go first in the same way."""
@@ -610,6 +610,10 @@ class EngineSlots:
     def system_slot(self) -> int | None:
         """The batch slot that decisions have to themselves, None without one. The chats have the others."""
         return self.batch - 1 if self.own_slot and self.batch > 1 else None
+
+    def decides_apart(self) -> bool:
+        """Whether a decision neither waits for a chat nor takes its place: the engine reads it without a slot, or it has one to itself."""
+        return bool(self.info.get("decision_batch")) or self.system_slot() is not None
 
     def slots_for(self, affinity: tuple | None) -> list[int]:
         """The slots a request may run in, a decision by its `affinity`."""

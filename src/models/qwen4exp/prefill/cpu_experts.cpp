@@ -22,7 +22,7 @@ namespace basalt::prefill {
 using namespace detail;
 
 void Prefill::Run::Chunk::Experts::Group::cpu_select() {
-    if (cpu_maybe && m.link_cost > 0) {
+    if ((cpu_maybe || owner.decision_moe_) && m.link_cost > 0) {
         split_misses_by_cost();
     } else if (cpu_maybe) {
         // Experts outside the VRAM cache with a host copy and few rows go to the CPU, fewest rows first, up to the
@@ -73,7 +73,7 @@ void Prefill::Run::Chunk::Experts::Group::split_misses_by_cost() {
         const bool pinned = m.src->pinned(l, e), lent = m.cache && m.slot_of(l, e) >= 0;
         const uint8_t* const copy = copy_of(e);
         const bool linked = copy != nullptr && chunk.link_takes(l, copy);   // (else the links bring the pack's expert)
-        misses.push_back({c, e, copy != nullptr || (!lent && (pinned || !m.src->file_extent(l, e, fd, fo))), pinned || linked, copy != nullptr,
+        misses.push_back({c, e, cpu_maybe && (copy != nullptr || (!lent && (pinned || !m.src->file_extent(l, e, fd, fo)))), pinned || linked, copy != nullptr,
                           linked ? (double) owner.copies_->fmt(l).bytes / (double) lay.blob_size(l, e) : 1.0});
     }
     n_stream = (int64_t) misses.size();
