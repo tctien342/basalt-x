@@ -72,24 +72,30 @@ struct Rig {
     }
     // the rows a draft of `sess` at `pos` may read, beside the same positions of session `ref`; their count, the worst difference
     int64_t compare(int sess, int ref, int64_t pos, double& worst) {
+        const int64_t lo = std::max({d.held(sess).floor(pos), pos - d.config().window, (int64_t) 0});
+        ok = ok && d.held(ref).floor(pos) <= lo;
+        worst = apart(sess, ref, lo, pos);
+        return pos - lo;
+    }
+    // the worst relative difference of a head's row between two sessions' cells of positions [lo, pos)
+    double apart(int sess, int ref, int64_t lo, int64_t pos) {
         const Dflash2Config& c = d.config();
-        const int64_t cap = Dflash2Drafter::ring_cells(c), lo = std::max({d.held(sess).floor(pos), pos - c.window, (int64_t) 0});
+        const int64_t cap = Dflash2Drafter::ring_cells(c);
         const size_t values = (size_t) (d.ring_set_bytes() / 2);
         std::vector<uint16_t> a(values), b(values);
-        ok = ok && d.held(ref).floor(pos) <= lo &&
-             cudaMemcpy(a.data(), Dflash2RingTestAccess::ring(d, sess), values * 2, cudaMemcpyDeviceToHost) == cudaSuccess &&
+        ok = ok && cudaMemcpy(a.data(), Dflash2RingTestAccess::ring(d, sess), values * 2, cudaMemcpyDeviceToHost) == cudaSuccess &&
              cudaMemcpy(b.data(), Dflash2RingTestAccess::ring(d, ref), values * 2, cudaMemcpyDeviceToHost) == cudaSuccess;
         const auto f = [](uint16_t h) {
             const int e = (h >> 10) & 31, m = h & 1023;
             const double v = e == 0 ? std::ldexp(m, -24) : std::ldexp(1024 + m, e - 25);
             return h & 0x8000 ? -v : v;
         };
-        worst = 0;
-        const size_t planes = (size_t) c.layers * 2, one = values / planes, head = one / (size_t) c.n_kv;   // [kv head][cell][128]
+        double worst = 0;
+        const size_t planes = (size_t) c.layers * 2, one = values / planes;   // a plane: [cell][kv head][128] (dense_ops.hpp, attn_qk_prepare)
         for (size_t p = 0; p < planes; ++p)
             for (size_t h = 0; h < (size_t) c.n_kv; ++h)
                 for (int64_t q = lo; q < pos; ++q) {
-                    const size_t at = p * one + h * head + (size_t) (q % cap) * (size_t) c.head_dim;
+                    const size_t at = p * one + ((size_t) (q % cap) * (size_t) c.n_kv + h) * (size_t) c.head_dim;
                     double diff = 0, norm = 0;
                     for (int k = 0; k < c.head_dim; ++k) {
                         const double x = f(a[at + (size_t) k]), y = f(b[at + (size_t) k]);
@@ -98,7 +104,7 @@ struct Rig {
                     }
                     worst = std::max(worst, std::sqrt(diff / std::max(norm, 1e-12)));
                 }
-        return pos - lo;
+        return worst;
     }
     void same(const std::string& what, int sess, int ref, int64_t pos, int64_t want) {
         double worst = 0;
@@ -136,6 +142,9 @@ int main(int argc, char** argv) {
     r.read(1, kY, 0, 5000);   // a slot that held chat Y takes X back from RAM at 3000
     r.d.forget_before(1, 3000);
     r.same("restored", 1, 0, 3000, 0);
+    r.read(2, kX, 0, 3000);   // what a draft would read there without the floor: the cells of chat Y
+    const double foreign = r.apart(1, 2, 2952, 3000);
+    check(r.ok && foreign > 0.5, "the cells below a restored position are another chat's: difference " + std::to_string(foreign));
     r.windows(1, kX, 3000, 3200);
     r.read(2, kX, 0, 3200);
     r.same("restored, 200 tokens on", 1, 2, 3200, 200);
@@ -152,7 +161,7 @@ int main(int argc, char** argv) {
 
     r.d.forget_before(2, 0);   // another slot is lent X up to 5500 by session 0, which has run on to 6000
     if (!r.d.copy_rings(0, 2, 5500, err)) return fail(err);
-    r.same("lent at 5500", 2, 0, 5500, 5500 - (6000 - cap));
+    r.same("lent at 5500", 2, 0, 5500, 5500 - (6000 - Dflash2Drafter::kTapRows));   // (a read commits its last kTapRows rows)
     r.windows(2, kX, 5500, 6000);
     r.same("lent, 500 tokens on", 2, 0, 6000, W);
     if (!r.d.copy_rings(0, 3, 2000, err)) return fail(err);
