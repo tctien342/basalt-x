@@ -154,13 +154,14 @@ bool Prefill::Run::finish() {
 }
 
 // How many repeated runs the read computes (the slot's, SessionState::runs); 0: every layer, where something else reads or changes one
-// that would be left out (the gain alone makes it nothing then), or the stage begins in one.
+// that would be left out (the gain alone makes it nothing then), or the stage begins in one.  Chats read together run every layer; the
+// undrafted sequences of a decision pass all ask for the bound session's count.
 int Prefill::Run::runs_computed() const {
     static const bool on = basalt::core::exp_flag("skip_runs", 1) != 0;
     const int runs = m.ss->runs;
-    if (!on || runs <= 0 || runs >= g.runs_made || g.run_first < 2 || looped || multi() || m.tp_sync != nullptr || g.left_out(LB, runs) || ss.kv_disk != nullptr || ss.adapter >= 0) return 0;
+    if (!on || runs <= 0 || runs >= g.runs_made || g.run_first < 2 || looped || (multi() && !owner.undrafted_) || m.tp_sync != nullptr || g.left_out(LB, runs) || ss.kv_disk != nullptr || ss.adapter >= 0) return 0;
     for (int64_t l = g.run_first + g.run_len * runs - 1; l < g.run_first + g.run_len * g.runs_made; ++l)
-        if (basalt::kernels::cvec().covers(l) || std::find(owner.df_layers_.begin(), owner.df_layers_.end(), (int) l) != owner.df_layers_.end()) return 0;
+        if (basalt::kernels::cvec().covers(l) || (owner.drafter_taps() != nullptr && std::find(owner.df_layers_.begin(), owner.df_layers_.end(), (int) l) != owner.df_layers_.end())) return 0;
     return runs;
 }
 

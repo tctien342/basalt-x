@@ -140,9 +140,9 @@ def _set_shown(mode: str | None, kept: float) -> dict | None:
 
 def for_decision(defaults: dict) -> dict:
     """The sampling part of a decision under an alias with these defaults: its answer is the prompt's last row, which `auto` and
-    `expert_reads: full` read with all experts."""
+    `expert_reads: full` read with all experts. `layer_runs` counts for it as for a reply."""
     mode = defaults.get("expert_mode")
-    return with_digest({"expert_mode": None if auto(mode) is not None or defaults.get("expert_reads") == "full" else mode})
+    return with_digest({"expert_mode": None if auto(mode) is not None or defaults.get("expert_reads") == "full" else mode, "layer_runs": defaults.get("layer_runs")})
 
 
 def with_digest(sampling: dict | None) -> dict | None:

@@ -115,7 +115,7 @@ public:
     basalt::model::Result embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, bool copies, const std::function<bool()>& stop,
                  std::vector<float>& out) override;
     bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                        const float* lora_w = nullptr, bool cards = false) const override;
+                        const float* lora_w = nullptr, bool cards = false, int runs = 0) const override;
     basalt::model::Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop,
                                  std::vector<DecisionPick>& out) override;
     bool split_pipeline_overlap_check() const override;

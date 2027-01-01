@@ -178,6 +178,8 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     sp.set_ucen(slot.ucen);
     sp.set_lora(slot.lora, slot.lora_w.w.data());
     sp.set_decision_moe(r.whole, r.cards);   // a decision's read: MoE bits that do not follow the run's size (cleared with the stage bindings below)
+    const bool undrafted = r.whole && !dm_on;   // ... and none of its rows for the block drafter, whose ring then ends before them (Dflash2Held); DMTP's has no such mark
+    sp.set_undrafted(undrafted);
     if (tp.active) {
         make_tp_view(tp_rviews[(size_t) b], b);
         tp.sp.set_session(tp_rviews[(size_t) b]);
@@ -191,9 +193,11 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         size_t bound = 0;
         ~RestoreStageSessions() {
             rt.sp.set_decision_moe(false);
+            rt.sp.set_undrafted(false);
             while (bound > 0) {
                 auto& st = *chain[--bound];
                 st.sp.set_decision_moe(false);
+                st.sp.set_undrafted(false);
                 st.sp.set_session(st.ss);
                 st.sp.set_ucen(st.ss.ucen);
                 st.sp.set_lora(st.ss.lora, st.ss.lora_w.w.data());
@@ -207,6 +211,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         stages[k]->sp.set_ucen(sviews[k][(size_t) b].ucen);
         stages[k]->sp.set_lora(sviews[k][(size_t) b].lora, sviews[k][(size_t) b].lora_w.w.data());
         stages[k]->sp.set_decision_moe(r.whole, r.cards);
+        stages[k]->sp.set_undrafted(undrafted);
     }
     // further sequences in this pass (a decision batch): one token array, and the prompt paths' tables; cleared on every exit
     std::vector<int64_t> multi_tok;
@@ -240,7 +245,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
             mtp.begin_request(ids, last + 1);
         }
     }
-    if (df_on && claimed) dflash2.note_prompt(ids32, last + 1);   // its words the draft list lacks
+    if (df_on && claimed && !r.whole) dflash2.note_prompt(ids32, last + 1);   // its words the draft list lacks
     if (dm_on && claimed) dmtp.note_prompt(ids32, last + 1);
     if (!df_rings(b, e)) return 1;
     df_read_sess = b;

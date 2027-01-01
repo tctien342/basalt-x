@@ -74,6 +74,18 @@ void restored_chat() {
     check(s.draft() == 0 && s.reads() == 205, "a short new message joins them");
 }
 
+void decided() {   // a decision in the slot of a chat: its rows leave no taps, but for the window of its last one
+    Slot s;
+    s.read(3000);
+    s.text.resize(1200);   // it shares the chat's first 1200 positions
+    s.gap(400);
+    check(s.reads() == 0 && s.stale(0) > 0, "a decision's read leaves the ring without its rows, and no draft may read there");
+    s.window(1, 1, true);
+    s.text.resize(1300);   // the slot goes back to the decision's mark, and a chat goes on from there
+    s.read(50);
+    check(s.draft() == 0 && s.reads() == 50, "a chat that goes on from a decision's mark drafts from its own rows alone");
+}
+
 void same_slot() {
     Slot s;
     s.read(6000);
@@ -137,6 +149,7 @@ void random_walk() {
 
 int main() {
     restored_chat();
+    decided();
     same_slot();
     random_walk();
     std::printf("%s\n", failures ? "FAILED" : "all passed");

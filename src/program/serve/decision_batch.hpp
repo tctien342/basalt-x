@@ -48,7 +48,8 @@ struct DecisionLine {
     /// what the answer of the line is kept under
     uint64_t key() const { return seq != 0 ? seq : (handle | (1ull << 63)); }
     int mode = -1;          ///< `qmode=`: 0 quality, 2 performance (-1: the engine's setting)
-    std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec, qmode; equal for one pass
+    int runs = 0;           ///< `runs=N`: fewer repeated runs than the model was made with (ModelSession::runs_made), 0: all
+    std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec, qmode, runs; equal for one pass
     int64_t mark = -1;      ///< `mark=N`: the first N tokens are the system prompt every decision of its arm shares (-1: none)
     std::string lpids;      ///< the `lpids=` value: the label token ids
     bool plain = false;     ///< no control vector (`cvec=1`): the settings a stored root is read with are the ucen flag and the LoRA mask
@@ -106,6 +107,11 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
             if (val != "0" && val != "2") return false;
             out.mode = val == "2" ? 2 : 0;
         }
+        else if (key == "runs") {
+            if (val.size() != 1 || val[0] < '1' || val[0] > '9') return false;
+            out.runs = val[0] - '0';
+        }
+        else if (key == "rscale") return false;   // (a test's factor: no root is read with it)
         else if (key == "packs" || key == "experts" || key == "expkeep") return false;   // knowledge packs, an expert set: the ordinary path reads them
         else if (key == "rope_profile") { if (parse_rope_profile(val) != 0) return false; }   // the slotless pass reads with profile 0 only
         else if (key == "mark") out.mark = std::strtoll(val.c_str(), nullptr, 10);
@@ -124,7 +130,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
     out.seq = seq;
     out.handle = handle;
     out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec + (lweights.empty() ? "" : " lweights=" + lweights) +
-                  (out.mode < 0 ? "" : " qmode=" + std::to_string(out.mode));
+                  (out.mode < 0 ? "" : " qmode=" + std::to_string(out.mode)) + (out.runs == 0 ? "" : " runs=" + std::to_string(out.runs));
     out.ucen = ucen == "1";
     out.lora = (uint32_t) std::strtoul(lora.c_str(), nullptr, 16);
     out.plain = cvec == "1";

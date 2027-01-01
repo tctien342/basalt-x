@@ -5,6 +5,7 @@
 // stage-end test `df_layer + 1 == LE` fired at layer 19 of a split at 20, on packs whose output_hc has no bf16 scratch
 // (null operands into the thin product). The tap is chosen against the layer count only.
 #include "models/qwen4exp/prefill/tap.hpp"
+#include "basalt/models/qwen4exp/prefill/prefill.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -31,6 +32,18 @@ int main() {
     const std::vector<int> last = {19, 39};
     for (int64_t l = 0; l < 40; ++l) CHECK(last_layer_tap_slot(l, 40, last) == (l == 39 ? 1 : -1));
     CHECK(last_layer_tap_slot(39, 40, {}) == -1);
+    // a run whose rows are no chat's (a decision, an EMB text) holds no tap rows, and the chats' are there again after it
+    {
+        basalt::prefill::Prefill p;
+        float rows[4] = {};
+        CHECK(p.dflash2_tap_rows(100) == 0);
+        p.set_dflash2_taps(rows, 1, 64, df);
+        CHECK(p.dflash2_tap_rows(100) == 64 && p.dflash2_tap_rows(10) == 10);
+        p.set_undrafted(true);
+        CHECK(p.dflash2_tap_rows(100) == 0 && p.last_dflash2_taps() == rows);
+        p.set_undrafted(false);
+        CHECK(p.dflash2_tap_rows(100) == 64);
+    }
     // the bf16 scratch: all three or none
     int a = 0;
     CHECK(!output_hc_bf16_scratch(nullptr, nullptr, nullptr));

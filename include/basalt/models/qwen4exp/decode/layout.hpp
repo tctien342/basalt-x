@@ -87,6 +87,8 @@ struct ModelGeometry {
     int run_of(int64_t l) const {
         return runs_made > 0 && l >= run_first && l < run_first + run_len * runs_made ? (int) ((l - run_first) / run_len) : -1;
     }
+    /// What the writes of each run kept are times when `runs` of them run (0 or all: 1).
+    float run_scale(int runs) const { return runs > 0 && runs < runs_made ? (float) runs_made / (float) runs : 1.0f; }
     /// A window or a prompt that computes only the first `kept` runs (0: every layer): whether it leaves layer l out, the layers it computes
     /// after and before l, and how many it leaves out before l.
     bool left_out(int64_t l, int kept) const { return kept > 0 && run_of(l) >= kept; }

@@ -73,6 +73,16 @@ void test_shape() {
               "a decision's mode: quality, performance, or the engine's setting");
         check(own.profile != best.profile && best.profile != fast.profile && own.profile != fast.profile, "a pass has one mode");
     }
+    {
+        DecisionLine all, one, two;
+        check(decision_shape(dec(3, 7), all) && all.runs == 0 && decision_shape(dec(3, 7, " runs=1"), one) && one.runs == 1 &&
+                  decision_shape(dec(3, 7, " runs=2"), two) && two.runs == 2,
+              "fewer repeated runs: the line says how many");
+        check(all.profile != one.profile && one.profile != two.profile && all.profile != two.profile, "a pass has one count of runs");
+        check(!decision_shape(dec(3, 7, " runs=0"), d) && !decision_shape(dec(3, 7, " runs=x"), d) && !decision_shape(dec(3, 7, " runs=12"), d) &&
+                  !decision_shape(dec(3, 7, " runs=1 rscale=2"), d),
+              "a count the request would refuse, or a test's factor: not for the pass");
+    }
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
     check(decision_shape(dec(3, 7, " rope_profile=0"), d) && d.plain, "native RoPE (profile 0): the slotless pass reads it");
     check(!decision_shape(dec(3, 7, " rope_profile=1"), d) && !decision_shape(dec(3, 7, " rope_profile=2"), d) &&
@@ -147,6 +157,9 @@ void test_gather() {
 
     q = {dec(1, 2), dec(2, 3, " ucen=1")};
     check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "another profile (ucen) does not share the pass");
+
+    q = {dec(1, 2), dec(2, 3, " runs=1")};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "nor does one of fewer repeated runs");
 
     env.rows[3] = -1;
     q = {dec(1, 2), dec(2, 3), dec(3, 4)};
