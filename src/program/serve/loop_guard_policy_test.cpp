@@ -120,10 +120,42 @@ void blocks_in_a_call() {
     assert(first(observe, 9000, lines(40)).at == -1 && observe.level == 0);
 }
 
+// In the thinking a passage longer than the detector's periods, token for token the same.
+void passages_in_the_thinking() {
+    const auto passage = [](int period) { return [period](int i) { return Token{2000 + i % period, "word "}; }; };
+    for (const int period : {513, 1961, 4095, 4096}) {
+        Guard guard(2, true, 9, 10);
+        for (int i = 0; i < 700; ++i) assert(guard.committed(50000 + i, "start ", true) == Guard::None);
+        const auto stop = first(guard, 20000, passage(period));
+        assert(stop.action == Guard::Close && guard.period == period && guard.events == 1 && guard.level == 4);
+        assert(stop.at >= 3 * period && stop.at <= 3 * period + 16 && guard.tokens >= 3 * period && guard.tokens <= stop.at);
+        Guard twice(2, true, 9, 10), answer(2, false, 9, 10), longer(2, true, 9, 10);
+        assert(first(twice, 3 * period - 1, passage(period)).at == -1);
+        assert(first(answer, 20000, passage(period)).at == -1);     // people ask for repeats
+        assert(first(longer, 30000, passage(4097)).at == -1);
+    }
+    {   // one with code in it, which the detector skips, and too short for its own limits
+        Guard guard(2, true, 9, 10);
+        const auto stop = first(guard, 9000, [](int i) { const int k = i % 300; return k == 100 ? html : k == 200 ? closed : Token{2000 + k, "x"}; });
+        assert(stop.action == Guard::Close && guard.period == 300 && stop.at <= Guard::think_repeat + 16);
+    }
+    {   // the same passage with one other word in each round is no repeat
+        Guard guard(2, true, 9, 10);
+        assert(first(guard, 20000, [](int i) { return Token{i % 800 == 400 ? 90000 + i : 2000 + i % 800, "word "}; }).at == -1);
+    }
+    {   // closed as soon as there is room for the close; observe: told once
+        Guard guard(2, true, 9, 10), observe(1, true, 9, 10);
+        for (int i = 0; i < 4000; ++i) assert(guard.committed(2000 + i % 600, "word ", false) == Guard::None);
+        assert(guard.committed(2000 + 4000 % 600, "word ", true) == Guard::Close);
+        assert(first(observe, 9000, passage(600)).action == Guard::Observed && first(observe, 9000, passage(600)).at == -1 && observe.level == 0);
+    }
+}
+
 } // namespace
 
 int main() {
     code_blocks();
+    passages_in_the_thinking();
     wanted_repeats();
     blocks_in_a_call();
     Guard thinking(2, true, 9, 10);
@@ -226,5 +258,5 @@ int main() {
     }
     assert(nudged);
 
-    std::cout << "Loop guard policy: 12 fixture groups passed\n";
+    std::cout << "Loop guard policy: 13 fixture groups passed\n";
 }

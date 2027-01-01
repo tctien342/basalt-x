@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -316,11 +317,12 @@ private:
     int count_ = 0;
 };
 
-// A block of up to `longest` tokens written again and again. Follows one period at a time: the distance to the last place
-// of the newest `seed` ids. A repeat inside the block can only mislead it until that breaks off.
+// A block of up to `Longest` tokens (a power of two) written again and again. Follows one period at a time: the distance to
+// the last place of the newest `seed` ids. A repeat inside the block can only mislead it until that breaks off.
+template <int Longest>
 class BlockRepeat {
 public:
-    static constexpr int longest = 512;
+    static constexpr int longest = Longest;
 
     // The period, once it fills `least` tokens and stands there `times` times; else 0.
     int push(std::int32_t id, int least, int times) {
@@ -330,7 +332,7 @@ public:
         if (count_ < seed) return 0;
         std::uint32_t key = 0;
         for (unsigned i = 1; i <= seed; ++i) key = (key ^ static_cast<std::uint32_t>(ids_[(count_ - i) % ring])) * 0x9e3779b1u;
-        auto& place = places_[key >> 22];
+        auto& place = places_[key >> (std::countl_zero(ring) + 1)];
         if (!on) period_ = place != 0 && count_ - place <= longest ? count_ - place : 0;
         place = count_;
         return period_ != 0 && tokens() >= std::max(least, times * static_cast<int>(period_)) ? static_cast<int>(period_) : 0;
@@ -339,9 +341,9 @@ public:
     int tokens() const { return static_cast<int>(run_ + period_); }
 
 private:
-    static constexpr unsigned ring = 1024, seed = 8;
+    static constexpr unsigned ring = 2 * Longest, seed = 8;
     std::array<std::int32_t, ring> ids_{};
-    std::array<unsigned, 1024> places_{};   // by the hash of `seed` ids: the count when they last ended here
+    std::array<unsigned, ring> places_{};   // by the hash of `seed` ids: the count when they last ended here
     unsigned count_ = 0, period_ = 0, run_ = 0;
 };
 
