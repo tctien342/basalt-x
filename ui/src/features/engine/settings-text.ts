@@ -75,11 +75,11 @@ const WORDS: Record<string, SettingText> = {
   "decision-mode": {
     group: "speed", label: "Mode of quick decisions", line: "How a one-word decision is made when its request names no mode.",
     choices: {
-      "0": ["Quality", "Every expert the model picks is used. Missing ones are copied to the card first, which takes seconds."],
-      "2": ["Performance", "Only experts that are on a graphics card right now are used. Much faster, and the same question may get another answer later."],
+      "0": ["Quality", "Every expert the model picks is computed. Those that are on no graphics card are copied there first."],
+      "2": ["Performance", "Between two experts of nearly the same weight the one on a graphics card is taken, and one that is on none is left out where it weighs next to nothing. What is on the cards changes, so the odds may be a little different later."],
     },
-    cost: "No memory. Performance trades some right answers for speed.",
-    when: "Performance suits sorting, filtering and routing. Choose Quality where the same question must get the same answer. A request can ask for either one. It holds for every alias that decides; an alias's own mode is not asked. With an expert list only the experts of the list that are on a card are used.",
+    cost: "No memory. Performance is faster and moves the odds a little.",
+    when: "Performance suits sorting, filtering and routing. Choose Quality where the odds themselves count. A request can ask for either one. It holds for every alias that decides; an alias's own mode is not asked.",
   },
   "decision-alias": {
     group: "speed", label: "Who makes quick decisions", line: "The alias that makes one-word decisions when a request names none. The checks of web pages and of the agent's changes, and thinking on Auto, have a choice of their own under Helper model and jobs.",
@@ -300,7 +300,12 @@ const WORDS: Record<string, SettingText> = {
   "decision-batch": {
     group: "writing", label: "Quick decisions read together", line: "One-word decisions (a pick among given labels) that are read in one pass, without taking a conversation's place.",
     more: "More of them at a time.", less: "They wait for each other. 0 reads them like other requests.",
-    cost: "Graphics memory for each of them.", when: "It follows the decision limit in the server's config.", own: "Off", zero: "Off",
+    cost: "Graphics memory for each of them, only while they are read.", when: "It follows the decision limit in the server's config.", own: "Off", zero: "Off",
+  },
+  "decision-cap": {
+    group: "writing", label: "Longest question read together", line: "The most tokens a quick decision may have to be read in one pass with others. A longer one is read by itself.",
+    more: "Longer questions share a pass.", less: "Less graphics memory while decisions are read.",
+    cost: "Graphics memory, only while decisions are read.", when: "When many questions come at once and most of them are longer than this. The engine takes 64 to 2,048.", own: "256 tokens", unit: "tokens",
   },
 
   /* ---- conversations and memory ---- */

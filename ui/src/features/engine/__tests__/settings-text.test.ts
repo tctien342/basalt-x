@@ -10,7 +10,7 @@ const ROOT = new URL("../../../../../", import.meta.url).pathname
 const read = (p: string) => readFileSync(ROOT + p, "utf8")
 
 /** The start words of the production config (2026-12-26); its live fields are read from the sources below. */
-const STARTED_WITH = ("ple-io ple-row-cache vram-reserve-mib conversation-cache-prefault-mib rope-scaling cpu-node-share q2-cache-gib decision-batch vision gpu gpu-mode " +
+const STARTED_WITH = ("ple-io ple-row-cache vram-reserve-mib conversation-cache-prefault-mib rope-scaling cpu-node-share q2-cache-gib decision-batch decision-cap vision gpu gpu-mode " +
   "lora-lazy grammar spec mtp-window drafter target-k-last-layer-num exp embed-batch embed-cap kv-resident prompt-cache kv-pool-cells kv max-context " +
   "max-running lora-r-cap lora-arena-mib loop-depth").split(" ")
 const SWITCHES = ("window_rows loan_async_any defer_room loan_takeover own_headroom_alone_mib stage_cells split_min ovl_beside ovl_prio park_pool_keep " +

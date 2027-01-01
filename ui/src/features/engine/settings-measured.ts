@@ -57,9 +57,9 @@ export const MEASURED: Record<string, Measured> = {
     more: "One chat: good to 2 points, most in code, none to be seen in prose. Mean KL divergence 0.011, a second run of the full model 0.001; prose is the weakest at about 0.02.",
   },
   "decision-mode": {
-    result: "Performance answers in 0.6 s instead of 4.5 s, with 67.1% instead of 68.2% right", date: "25 Dec", old: older,
-    setup: `${IQ4_SIX}. Time: median of 12 mixed questions, one at a time. Right answers: 368 questions of three public sets.`,
-    more: "592 against 4,473 ms; with 16 at once 0.9 against 0.2 answers a second. 247 against 251 right; both gave the same answer to 81.8%.",
+    result: "Performance answers in 0.5 s instead of 1.2 s and chose the same in 24 of 24 easy questions", date: "2 Jan",
+    setup: "Flash-Next NVFP4-DQ8. 24 questions made for the test, 8 of them one at a time (time: their median), 16 at once.",
+    more: "530 against 1,247 ms; 16 at once were done after 3.1 against 6.6 s. The odds of an answer differed by 1.4 points on average and by 15 at most. Beside four chats 0.4 to 0.9 s against 0.9 to 1.7 s. Harder questions were not compared.",
   },
   "decision-alias": NOT_MEASURED,
   "light-expert-cpu": {
@@ -205,8 +205,9 @@ export const MEASURED: Record<string, Measured> = {
   grammar: NOT_MEASURED,
   "decision-batch": {
     result: "with eight at once, 23.5 decisions a second instead of 8.4 one by one", date: "8 Dec", old: other, setup: "Qwen4-35B, an earlier file of it, at 16 against the engine before. The two runs were hours apart.",
-    more: "One at a time 10.4 against 8.0 a second. For Flash-Next, 16 take 127 MiB of graphics memory (this engine's log).",
+    more: "One at a time 10.4 against 8.0 a second. For Flash-Next, 16 take 84 MiB of graphics memory while they are read (the engine's log of 2 Jan).",
   },
+  "decision-cap": NOT_MEASURED,
 
   /* ---- conversations and memory ---- */
   "conversation-cache-mib": {
