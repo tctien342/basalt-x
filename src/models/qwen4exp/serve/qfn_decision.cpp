@@ -378,12 +378,14 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         int64_t cut;
         ~Rebind() {
             rt.sp.set_decision_moe(false);
+            rt.sp.set_undrafted(false);
             rt.sp.set_segments({}, {});
             rt.sp.set_session(rt.ss);
             rt.sp.set_ucen(rt.ss.ucen);
             rt.sp.set_lora(rt.ss.lora, rt.ss.lora_w.w.data());
             for (auto& st : rt.stages) {
                 st->sp.set_decision_moe(false);
+                st->sp.set_undrafted(false);
                 st->sp.set_segments({}, {});
                 st->sp.set_session(st->ss);
                 st->sp.set_ucen(st->ss.ucen);
@@ -427,6 +429,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         pf.set_ucen(pass_ucen);
         pf.set_lora(pass_lora, pass_lora_w.w.data());
         pf.set_decision_moe(det_moe, reads[0].cards);
+        pf.set_undrafted(true);   // (no chat's rows: nothing for a drafter)
         std::string why;
         if (!pf.segments_ok(why)) { e = "decision pass: " + why; return false; }
         pf.set_segments(rows, std::move(views), std::move(gdn));

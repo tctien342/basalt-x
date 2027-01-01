@@ -93,7 +93,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
     if (l == 1 && LB == 0 && ple_on) copy_ahead(1);
     // ---- the PLE block at layer 1, token by token (its conv reads the previous tokens' rows)
     if (!ple_layer(l)) return false;
-    const bool block_input = owner.df_taps_ != nullptr && !owner.df_hc_mean_;   // what the block drafter's taps read
+    const bool block_input = owner.drafter_taps() != nullptr && !owner.df_hc_mean_;   // what the block drafter's taps read
     for (int half = 0; half < 2; ++half) {
         // ---- the hyper-connection read of this half
         const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
@@ -416,7 +416,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         if (half == 1) adapt_streams(l);
     }
     // the block drafter's hc_mean taps: the chunk's last rows, every write of layer l in their streams
-    for (size_t k = 0; k < owner.df_layers_.size() && owner.df_taps_ != nullptr && owner.df_hc_mean_; ++k)
+    for (size_t k = 0; k < owner.df_layers_.size() && owner.drafter_taps() != nullptr && owner.df_hc_mean_; ++k)
         if (owner.df_layers_[k] == l) {
             const int64_t nt = owner.dflash2_tap_rows(T);
             basalt::kernels::dflash2_tap(m.Rb + (T - nt) * D, nt, (int) HC, (int) N, owner.df_taps_ + k * N, owner.df_ld_,
@@ -425,7 +425,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
     // the block drafter's tap of the last layer: the chunk's final hc read over its last rows (the mix entering the
     // final norm), what the drafter's context rows hold at their positions
     // (the model's last layer, not this stage's: a prompt split's first stage ends at LE < n_layers, #2082)
-    if (owner.df_taps_ != nullptr)
+    if (owner.drafter_taps() != nullptr)
         for (size_t k = 0; k < owner.df_layers_.size(); ++k)
             if ((int) k == last_layer_tap_slot(l, g.n_layers, owner.df_layers_)) {
                 const int64_t nt = owner.dflash2_tap_rows(T);

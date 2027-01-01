@@ -49,7 +49,7 @@ bool Prefill::segments_ok(std::string& why) const {
                            m.region_bytes / ((uint64_t) (3 * basalt::kernels::ple_hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     if (ple_on && !ple_batch) { why = "the PLE block runs token by token here"; return false; }
     // (`on_chunk` of the last stage is the caller's: it reads the final rows of the sequences, never a drafter's)
-    if (embd_rows != nullptr || df_taps_ != nullptr) { why = "block-drafter taps or picture rows are on this stage"; return false; }
+    if (embd_rows != nullptr || drafter_taps() != nullptr) { why = "block-drafter taps or picture rows are on this stage"; return false; }
     return true;
 }
 

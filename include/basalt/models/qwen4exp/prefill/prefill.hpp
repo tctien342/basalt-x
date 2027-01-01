@@ -164,8 +164,11 @@ public:
     void set_dmtp_taps(float* taps, int64_t ld, int64_t rows, std::vector<int> layers) {
         set_dflash2_taps(taps, ld, rows, std::move(layers));
     }
-    /// The rows of a chunk of T the taps hold (its last ones).
-    int64_t dflash2_tap_rows(int64_t T) const { return df_taps_ != nullptr ? std::min(T, df_rows_) : 0; }
+    /// The next runs read no chat's rows (a decision, an EMB text: nothing is ever drafted after them): they copy no taps, and the
+    /// taps stay bound for the chats' runs.
+    void set_undrafted(bool on) { undrafted_ = on; }
+    /// The rows of a chunk of T the taps hold (its last ones); 0 for an undrafted run.
+    int64_t dflash2_tap_rows(int64_t T) const { return drafter_taps() != nullptr ? std::min(T, df_rows_) : 0; }
     /// Points the prompt path at another session's state (a view of `ss` with a batch slot's state fields) for the
     /// next runs; the buffers and the layer range stay.
     void set_session(core::SessionState& ss);
@@ -311,7 +314,8 @@ public:
     /// For the runs until the next call (ascending positions; empty: none, the runs are the ones without taps).
     void set_state_taps(std::vector<StateTap> taps) { taps_ = std::move(taps); }
     /// Whether this stage's buffers and the bound session can read several sequences (`why` says what not): states whole in VRAM
-    /// (not a split session over shared host pages), and the batched PLE block when the PLE runs here.
+    /// (not a split session over shared host pages), the batched PLE block when the PLE runs here, and no picture rows or taps of the
+    /// block drafter (they hold one chat's last rows; an undrafted run has none).
     bool segments_ok(std::string& why) const;
 
     const PrefillStats& stats() const { return stats_; }
@@ -436,6 +440,8 @@ private:
     int64_t head_chunk_ = 0;
     int64_t stage_want_ = 0;    // the cells the next layout stages (<= 0: all), and what the carve gave: stage_cells_
     int64_t stage_cells_ = 0;
+    float* drafter_taps() const { return undrafted_ ? nullptr : df_taps_; }   ///< where the run's taps go, null: none
+    bool undrafted_ = false;     ///< set_undrafted
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     std::vector<float*> df_taps_ring_;
     size_t df_tap_slot_ = 0;
