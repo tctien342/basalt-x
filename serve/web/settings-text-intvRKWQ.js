@@ -1,0 +1,1 @@
+export{r as SETTING_TEXT}from"./settings-text-BkgcU-1f.js";
