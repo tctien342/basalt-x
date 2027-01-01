@@ -12,7 +12,7 @@ import { SideBySide } from "./SideBySide"
 import { errorText, keepBounds, type Defaults } from "./domain"
 
 /** The settings that trade exactness for speed (serve/alias_check.py, `ORIGINAL`). */
-const SPEED = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode"]
+const SPEED = ["quality_mode", "expert_mode", "expert_reads", "adaptive_k", "expert_prior", "missed_q2", "prompt_mode"]
 export const speedOf = (d: Defaults): Defaults => Object.fromEntries(SPEED.filter((k) => d[k] !== undefined).map((k) => [k, d[k]]))
 const same = (a: Defaults, b: Defaults) => JSON.stringify(speedOf(a)) === JSON.stringify(speedOf(b))
 

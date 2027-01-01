@@ -250,7 +250,7 @@ class Warm:
             call.svc = self.svc
             self.svc.request_ctx.background = call
             try:
-                for last in self.svc.run(ids, True, [], 1, {"temperature": 0.0, "quality_mode": "quality", "prompt_mode": "quality", **pin}, self.cancel):
+                for last in self.svc.run(ids, True, [], 1, {"temperature": 0.0, "quality_mode": "quality", "expert_prior": "off", "prompt_mode": "quality", **pin}, self.cancel):
                     pass
             finally:
                 del self.svc.request_ctx.background

@@ -5,7 +5,7 @@
                                     the next token would be another,
                                     `asked` (the settings it was measured for), `quick` (`alias` alone, against the original of
                                     `original_at`) and `outdated`}}
-    POST /v1/alias-check           {alias, settings: {quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode; absent = not set}, quick: true for the quick test} -> the same;
+    POST /v1/alias-check           {alias, settings: {quality_mode, expert_mode, expert_reads, adaptive_k, expert_prior, missed_q2, prompt_mode; absent = not set}, quick: true for the quick test} -> the same;
                                     409 while one runs, 503 without an engine
     POST /v1/alias-check/cancel    {} -> the same"""
 from __future__ import annotations

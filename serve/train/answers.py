@@ -20,7 +20,7 @@ from serve.train.store import iter_lines, read_lines, write_lines
 ASKED, HELD = 200, 30       # prompts that are answered at most, those of the held-back rows among them; rows held back
 AT_ONCE = 5                 # at night, of the engine's six places
 EFFORT = "medium"
-WHOLE = {"expert_mode": "full", "adaptive_k": 0, "missed_q2": "off"}       # the whole model, whatever the alias has by default
+WHOLE = {"expert_mode": "full", "adaptive_k": 0, "expert_prior": "off", "missed_q2": "off"}       # the whole model, whatever the alias has by default
 LEAST_TOKENS, ROOM = 256, 64        # an answer with less room is not asked for; what the chat's own marks take
 TRIES = 3
 ROWS, FILE = {"train": "rows.jsonl", "eval": "rows-eval.jsonl"}, "answers.jsonl"

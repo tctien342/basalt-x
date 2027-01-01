@@ -12,7 +12,7 @@ import { streamReply, type Figures } from "./stream"
 import { differences, type Piece } from "./words"
 
 /** Every speed setting off: the full model (serve/alias_check.py, `ORIGINAL`). */
-const FULL: Defaults = { quality_mode: "quality", expert_mode: "full", expert_reads: "full", adaptive_k: 0, missed_q2: "off", prompt_mode: "quality" }
+const FULL: Defaults = { quality_mode: "quality", expert_mode: "full", expert_reads: "full", adaptive_k: 0, expert_prior: "off", missed_q2: "off", prompt_mode: "quality" }
 /** A form's settings with what they leave out, so that the saved alias's do not step in. An unset quality mode follows the engine. */
 export function asked(speed: Defaults): Defaults {
   const { quality_mode: _, ...off } = FULL

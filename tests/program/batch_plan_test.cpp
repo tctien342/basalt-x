@@ -851,6 +851,10 @@ int run_batch_plan_test() {
         check(q.rows(false, false, false) == 2, "... and the text after it runs in the mode again");
         q.read(open, 6);
         check(q.rows(false, false, false) == 0, "a prompt that ends inside a call goes on in quality");
+        QualityRows held{2, 50, 51};
+        held.prior = 3;
+        check(held.rows(false, false, false) == (2 | 3 << 2) && held.rows(true, false, false) == 0 && held.rows(false, true, false) == 0 && held.rows(false, false, true) == 0, "a route prior goes with the mode and rests where it does");
+        check(held.written() == 2 && QualityRows{.prior = 1}.written() == 2 && QualityRows{}.written() == 0, "... and its cells are as far from the model as performance's");
         QualityRows none{2};
         none.read(open, 6);
         none.wrote(-1);

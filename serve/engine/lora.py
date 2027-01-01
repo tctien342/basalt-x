@@ -35,7 +35,7 @@ import numpy as np
 from serve.engine.errors import AdapterNoRoom
 from serve import chat_templates, context_size, expert_modes, thinking_modes, thinking_templates
 from serve.mini_batch import MOST_BATCHES
-from serve.engine.flags import MISSED_Q2, PROMPT_MODES, QUALITY_MODES
+from serve.engine.flags import EXPERT_PRIOR, MISSED_Q2, PROMPT_MODES, QUALITY_MODES
 
 FORMAT_VERSION = 1
 FORMAT_VERSION_EXPERTS = 2      # a file with routed-expert modules (kinds 14/15: serve/engine/lora_experts.py)
@@ -110,8 +110,8 @@ class Plan:
 
 def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     """An alias's `defaults`: sampling numbers, `reasoning_effort` (none = thinking off) and `quality_mode`, as sorted pairs."""
-    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "missed_q2", "prompt_mode", "thinking_template", "chat_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard"}:
-        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, missed_q2, prompt_mode, thinking_template, chat_template, thinking_switch, thinking_modes, auto_thinking, max_tool_calls, context and loop_guard")
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort", "quality_mode", "expert_mode", "expert_reads", "adaptive_k", "expert_prior", "missed_q2", "prompt_mode", "thinking_template", "chat_template", "thinking_switch", "thinking_modes", "auto_thinking", "max_tool_calls", "context", "loop_guard"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)}, reasoning_effort, quality_mode, expert_mode, expert_reads, adaptive_k, expert_prior, missed_q2, prompt_mode, thinking_template, chat_template, thinking_switch, thinking_modes, auto_thinking, max_tool_calls, context and loop_guard")
     for k, v in spec.items():
         if k == "reasoning_effort":
             if v not in ALIAS_EFFORT:
@@ -135,6 +135,9 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif k == "missed_q2":
             if not isinstance(v, str) or v not in MISSED_Q2:
                 raise AdapterError(f"aliases.{name}.defaults.missed_q2: one of {', '.join(MISSED_Q2)}")
+        elif k == "expert_prior":
+            if not isinstance(v, str) or v not in EXPERT_PRIOR:
+                raise AdapterError(f"aliases.{name}.defaults.expert_prior: one of {', '.join(EXPERT_PRIOR)}")
         elif k == "prompt_mode":
             if v not in PROMPT_MODES:
                 raise AdapterError(f"aliases.{name}.defaults.prompt_mode: one of {', '.join(PROMPT_MODES)}")

@@ -910,6 +910,7 @@ export interface ChatCompletionRequest {
   temperature?: number
   reasoning_effort?: string
   quality_mode?: string
+  expert_prior?: string
   max_tokens?: number
   [key: string]: unknown
 }

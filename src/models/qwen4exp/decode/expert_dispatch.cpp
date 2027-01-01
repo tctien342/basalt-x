@@ -178,9 +178,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     if ((int64_t) d.fetch_groups.size() <= d.layers) d.fetch_groups.resize((size_t) d.layers + 1, 0);
     d.fetch_groups[(size_t) d.layers] = 0;
     const auto c0 = std::chrono::steady_clock::now();
+    const int32_t* const wish = d.plan != nullptr ? d.plan->ext_wish : nullptr;
     if (!d.usage.empty())
         for (int64_t i = 0; i < n_tok * k; ++i) {
-            const int32_t e = ids[i] < -1 ? basalt::kernels::route_left_out(ids[i]) : ids[i];   // one a lossy row left out counts too
+            int32_t e = ids[i] < -1 ? basalt::kernels::route_left_out(ids[i]) : ids[i];   // one a lossy row left out counts too
+            if (e >= 0 && wish != nullptr && d.plan->prior_rows[i / k] != 0 && wish[i] >= 0) e = wish[i];   // ... and what the router wanted, not what stands for it
             if (e >= 0 && e < d.n_expert) d.usage[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] += d.usage_weight;
         }
     if (!d.heat_counts.empty())   // --exp heat_only

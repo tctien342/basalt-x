@@ -794,8 +794,9 @@ bool Session::mode_refused() const { return e_.ver.mode_refused(e_.stage_state(0
 bool Session::has_quality_modes() const { return e_.ver.has_modes(); }
 
 void Session::set_quality_mode(int mode) {
-    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).quality = (uint8_t) mode;
-    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].quality = (uint8_t) mode;
+    const auto take = [mode](basalt::core::SessionState& s) { s.quality = (uint8_t) (mode & 3); s.prior = (uint8_t) (mode >> 2); };   // (QualityRows::rows)
+    for (size_t k = 0; k <= e_.stages.size(); ++k) take(e_.stage_state(k, b_));
+    if ((size_t) b_ < e_.rviews.size()) take(e_.rviews[(size_t) b_]);
     e_.loop_flags(b_);
 }
 

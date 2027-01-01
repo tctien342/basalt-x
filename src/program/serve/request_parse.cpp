@@ -213,6 +213,7 @@ Flow Request::parse() {
             else if (key == "loop_phase") req_loop_phase = std::atoi(tok.c_str() + eq + 1);
             else if (key == "loop_close") req_loop_close = std::atoi(tok.c_str() + eq + 1);
             else if (key == "qmode") { const int m = std::atoi(tok.c_str() + eq + 1); quality.mode = m < 0 ? 3 : m; }   // (3: refused below)
+            else if (key == "prior") quality.prior = std::atoi(tok.c_str() + eq + 1);
             else if (key == "qcall") std::sscanf(tok.c_str() + eq + 1, "%d,%d", &quality.call_open, &quality.call_close);
             else if (key == "think_wide") req_think_wide = std::atoi(tok.c_str() + eq + 1);
             else if (key == "think_hold") {
@@ -290,13 +291,14 @@ Flow Request::parse() {
             bad = "dyna_lo/dyna_hi, sm_f: the dynamic temperature needs top_k 1..64";
     }
     else if (quality.mode > 2) bad = "qmode: 0..2";
+    else if (quality.prior < 0 || quality.prior > 3) bad = "prior: 0..3";
     else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
     else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
     if (bad != nullptr) {
         std::printf("ERR sampling %s\n", bad);
         return Flow::next;
     }
-    if (!runtime_.slot_session(0).has_quality_modes()) quality.mode = 0;   // the model has one mode: its cells are all the same
+    if (!runtime_.slot_session(0).has_quality_modes()) quality.mode = quality.prior = 0;   // the model has one mode: its cells are all the same
     else if (quality.mode < 0) quality.mode = req_ppl >= 0 || req_score >= 0 ? 0 : lpids_given && req_wread == 0 ? runtime_.default_dmode : runtime_.default_qmode;   // (a scored text is a check: in quality unless it asks)
     if (req_wread < 0) {
         std::printf("ERR sampling wread: 0 or 1\n");

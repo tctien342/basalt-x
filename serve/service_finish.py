@@ -28,7 +28,7 @@ class ServiceFinish:
                       max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
                       api="anthropic" if path == "/v1/messages" else "openai",
                       model=self.request_model, reasoning_effort=prepared.get("reasoning_effort"),
-                      quality_mode=prepared.get("quality_mode"), expert_mode=prepared.get("expert_mode"), adaptive_k=prepared.get("adaptive_k"), loras=loras, thinking_template=None, background=getattr(getattr(self.request_ctx, "background", None), "what", None),
+                      quality_mode=prepared.get("quality_mode"), expert_mode=prepared.get("expert_mode"), adaptive_k=prepared.get("adaptive_k"), expert_prior=prepared.get("expert_prior"), loras=loras, thinking_template=None, background=getattr(getattr(self.request_ctx, "background", None), "what", None),
                       vision_route=prepared.get("vision_route"), vision_encode_ms=prepared.get("vision_encode_ms"))
             if par:
                 self.live_reqs[id(st)] = (st, rate)
@@ -145,7 +145,7 @@ class ServiceFinish:
             "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
             "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
             "model": st.get("model"), "n_ctx": st.get("n_ctx"),
-            "reasoning_effort": st.get("reasoning_effort"), "quality_mode": st.get("quality_mode"), "expert_mode": st.get("expert_mode"), "adaptive_k": st.get("adaptive_k"),
+            "reasoning_effort": st.get("reasoning_effort"), "quality_mode": st.get("quality_mode"), "expert_mode": st.get("expert_mode"), "adaptive_k": st.get("adaptive_k"), "expert_prior": st.get("expert_prior"),
             "missed_q2": st.get("missed_q2"), "prompt_mode": st.get("prompt_mode"), "loop": st.get("loop"), "left_out": expert_modes.left_out((info := getattr(self.engine, "info", None) or {}).get("left_slot%s" % self._slot_of(st))),
             "experts": expert_modes.shown(st.get("expert_mode"), st.get("adaptive_k"), info.get("experts_slot%s" % self._slot_of(st))), "thinking_template": st.get("thinking_template"),
             "thinking_mode": ran.row() if (ran := st.get("ran")) is not None else None,

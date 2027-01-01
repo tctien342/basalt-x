@@ -42,6 +42,7 @@ struct DecMoe {
     // record (kDmDiagWords); the peer's rows
     basalt::kernels::DmRing* h_ring = nullptr; basalt::kernels::DmRing* m_ring = nullptr;
     float* h_x = nullptr; float* m_x = nullptr;
+    int32_t* h_wish = nullptr; int32_t* m_wish = nullptr;   ///< per ring kDmCap: route_swap's `wish`, of the rows with a route prior
     float* h_pw = nullptr; float* m_pw = nullptr;   ///< per ring kDmCap: the picks' weights, for the Q2_0 copies (null without them)
     uint8_t* h_xq = nullptr; uint8_t* m_xq = nullptr;
     uint8_t* h_xh = nullptr; uint8_t* m_xh = nullptr;   ///< the peers' f16 rows when they run the tensor-core experts (ptile)

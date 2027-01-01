@@ -25,7 +25,7 @@ class Config(unittest.TestCase):
 
     def test_malformed_defaults_are_refused(self):
         for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, {"quality_mode": "fast"}, {"quality_mode": "balance"},
-                    {"missed_q2": "some"}, {"missed_q2": True}, {"missed_q2": ["all"]}, {"prompt_mode": "fast"}, {"prompt_mode": True}, [1]):
+                    {"expert_prior": "some"}, {"expert_prior": 1}, {"missed_q2": "some"}, {"missed_q2": True}, {"missed_q2": ["all"]}, {"prompt_mode": "fast"}, {"prompt_mode": True}, [1]):
             with self.assertRaises(lora.AdapterError, msg=bad):
                 lora.parse_plan({}, {"q": {"adapters": [], "defaults": bad}})
 
@@ -70,6 +70,17 @@ class Request(unittest.TestCase):
         svc.engine_settings.stored["quality-mode"] = 2
         self.assertEqual(mode({}), "performance")
         self.assertNotIn("qmode", svc.engine.sampling_keys(svc.with_defaults({})))      # the engine applies its own setting
+
+    def test_expert_prior_is_the_requests_then_the_aliass(self):
+        svc = self.service()
+        svc.lora_plan = lora.parse_plan({}, {"q": [], "q-near": {"adapters": [], "defaults": {"expert_prior": "medium"}}})
+        wire = lambda req: svc.engine.sampling_keys(svc.with_defaults(req))
+        svc.request_ctx.model = "q-near"
+        self.assertIn(" prior=2", wire({}))
+        self.assertIn(" prior=3", wire({"expert_prior": "strong"}))
+        self.assertNotIn("prior", wire({"expert_prior": "off"}))
+        svc.request_ctx.model = "q"
+        self.assertNotIn("prior", wire({}))
 
     def test_expert_reads_is_the_requests_then_the_aliass(self):
         svc = self.service()

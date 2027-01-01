@@ -28,6 +28,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/native_gr_postops.cu
   src/models/qwen4exp/kernels/native_router.cu
   src/models/qwen4exp/kernels/route_mode.cu
+  src/models/qwen4exp/kernels/route_swap.cu
   src/models/qwen4exp/kernels/expert_set.cu
   src/models/qwen4exp/kernels/route_trim.cu
   src/models/qwen4exp/kernels/native_gdn_preprocess.cu

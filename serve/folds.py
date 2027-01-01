@@ -243,7 +243,7 @@ class Folds:
                 work.leave()
 
     def _warm(self, job: Job, messages: list) -> None:
-        plain = {"temperature": 0.0, "quality_mode": "quality", "prompt_mode": "quality"}      # as serve/warm.py
+        plain = {"temperature": 0.0, "quality_mode": "quality", "expert_prior": "off", "prompt_mode": "quality"}      # as serve/warm.py
         try:
             self._beside(job, lambda call, tick: self._run(job.asked, lambda: job.asked.next(messages), 1, plain, call, tick, keep=True))
         except TimeoutError as exc:                                 # the next request reads it itself

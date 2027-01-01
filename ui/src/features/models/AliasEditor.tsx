@@ -27,7 +27,7 @@ import { withEdits, type PackEdits, type PacksData } from "@/features/knowledge/
 import { isByKnowledge, isOn, type Tool } from "@/features/tools/domain"
 import { AliasKnowledge } from "./AliasKnowledge"
 import { changedCount, changedTools, toolsOf, ToolsSection, withTools } from "./AliasTools"
-import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, QualityArt, SwitchArt, SkillsArt, ToolsArt } from "./Art"
+import { AdaptersArt, Explained, ExpertsArt, SpreadArt, InstructionsArt, LoopArt, MissedArt, NotesArt, PriorArt, QualityArt, SwitchArt, SkillsArt, ToolsArt } from "./Art"
 import { AutoDialog } from "./AutoAlias"
 import { LoopGuard } from "./LoopGuard"
 import { measuredLine, type Optimisation } from "./measured"
@@ -38,9 +38,9 @@ import { contextOf, ownContext, sizeName, withContext } from "./context"
 import { ContextSize } from "./ContextSize"
 import {
   aliasLooks, changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, LOOP_GUARD, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
-  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, withDraft, type Adapter, type AliasesData, type AliasRow, type Draft, type LoopGuardMode, type MissedQ2, type Section, type Skill,
+  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, withDraft, type Adapter, type AliasesData, type AliasRow, type Draft, type LoopGuardMode, type MissedQ2, type Prior, type Section, type Skill,
 } from "./domain"
-import { AdaptiveK, ExpertMode, MissedExperts, PromptMode, countRange, expertCount } from "./ExpertMode"
+import { AdaptiveK, ExpertMode, ExpertPrior, MissedExperts, PromptMode, countRange, expertCount } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -226,7 +226,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   }
   const [params] = useSearchParams(), knows = data.aliases.some((a) => a.knowledge !== undefined), [chosen, setPart] = useState<PartId>(params.get("part") === "knowledge" ? "knowledge" : "basics"), part = chosen === "knowledge" && !knows ? "basics" : chosen
   const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = expertCount(draft.defaults.adaptive_k), [fewest, most] = countRange(adaptiveK)
-  const context = contextOf(draft.defaults), missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2
+  const context = contextOf(draft.defaults), missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2, prior = String(draft.defaults.expert_prior ?? "off") as Prior
   const count = (n: number) => (n ? int(n) : undefined)
   // in the head and in the form: the saved one, or the one just picked
   const named = withDraft(data, draft), look = lookOf(looksOf(named), draft.name.trim())
@@ -390,6 +390,18 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   )}
                 </Field>
                   {measured(draft.defaults.quality_mode === "performance" ? "performance" : "")}
+                </div>
+              ) : null}
+              {data.modes ? (
+                <div className="grid gap-3">
+                  <Explained art={<PriorArt swapped={{ off: 0, light: 1, medium: 2, strong: 4 }[prior]} />}>
+                    {prior === "off" ? "A word's ten experts are the ones that weigh most. Those that no graphics card holds are computed by the CPU, and the reply waits for it." : "Where the CPU would compute an expert, one on a graphics card that weighs nearly as much answers instead. A word still hears ten."} It rests at max thinking, in tool calls and JSON and in a looped reply. Beside Faster it has next to nothing to do: Faster leaves those experts out already.
+                  </Explained>
+                  <ExpertPrior value={prior} onChange={(v) => {
+                    const { expert_prior: _, ...rest } = draft.defaults
+                    set({ defaults: v === "off" ? rest : { ...rest, expert_prior: v } })
+                  }} />
+                  {measured(prior === "off" ? "" : `prior-${prior}`)}
                 </div>
               ) : null}
               {data.loop_guard ? <LoopGuard value={draft.defaults.loop_guard as LoopGuardMode | undefined} engine={data.loop_guard} onChange={(mode) => {

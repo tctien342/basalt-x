@@ -3,7 +3,7 @@ import { cn } from "cn"
 import { Field, Switch } from "@/components/ui/fields"
 import { Select } from "@/components/ui/select"
 import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack } from "./measured"
-import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2 } from "./domain"
+import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2, type Prior } from "./domain"
 
 const STEPS = Array.from({ length: 13 }, (_, i) => 128 + 32 * i)
 
@@ -114,6 +114,20 @@ export function MissedExperts({ value, there, onChange }: { value: MissedQ2; the
         { value: "off", title: "Off", about: "Every expert is computed as the model pack stores it." },
         { value: "drafts", title: "Drafted tokens only", about: "Tokens the drafter guessed may use the 2-bit copy of an expert that weighs little. The token that is certain never does." },
         { value: "all", title: "All tokens", about: "Every token may. The furthest from the full model." },
+      ]} />}
+    </Field>
+  )
+}
+
+/** How far an expert on a card is preferred to one of nearly the same weight that the CPU would compute (`expert_prior`). */
+export function ExpertPrior({ value, onChange }: { value: Prior; onChange(v: Prior): void }) {
+  return (
+    <Field label="Prefer experts on the cards" hint="For requests that do not say.">
+      {(c) => <Select {...c} className="w-full" value={value} onChange={(v) => onChange(v as Prior)} options={[
+        { value: "off", title: "Off", about: "Every word gets the ten experts that weigh most, wherever they lie." },
+        { value: "light", title: "Light", about: "An expert on a card steps in for one that weighs up to 1.3 times as much." },
+        { value: "medium", title: "Medium", about: "For one that weighs up to 1.6 times as much." },
+        { value: "strong", title: "Strong", about: "For one that weighs up to 2.7 times as much. The furthest from the full model." },
       ]} />}
     </Field>
   )

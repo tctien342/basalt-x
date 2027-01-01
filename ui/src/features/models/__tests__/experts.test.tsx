@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, mock, test } from "bun:test"
 import { keepBounds, modeRow, type ExpertModeRow } from "../domain"
-import { AdaptiveK, ExpertMode, MissedExperts, PromptMode } from "../ExpertMode"
+import { AdaptiveK, ExpertMode, ExpertPrior, MissedExperts, PromptMode } from "../ExpertMode"
 
 const row = (id: string, name: string): ExpertModeRow => ({ id, name, about: `${name}.`, source: "", kept: 1, of: 2, fewest: 1, most: 2 })
 const modes = [row("auto-128-512", "Moving"), row("auto-256", "Auto 256"), row("code", "Code")]
@@ -86,4 +86,13 @@ test("reading short prompts: quality or performance, and quality only on an engi
   rerender(<PromptMode performance={false} there={false} onChange={set} />)
   expect(control().disabled).toBe(true)
   expect(screen.getByText(/started without 2-bit copies/)).toBeTruthy()
+})
+
+test("experts on the cards: four strengths", () => {
+  const set = mock()
+  render(<ExpertPrior value="off" onChange={set} />)
+  fireEvent.click(screen.getByLabelText("Prefer experts on the cards"))
+  expect(screen.getAllByRole("option").map((o) => o.getAttribute("data-option"))).toEqual(["off", "light", "medium", "strong"])
+  fireEvent.click(screen.getByRole("option", { name: /Medium/ }))
+  expect(set).toHaveBeenCalledWith("medium")
 })

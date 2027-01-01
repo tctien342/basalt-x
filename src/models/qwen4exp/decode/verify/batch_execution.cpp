@@ -69,6 +69,8 @@ bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R,
         bool any_trim = false;
         for (int s = 0; s < S; ++s) any_trim = any_trim || basalt::kernels::trim_word(0, slots_[(size_t) fs[s]]->adapt, 0) != 0;
         pick_trim_window(R, any_trim && pc == nullptr, true);
+        prior_win_ = false;
+        for (int s = 0; s < S; ++s) prior_win_ = prior_win_ || (slots_[(size_t) fs[s]]->prior != 0 && pc == nullptr && can_pick(R, true));
         set_win_ = false;
         for (int s = 0; s < S; ++s) set_win_ = set_win_ || slots_[(size_t) fs[s]]->experts != 0;
         for (int s = 0; s < S; ++s) note_left_out(*slots_[(size_t) fs[s]], false, pc != nullptr);
@@ -177,6 +179,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide || basalt::kernels::trim_ceiling(sf.adapt) > kTrimOwn;
             trim_rows_h_[t] = trim_word(fs[sg], sf.adapt, sf.quality);
             mode_rows_h_[t] = route_mode_word(fs[sg], sf.quality, sf.adapt);
+            prior_rows_h_[t] = sf.prior;
             q2_rows_[(size_t) t] = pc != nullptr ? 0 : sf.copies_of(j > 0, false);
             set_rows_h_[t] = sf.experts;
             if (adapted_) h_ad_[t] = adapter_of(slots[sg]);
@@ -214,6 +217,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         if (wide_rows_h_) wide_rows_h_[t] = 0;
         trim_rows_h_[t] = 0;
         mode_rows_h_[t] = 0;
+        prior_rows_h_[t] = 0;
         q2_rows_[(size_t) t] = 0;
         set_rows_h_[t] = 0;
         if (adapted_) h_ad_[t] = -1;
@@ -476,12 +480,15 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             const basalt::kernels::DmRing& Rg = dm_->h_ring[k];
             sink_.ext_kind = Rg.kind;
             sink_.ext_w = dm_->h_pw != nullptr ? dm_->h_pw + (size_t) k * kDmCap : nullptr;
+            sink_.ext_wish = prior_win_ ? dm_->h_wish + (size_t) k * kDmCap : nullptr;
+            sink_.prior_rows = prior_rows_h_;
             sink_.q2_rows = q2_rows_.data();
             sink_.ext_words = dm_->h_cw;
             sink_.ext_ring = want;
             if (pool != nullptr) pool(user, dm_->h_x + (size_t) k * dm_->x_stride, Rg.ids, R, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
             sink_.ext_w = nullptr;
+            sink_.ext_wish = nullptr;
             sink_.ext_words = nullptr;
         } else if (pool != nullptr) pool(user, h_x_, h_ids_, R, layer_k(l), h_ymiss_, l);
         note_pool_k(l);

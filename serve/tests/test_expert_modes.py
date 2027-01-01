@@ -69,7 +69,7 @@ class ExpertModes(unittest.TestCase):
             lora.alias_defaults("a", {"adaptive_k": 9})
         self.assertEqual(flags.experts_key({"_experts": "keep256:128:512", "adaptive_k": 14}), " expkeep=256:128:512 adaptk=14")
         self.assertEqual(flags.experts_key({"adaptive_k": 0}), "")
-        self.assertEqual([expert_modes.left_out(b) for b in (None, "0", "1", "6", "16")], [[], [], ["adaptive_k"], ["quality_mode", "wide"], ["missed_q2"]])      # the engine's left_slot
+        self.assertEqual([expert_modes.left_out(b) for b in (None, "0", "1", "6", "16", "32")], [[], [], ["adaptive_k"], ["quality_mode", "wide"], ["missed_q2"], ["expert_prior"]])      # the engine's left_slot
         self.assertEqual([flags.experts_key({"adaptive_k": k}) for k in ("fast", "faster")], [" adaptk=42", " adaptk=74"])
         self.assertEqual(lora.alias_defaults("a", {"adaptive_k": "fast"}), (("adaptive_k", "fast"),))
 
@@ -105,6 +105,14 @@ class ExpertModes(unittest.TestCase):
         for bad in ("some", "", 1, True, ["all"]):
             with self.assertRaisesRegex(ValueError, "^missed_q2: "):
                 config.checked_sampling({"missed_q2": bad})
+
+    def test_expert_prior_in_a_request(self):
+        self.assertEqual([flags.experts_key({"expert_prior": v}) for v in (None, "off", "light", "medium", "strong")], ["", "", " prior=1", " prior=2", " prior=3"])
+        for good in (None, *flags.EXPERT_PRIOR):
+            config.checked_sampling({"expert_prior": good})
+        for bad in ("some", 1, True, ["light"]):
+            with self.assertRaisesRegex(ValueError, "^expert_prior: "):
+                config.checked_sampling({"expert_prior": bad})
 
     def test_prompt_mode_in_a_request(self):
         for good in (None, "quality", "performance"):

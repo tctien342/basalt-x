@@ -540,6 +540,7 @@ def _left_out(defaults: dict, looped: bool, routed: list[str]) -> list[str]:
                                       ("Performance for short prompts", defaults.get("prompt_mode") == "performance")) if on]
     if looped:
         fast = [t for t, on in (("fewer or more experts for each word", bool(defaults.get("adaptive_k"))),
+                                ("the preference for experts on a card", defaults.get("expert_prior") not in (None, "off")),
                                 ("the performance quality mode", defaults.get("quality_mode") not in (None, "quality"))) if on]
         if fast + copies:
             out.append(f"looped: a reply that loops runs without {', '.join(fast + copies)}; every other reply uses all of it")

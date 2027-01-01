@@ -54,8 +54,10 @@ struct SessionState {
     uint8_t adapt = 0;
     /// The request's quality mode: 0 the model's own routing, 1 balance, 2 performance (kernels/route_mode.hpp).
     uint8_t quality = 0;
+    /// Route prior: how much an expert at hand gains on its router logit, a strength 1 to 3 (kernels/route_swap.hpp); 0: nothing.
+    uint8_t prior = 0;
     /// What the last window did not do of what the slot asks (Verifier::note_left_out).
-    static constexpr uint8_t kLeftAdapt = 1, kLeftMode = 2, kLeftWide = 4, kLeftCopies = 16;
+    static constexpr uint8_t kLeftAdapt = 1, kLeftMode = 2, kLeftWide = 4, kLeftCopies = 16, kLeftPrior = 32;
     uint8_t left_out = 0;
     /// `left_out` of a window that does (or not) adaptive K, quality modes and the wide count (`can_widen`: this stage has layers for it).
     /// `light`: adaptive K's faster, which goes with the modes. `no_copies`: the reply asks for Q2_0 copies and the window uses none.
@@ -147,6 +149,7 @@ struct SessionState {
         wide = r.wide;
         adapt = r.adapt;
         quality = r.quality;
+        prior = r.prior;
         q2miss = r.q2miss;
         q2alone = r.q2alone;
         experts = r.experts;

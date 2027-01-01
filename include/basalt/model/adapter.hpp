@@ -872,7 +872,7 @@ public:
     virtual int wide_rows_cap() const { return 0; }
     /// Its following decode rows take the wide count (true) or the model's own (false).
     virtual void set_think_wide(bool) {}
-    /// Its following decode rows run in this quality mode (request key qmode: 0 quality, 1 balance, 2 performance); a model without modes ignores it.
+    /// Its following decode rows run in this quality mode (request key qmode: 0 quality, 1 balance, 2 performance), plus 4 x the strength of its route prior (key prior: 0 to 3); a model without modes ignores it.
     virtual void set_quality_mode(int) {}
     virtual bool has_quality_modes() const { return false; }
     /// Whether this session could back `positions` positions from its shared KV pool once `freed` (another session of the

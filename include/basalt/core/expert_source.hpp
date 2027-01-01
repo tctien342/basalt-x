@@ -243,6 +243,9 @@ struct GpuPlanSink {
     /// ... with each entry's weight, and per row whether its misses may come from a Q2_0 copy (Q2Experts): 0 no, 1 the light ones, 2 all (a short
     /// prompt's rows in performance mode). ext_w null: none may.
     const float* ext_w = nullptr;
+    /// ... and, in the rows whose `prior_rows` is not 0, the router's own pick that the entry stands for (kernels/route_swap.hpp), -1: the entry is it. Null: no such row.
+    const int32_t* ext_wish = nullptr;
+    const uint8_t* prior_rows = nullptr;
     const uint8_t* q2_rows = nullptr;
     /// ... and where a finished CPU row is announced (ExpertPool::announce_rows): ext_ring in word j of token t's kExtWordStride. Null: only
     /// the layer's flag after the call.

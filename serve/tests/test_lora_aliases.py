@@ -519,12 +519,12 @@ class Weights(Base):
 
     def test_settings_that_an_alias_cannot_follow_are_said(self):
         from serve.engine.lora_library import _left_out
-        fast = {"adaptive_k": "faster", "quality_mode": "performance", "missed_q2": "all", "prompt_mode": "performance"}
+        fast = {"adaptive_k": "faster", "expert_prior": "light", "quality_mode": "performance", "missed_q2": "all", "prompt_mode": "performance"}
         self.assertEqual(_left_out(fast, False, []), [])                        # an adapter that leaves the experts alone runs with all of it
         self.assertEqual(_left_out({"missed_q2": "off", "quality_mode": "quality", "adaptive_k": 0}, True, ["x"]), [])
         self.assertEqual(_left_out({"adaptive_k": 16, "quality_mode": "performance"}, False, []), [])
         looped, routed = _left_out(fast, True, ["x"])
-        self.assertTrue(looped.startswith("looped: ") and "experts for each word" in looped and "2-bit" in looped)
+        self.assertTrue(looped.startswith("looped: ") and "experts for each word" in looped and "on a card" in looped and "2-bit" in looped)
         self.assertTrue(routed.startswith("adapter 'x'") and "short prompts" in routed)
 
     def test_the_loop_guard_of_an_alias_is_checked_kept_and_shown_beside_the_engines(self):

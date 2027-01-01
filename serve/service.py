@@ -158,6 +158,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 if 1 < len(seq) <= 4:
                     sampling["think_close_seq"] = ",".join(str(i) for i in seq)
         prepared["expert_mode"] = (sampling or {}).get("expert_mode")
+        prepared["expert_prior"] = prior if (prior := (sampling or {}).get("expert_prior")) != "off" else None
         prepared["adaptive_k"] = (sampling or {}).get("adaptive_k") or None
         inbox = live if live is not None and not live.no_steer else None       # messages of the user to this reply (serve/steering.py)
         hold_ids = None             # the engine ends a pass at a paragraph's end until one of these tokens comes
@@ -167,7 +168,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 hold_ids = (close[0], call_open[0] if len(call_open) == 1 else -1)
         call_close = self.tok.encode(self.dialect.call_close, parse_special=True)
         # a faster mode leaves nothing out inside a tool call: the engine is told the tokens around one
-        quality_call = (call_open[0], call_close[0]) if prepared["quality_mode"] not in (None, "quality") and len(call_open) == len(call_close) == 1 else None
+        quality_call = (call_open[0], call_close[0]) if (prepared["quality_mode"] not in (None, "quality") or prepared["expert_prior"]) and len(call_open) == len(call_close) == 1 else None
         parser = self.dialect.parser_for_prompt(ids, self.tok, thinking, tools, stream_tools=stream_tools, grammar=spec)
         mini_input = prepared.get("mini")                # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))

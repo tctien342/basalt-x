@@ -3,7 +3,7 @@ with the alias's, saved or as they stand in the form. The pack, the adapters and
 the cost of the settings alone.
 
 Two paths, for the 2-bit copies have two switches (PATHS): `reading`, the prompt read under the alias's `prompt_mode` and everything after it as the original does; `writing`,
-the prompt read as the original does and the rest under `missed_q2`, `adaptive_k`, `quality_mode` and the list of experts; and `alias`, both together as it runs. What reading
+the prompt read as the original does and the rest under `missed_q2`, `adaptive_k`, `expert_prior`, `quality_mode` and the list of experts; and `alias`, both together as it runs. What reading
 changes stays in the conversation's state, so it is measured on the tokens that follow. A fixed list that also reads the prompt (`expert_reads` list) does so in `alias` only.
 
 What is asked. One request of one token (`max_new` 1) for each scored token of a text: the text up to there goes on in the slot that holds it, and its last token runs as one
@@ -27,7 +27,7 @@ What keeps it honest and out of the way:
 - The test is one session with a slot of its own and several texts, so what one pass has read is gone when the next one starts the same text; a first request that
   finds more of its text already read than the head all texts share (the chat template's) ends the test.
 - The engine counts the 2-bit copies used while reading and while writing apart. A path whose switch is on and that used none, or that used the other switch's, or had other
-  requests beside it, gets no verdict. `adaptive_k`, `quality_mode` and the lists have no count: the engine refuses a request whose setting it cannot follow, and that is all.
+  requests beside it, gets no verdict. `adaptive_k`, `expert_prior`, `quality_mode` and the lists have no count: the engine refuses a request whose setting it cannot follow, and that is all.
 - The engine leaves the copies of a reply's writing out while it runs alone, as every text here does: the test asks for them all the same (`flags.Q2_ALONE_KEY`).
 - `drafts` allows copies in drafted rows only and a request of one token has none: it is measured as `all`, which is more than it can do (`upper`).
 - Calls of the server's own (serve/background.py): a request of the owner goes first. `_keep` 0: nothing enters the conversation cache. No notes, no request log.
@@ -60,7 +60,7 @@ from serve.train.store import read_lines
 
 PATH, WHAT = "/v1/alias-check", "Closeness test"
 # the original: `quality_mode` quality leaves no expert out (the engine writes no row of that mode, kernels/route_mode.hpp)
-ORIGINAL = {"quality_mode": "quality", "expert_mode": "full", "expert_reads": "full", "adaptive_k": 0, "missed_q2": "off", "prompt_mode": "quality"}
+ORIGINAL = {"quality_mode": "quality", "expert_mode": "full", "expert_reads": "full", "adaptive_k": 0, "expert_prior": "off", "missed_q2": "off", "prompt_mode": "quality"}
 KINDS = {"vi": "vietnamese", "code": "code", "en": "knowledge"}         # kind of text -> its file
 PATHS = ("reading", "writing", "alias")
 COUNTED = {"writing": ("missed_q2", "off", "used"), "reading": ("prompt_mode", "quality", "read_used")}      # what a path's copies hang on, and the engine's count of them

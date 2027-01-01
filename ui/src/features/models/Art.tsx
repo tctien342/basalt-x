@@ -94,6 +94,24 @@ export function QualityArt({ performance }: { performance: boolean }) {
   )
 }
 
+/** Ten experts answer for each word, the last ones from RAM. `swapped`: for so many of them one on a card steps in. */
+export function PriorArt({ swapped }: { swapped: number }) {
+  return (
+    <Frame>
+      {Array.from({ length: PICKS }, (_, i) => {
+        const h = 60 * 0.8 ** i + 6, ram = i >= 6, card = !ram || i >= PICKS - swapped
+        return (
+          <g key={i}>
+            {ram && card ? <rect x={6 + i * 16.6} y={74 - h} width="11" height={h + 2} rx="2" className="stroke-fg-3" strokeDasharray="2 2" /> : null}
+            <rect x={6 + i * 16.6} y={76 - (ram && card ? h - 3 : h)} width="11" height={ram && card ? h - 3 : h} rx="2" className={cn("art-pulse transition-colors duration-500", card ? "fill-gpu1" : "fill-ram")} style={at(i)} />
+          </g>
+        )
+      })}
+      <path d="M4 80h168" className="stroke-line-strong" />
+    </Frame>
+  )
+}
+
 /** Thinking as lines of text; a template puts a heading before each part of them. */
 export function ThinkingArt({ shares }: { shares: number[] }) {
   const parts = shares.length ? shares : [1], lines = 10 - (shares.length ? parts.length : 0), all = parts.reduce((a, b) => a + b, 0)

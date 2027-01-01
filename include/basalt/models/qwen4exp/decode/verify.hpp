@@ -170,7 +170,7 @@ public:
     int wide_rows_cap() const;
     /// The last window was refused before anything ran, for the light experts of its rows, and `s` asks for that, or for want of device
     /// memory for its graphs: the request ends, the engine serves on.
-    bool mode_refused(const SessionState& s) const { return room_refused_ || (mode_refused_ && (s.quality != 0 || s.adapt != 0)); }
+    bool mode_refused(const SessionState& s) const { return room_refused_ || (mode_refused_ && (s.quality != 0 || s.adapt != 0 || s.prior != 0)); }
     bool mode_refused() const { return room_refused_ || mode_refused_; }
     /// Whether its windows can hold rows of a lossy quality mode (route_mode.hpp): 512 experts planned on the device.
     bool has_modes() const { return dm_ != nullptr && g_ != nullptr && g_->n_expert == 512; }
@@ -651,7 +651,7 @@ private:
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
         return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) (lora_win_ & 7) << 59) | ((uint64_t) (lora_win_ >> 3) << 58) |
-               (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull) | (trim_win_ ? (1ull << 55) : 0ull) | (adapted_ ? 1ull : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56, one with adaptive K bit 55)
+               (mode_win_ ? (1ull << 57) : 0ull) | (set_win_ ? (1ull << 56) : 0ull) | (trim_win_ ? (1ull << 55) : 0ull) | (prior_win_ ? (1ull << 54) : 0ull) | (adapted_ ? 1ull : 0ull);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62, one with a quality mode bit 57, one with an expert set bit 56, one with adaptive K bit 55, one with a route prior bit 54)
     }
     static int rows_of(uint64_t key) { return (int) (key >> 32 & 0xffff); }   ///< the row count in a key of bkey or of lkey_of(bkey): bits 32-47
     // an adapted window's own graphs and buffers (with a bank only)
@@ -906,7 +906,7 @@ private:
     cudaGraphExec_t exec_[basalt::kernels::kVerifySegMaxT + 1] = {};
     cudaGraphExec_t exec_nr_[basalt::kernels::kVerifySegMaxT + 1] = {};   // the doorbell variant of a stage that is all-resident otherwise
     // a solo window's class: its adapters' (kLw*, the low 4 bits) and a bit for each setting its rows have, in any mix
-    static constexpr int kLwWide = 16, kLwMode = 32, kLwSet = 64, kLwTrim = 128, kLwClasses = 256;
+    static constexpr int kLwWide = 16, kLwMode = 32, kLwSet = 64, kLwTrim = 128, kLwPrior = 256, kLwClasses = 512;
     static constexpr bool lw_adapter(int c) { return (c & 15) != 0; }
     cudaGraphExec_t exec_lw_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {};   // [solo_class()][ar_off_][T]
     uint64_t lw_used_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {}, lw_tick_ = 0;   // the window counter of each adapter graph's last use (the least lately used go first)
@@ -934,7 +934,7 @@ private:
     SessionState* home_ss_ = nullptr;
     bool stale_[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_nr_[basalt::kernels::kVerifySegMaxT + 1] = {}, stale_lw_[kLwClasses][2][basalt::kernels::kVerifySegMaxT + 1] = {}, stale_commit_[2][kCommitBuckets] = {};
     /// The solo graph of a T-row window as the next window runs it (adapter / doorbell / zero-doorbell).
-    int solo_class() const { return lora_win_ | (wide_win_ ? kLwWide : 0) | (mode_win_ ? kLwMode : 0) | (set_win_ ? kLwSet : 0) | (trim_win_ ? kLwTrim : 0); }
+    int solo_class() const { return lora_win_ | (wide_win_ ? kLwWide : 0) | (mode_win_ ? kLwMode : 0) | (set_win_ ? kLwSet : 0) | (trim_win_ ? kLwTrim : 0) | (prior_win_ ? kLwPrior : 0); }
     bool solo_own() const { return solo_class() != 0; }
     cudaGraphExec_t& solo_exec(int T) { return solo_own() ? exec_lw_[solo_class()][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
     bool& solo_stale(int T) { return solo_own() ? stale_lw_[solo_class()][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
@@ -969,6 +969,11 @@ private:
     uint16_t* trim_rows_h_ = nullptr;   // per row: trim_word of its slot, mapped
     uint16_t* trim_rows_d_ = nullptr;
     void pick_trim_window(int rows, bool any, bool batch);
+    /// Route prior (kernels/route_swap.hpp): the window has a row whose slot asks for it (SessionState::prior); one launch a layer after the router, before adaptive K's
+    /// and the quality modes'. Not in a looped piece or outside the device-planned tail. The host counts what the router wanted (DecMoe::h_wish).
+    bool prior_win_ = false;
+    uint8_t* prior_rows_h_ = nullptr;   // per row: its slot's strength, mapped
+    uint8_t* prior_rows_d_ = nullptr;
     bool can_pick(int rows, bool batch) const;
     void note_left_out(SessionState& s, bool alone, bool looped) const;   ///< after the picks above: what the window does not do of what `s` asks (SessionState::left_out)
     bool mode_refused_ = false;   // the window's quality mode could not be recorded: nothing ran

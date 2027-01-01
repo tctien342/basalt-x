@@ -196,7 +196,7 @@ Verifier::~Verifier() {
     }
     if (arena_) cudaFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, wide_rows_h_, mode_rows_h_, set_rows_h_, trim_rows_h_, lora_rows_h_, lora_slots_h_};
+                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, wide_rows_h_, mode_rows_h_, set_rows_h_, trim_rows_h_, prior_rows_h_, lora_rows_h_, lora_slots_h_};
     for (void* h : hosts)
         if (h) cudaFreeHost(h);
 }
@@ -519,6 +519,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     bool ok = (!basalt::kernels::ucen_loaded() || mapped(T, (void**) &ucen_rows_h_, (void**) &ucen_rows_d_, "ucen", &err)) &&
               (wide_k_ <= 0 || mapped(T, (void**) &wide_rows_h_, (void**) &wide_rows_d_, "wide", &err)) &&
               mapped(T, (void**) &mode_rows_h_, (void**) &mode_rows_d_, "mode", &err) &&
+              mapped(T, (void**) &prior_rows_h_, (void**) &prior_rows_d_, "prior", &err) &&
               mapped(T, (void**) &set_rows_h_, (void**) &set_rows_d_, "set", &err) &&
               mapped(T * 2, (void**) &trim_rows_h_, (void**) &trim_rows_d_, "trim", &err) &&
               mapped(T * 4, (void**) &h_tok_, (void**) &m_tok_, "tok", &err) &&

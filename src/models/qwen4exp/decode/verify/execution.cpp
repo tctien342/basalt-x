@@ -77,7 +77,8 @@ void Verifier::pick_wide_window(int rows, bool any, bool mixed, bool batch) {
 
 void Verifier::note_left_out(SessionState& s, bool alone, bool looped) const {
     const bool wide = s.wide || basalt::kernels::trim_ceiling(s.adapt) > basalt::kernels::kTrimOwn;
-    s.left_out = SessionState::left_out_of(s.adapt, basalt::kernels::ask_light(s.adapt), s.quality, wide, trim_win_, mode_win_, wide_win_, dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_, s.copies_left(alone, looped));
+    s.left_out = SessionState::left_out_of(s.adapt, basalt::kernels::ask_light(s.adapt), s.quality, wide, trim_win_, mode_win_, wide_win_, dm_ != nullptr && wide_k_ > 0 && wide_from_ < le_, s.copies_left(alone, looped)) |
+                 (s.prior != 0 && !prior_win_ ? SessionState::kLeftPrior : 0);
 }
 
 // Whether the window about to be recorded or run can have a launch over the router's picks: the device-planned tail holds it.
@@ -187,6 +188,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide || basalt::kernels::trim_ceiling(ss_->adapt) > basalt::kernels::kTrimOwn;
         trim_rows_h_[t] = basalt::kernels::trim_word(solo_slot_, ss_->adapt, ss_->quality);
         mode_rows_h_[t] = basalt::kernels::route_mode_word(solo_slot_, ss_->quality, ss_->adapt);
+        prior_rows_h_[t] = ss_->prior;
         q2_rows_[(size_t) t] = ss_->copies_of(t > 0, true);
         set_rows_h_[t] = ss_->experts;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
@@ -329,6 +331,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     pick_wide_window(T, ss.wide || basalt::kernels::trim_ceiling(ss.adapt) > kTrimOwn, false, false);
     pick_mode_window(T, basalt::kernels::route_mode_word(0, ss.quality, ss.adapt) != 0, false);
     set_win_ = ss.experts != 0;
+    prior_win_ = ss.prior != 0 && can_pick(T, false);
     pick_trim_window(T, basalt::kernels::trim_word(0, ss.adapt, ss.quality) != 0, false);
     note_left_out(ss, true, false);
     if (!capture(T, err) || !capture_commit(T, err)) return false;
@@ -580,6 +583,8 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             const basalt::kernels::DmRing& R = dm_->h_ring[k];
             sink_.ext_kind = R.kind;
             sink_.ext_w = dm_->h_pw != nullptr ? dm_->h_pw + (size_t) k * kDmCap : nullptr;
+            sink_.ext_wish = prior_win_ ? dm_->h_wish + (size_t) k * kDmCap : nullptr;
+            sink_.prior_rows = prior_rows_h_;
             sink_.q2_rows = q2_rows_.data();
             sink_.ext_words = dm_->h_cw;
             sink_.ext_ring = want;
@@ -587,6 +592,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
                 pool(user, dm_->h_x + (size_t) k * dm_->x_stride, R.ids, n, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
             sink_.ext_w = nullptr;
+            sink_.ext_wish = nullptr;
             sink_.ext_words = nullptr;
         } else if (pool != nullptr)
             pool(user, h_x_, h_ids_, n, layer_k(l),

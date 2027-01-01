@@ -13,6 +13,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/models/qwen4exp/kernels/route_mode.hpp"
+#include "basalt/models/qwen4exp/kernels/route_swap.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
@@ -442,6 +443,20 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (v_.route_tail_skip_ > 0)   // then drop the tail experts no GPU holds
             route_tail_skip(v_.ids_, v_.w_, held, n * (int) K, (int) K, v_.route_tail_skip_, (int) g.n_expert,
                             v_.dm_->route_counts, cs);
+    }
+    if (dm && v_.prior_win_) {   // route prior: an expert at hand for a missed one of nearly the same weight
+        ResidentTabs held;
+        held.add(v_.dm_->res0 + l * g.n_expert);
+        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
+        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
+        PdlScope pt(false);
+        try {
+            route_swap(v_.logits_, held, v_.prior_rows_d_, kPriorGains, v_.ids_, v_.w_, v_.dm_->m_wish + (size_t) rord(l) * kDmCap, n, (int) k_at(l), g.norm_topk, cs);
+        } catch (const std::exception& e) {
+            err = "verify route prior: " + std::string(e.what());
+            v_.mode_refused_ = v_.lb_ == 0;
+            return false;
+        }
     }
     if (dm && v_.trim_win_) {   // adaptive K, as needed or fast: what each row does without
         PdlScope pt(false);

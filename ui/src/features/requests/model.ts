@@ -507,7 +507,7 @@ export const lossyMode = (slot?: SlotRow, ended?: MetricsRequest): string => {
   return [mode && mode !== "quality" ? `${mode} mode` : "", slot?.loop ?? ended?.loop ? "looped" : ""].filter(Boolean).join(", ")
 }
 
-const LEFT: Record<string, string> = { adaptive_k: "experts for each word", quality_mode: "the quality mode", wide: "more than ten experts", missed_q2: "the 2-bit copies while it ran alone or looped" }
+const LEFT: Record<string, string> = { adaptive_k: "experts for each word", quality_mode: "the quality mode", wide: "more than ten experts", expert_prior: "the preference for experts on a card", missed_q2: "the 2-bit copies while it ran alone or looped" }
 /** Settings that the engine could not follow in this reply (`left_out`; serve/expert_modes.py). */
 export const leftOut = (slot?: SlotRow, ended?: MetricsRequest): string => {
   const names = (slot?.left_out ?? ended?.left_out ?? []).map((n) => LEFT[n] ?? n)
