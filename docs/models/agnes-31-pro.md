@@ -34,7 +34,12 @@ basalt serve Agnes-3.1-Pro-Q4_K_M.basalt --kv int8 --expert-profile agnes-56x512
 
 A finished pack is published by somebody else: [d0p3/Agnes-3.1-Pro-NVFP4-Basalt](https://huggingface.co/d0p3/Agnes-3.1-Pro-NVFP4-Basalt) (118 GB, with a profile
 `qwen4exp-56x512.prof`). Its meta has the YaRN keys and the released chat template. Its drafter is DFlash2, made for Flash-Next, with its taps moved to
-layers 5, 15, 33, 43 and 53; it has no MTP. DFlash2 runs beside K/V streamed from RAM
+layers 5, 15, 33, 43 and 53; it has no MTP. The pack's record names those layers as block inputs (`target_layers`), but the drafter was trained on
+the mean of the layers' hyper-connection streams (`mean_layers`, the converter's `--drafter-hc-mean`), so far fewer of its drafts are right than could be.
+`--drafter-pack FILE` takes the drafter from a small `.basalt` of its own (the same `dflash2` section, a record with `mean_layers`) and leaves the pack as it is.
+Measured 2027-01-02 on two cards and the CPU, the same given tokens, tokens/s before and after the mean taps, one head read for all slots' drafts and the
+higher bar for drafts (`kPartialResidencyBlockScale`): four chats 90.2 -> 122.4 (thinking) and 75.2 -> 99.0 (answers, prose, a tool call) with three runs
+of the repeated layers, 97.6 -> 132.7 with one; one chat 48.9 -> 58.9 and 68.4 -> 84.1. Four chats, the bar over its base: 1.4 and 2.8 are slower than 2.0 on thinking. DFlash2 runs beside K/V streamed from RAM
 (`--kv-resident` with several slots). A layer split with that K/V is refused. `--spec 0` starts without the drafter and writes one token a step, prompt lookup off too.
 
 ## Architecture
