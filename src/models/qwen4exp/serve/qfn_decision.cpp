@@ -39,19 +39,20 @@ bool Engine::running_blob(const basalt::core::RunningState& rs, basalt::core::Ch
 
 // The state after the request's first `n` tokens (a decision's mark: the end of its system prompt, read in slot `b`) kept as a root, unless
 // the engine has one for these ids already.  Only for the plain profile (no pictures, no adapter, no control vector, no seat of the
-// loop): the passes read every sequence with the run's one profile.
+// loop), with all the repeated runs or fewer: the passes read every sequence with the run's one profile.
 bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, bool cards, std::string& e) {
     if (o.decision_batch <= 0 || n < 2 || bslot_ss.empty()) return true;
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && r->lora_w.w == slot_state(b).lora_w.w &&
+        if (r->read_with(slot_state(b).ucen, slot_state(b).lora, slot_state(b).lora_w.w, slot_state(b).runs) &&
             (!r->cards || cards) && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
-    if (u.ple.packs != nullptr || u.experts != 0 || u.wide || u.runs != 0 || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
-    if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora, basalt::core::mode_tag(basalt::model::lora_weight_tag(u.lora, u.lora_w), cards ? 2 : 0)))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
+    if (u.ple.packs != nullptr || u.experts != 0 || u.wide || u.run_scale != g.run_scale(u.runs) || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
+    if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora, basalt::core::mode_tag(basalt::core::experts_tag(basalt::model::lora_weight_tag(u.lora, u.lora_w), basalt::core::runs_name(u.runs, 0)), cards ? 2 : 0)))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
     root->ucen = u.ucen;
     root->cards = cards;
+    root->runs = u.runs;
     root->lora = u.lora;
     root->lora_w = u.lora_w;
     // the running state: as a checkpoint saves it
@@ -92,14 +93,14 @@ bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, bool ca
     return true;
 }
 
-// The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings, or null.
+// The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings and as many runs, or null.
 const DecisionRoot* Engine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                                              const float* lora_w, bool cards) const {
+                                              const float* lora_w, bool cards, int runs) const {
     basalt::model::LoraWeights want;
     if (lora_w != nullptr)
         for (int i = 0; i < basalt::model::kLoraAdapters; ++i) want.w[(size_t) i] = lora_w[i];
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->ucen == ucen && r->lora == lora && r->lora_w.w == want.w && (!r->cards || cards) && root_fits(r->ids, ids, n, mark)) {
+        if (r->read_with(ucen, lora, want.w, runs) && (!r->cards || cards) && root_fits(r->ids, ids, n, mark)) {
             r->stamp = ++dec_clock_;
             return r.get();
         }
@@ -302,10 +303,11 @@ bool Engine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_f
 // the stage's solo session carrying pocket `p`: what the prompt path binds for a sequence (as make_view does for a slot's), with no
 // GDN rows of its own (the pass's scratch takes their place) and no pages of the shared host pool
 void Engine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora,
-                           const basalt::model::LoraWeights& lora_w) {
+                           const basalt::model::LoraWeights& lora_w, int runs) {
     v = k == 0 ? ss : stages[k - 1]->ss;
     v.ucen = ucen;
-    v.runs = 0;   // (a decision or an embedding runs the whole model)
+    v.runs = (uint8_t) runs;
+    v.run_scale = g.run_scale(runs);
     v.rope_prof = 0;   // (the slotless pass reads with native RoPE: a nonzero profile never takes it)
     v.lora = lora;
     v.lora_w = lora_w;
@@ -352,10 +354,11 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     const bool pass_ucen = reads[0].root != nullptr && reads[0].root->ucen;
     const uint32_t pass_lora = reads[0].root != nullptr ? reads[0].root->lora : 0;
     const basalt::model::LoraWeights pass_lora_w = reads[0].root != nullptr ? reads[0].root->lora_w : basalt::model::LoraWeights{};
+    const int pass_runs = reads[0].root != nullptr ? reads[0].root->runs : 0;   // (an EMB text runs the whole model)
     for (const DecisionRead& d : reads) {
         if ((d.root == nullptr) != (reads[0].root == nullptr)) { e = "decision pass: rooted and root-less reads do not mix"; return false; }
-        if (d.root != nullptr && (d.root->ucen != pass_ucen || d.root->lora != pass_lora || d.root->lora_w.w != pass_lora_w.w)) {
-            e = "decision pass: the prompts differ in their ucen or LoRA setting";
+        if (d.root != nullptr && !d.root->read_with(pass_ucen, pass_lora, pass_lora_w.w, pass_runs)) {
+            e = "decision pass: the prompts differ in their ucen or LoRA setting or their repeated runs";
             return false;
         }
         const int64_t root_len = d.root == nullptr ? 0 : (int64_t) d.root->ids.size();
@@ -419,7 +422,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         std::vector<basalt::core::SessionState*> views;
         std::vector<basalt::prefill::Prefill::SegGdn> gdn;
         for (size_t i = 0; i < n; ++i) {
-            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora, pass_lora_w);
+            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora, pass_lora_w, pass_runs);
             views.push_back(&sk.view[i]);
             gdn.push_back({reads[i].root != nullptr ? reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)) : emb_gdn0_,
                            sk.gdn_work + i * floats});
@@ -504,10 +507,10 @@ bool Engine::decision_head(const float* R, int64_t T, const std::vector<basalt::
     return true;
 }
 
-bool Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora, const float* lora_w, bool cards) const {
+bool Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora, const float* lora_w, bool cards, int runs) const {
     if (dec_ == nullptr) return false;
     if (lora_pool_on_ && (lora & ~lora_pool_.loaded()) != 0) return false;   // (the pass has no admission: the request's own read loads the adapter)
-    const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora, lora_w, cards);
+    const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora, lora_w, cards, runs);
     return r != nullptr && pocket_fits((int64_t) r->ids.size(), n, dec_->cap);
 }
 

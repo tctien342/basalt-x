@@ -945,6 +945,24 @@ class Http(unittest.TestCase):
         call = self.engine.calls[0]
         self.assertEqual((call["sampling"]["quality_mode"], call["kw"]["lweights"]), ("quality", ((1, 0.5),)))
 
+    def test_an_arms_alias_says_how_often_the_repeated_layers_run(self):
+        self.with_aliases()
+        self.svc.lora_plan.aliases["q-base"] = lora.Alias("q-base", (), hidden=True, defaults=(("layer_runs", 1),))
+        sent = []
+        for made in (3, 1, 0):                                   # a model whose layers repeat three times; once; none that repeat
+            self.engine.info["runs"] = made
+            self.engine.calls.clear()
+            code, body, _ = self.post("/v1/systemone", {**self.ONE, "model": "base"})
+            self.assertEqual(code, 200, body)
+            sent.append(self.engine.calls[0]["sampling"])
+        self.assertEqual([s.get("layer_runs") for s in sent], [1, None, None])
+        self.assertEqual(len({s["_affinity"] for s in sent}), 2)                 # another prefix than the one read with all
+        self.assertEqual(sent[1]["_affinity"], sent[2]["_affinity"])
+        self.engine.info["runs"] = 3
+        self.engine.calls.clear()
+        self.post("/v1/systemone", {**self.ONE, "model": "tone"})                # an alias that says nothing: the whole model
+        self.assertNotIn("layer_runs", self.engine.calls[0]["sampling"])
+
     def test_an_arm_wins_over_an_alias_of_its_name_and_the_rest_is_refused_with_a_reason(self):
         self.with_aliases()
         code, _, headers = self.post("/v1/systemone", {**self.ONE, "model": "base"})

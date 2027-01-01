@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/decode/session.hpp"
 
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 namespace basalt::models::qwen4exp::serve {
@@ -23,9 +24,12 @@ struct DecisionRoot {
     bool ucen = false;                                 ///< read with the ucen projection and
     uint32_t lora = 0;                                 ///< this LoRA mask (the slot's settings at capture): a pass takes one setting
     basalt::model::LoraWeights lora_w;                 ///< ... and its per-adapter weights
+    int runs = 0;                                      ///< read with this many of the repeated runs (SessionState::runs, 0: all): never read on with another count
     bool cards = false;                                ///< read in performance mode: only decisions of that mode resume from it
     bool pinned = false;                               ///< `blob` is page-locked: the passes read its GDN rows from the device
     mutable uint64_t stamp = 0;                        ///< when it was captured or last found for a prompt (the engine's decision clock): the oldest goes first
+    /// Read with these settings: what a prompt must ask for to be read on from it, and every prompt of one pass alike.
+    bool read_with(bool u, uint32_t l, const std::remove_cvref_t<decltype(lora_w.w)>& w, int r) const { return ucen == u && lora == l && lora_w.w == w && runs == r; }
     DecisionRoot() = default;
     DecisionRoot(const DecisionRoot&) = delete;
     DecisionRoot& operator=(const DecisionRoot&) = delete;

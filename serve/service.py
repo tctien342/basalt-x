@@ -1526,7 +1526,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         yield "done", done
 
     def decide(self, prompt, parts, cancel, image_access, adapter, model: str, path: str, mode: str | None = None,
-               experts: str | None = None) -> systemone.Reply:
+               experts: str | None = None, runs: int | None = None) -> systemone.Reply:
         """One decision prompt (serve/api/systemone.py): a system turn, the shared state `parts` (chat content parts), the
         question, with thinking off. The engine reads it, sends back the log probability of each of `prompt.ids` at the
         next position (`_lpids`) and decodes nothing; greedy, no grammar, no tools. The prompt is cut where the shared
@@ -1572,7 +1572,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 affinity += (adapter["packs"],)
             if experts:
                 affinity += (experts,)
-            sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
+            fewer = self.layer_runs({"layer_runs": runs}, None) if runs else {}       # {} too when the engine runs no more than that
+            if fewer:
+                affinity += (f"runs={runs}",)
+            sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0, **fewer,
                         "_affinity": affinity, **({"_mark": mark} if mark else {}), **({"quality_mode": mode} if mode else {}), **({"_experts": experts} if experts else {})}
             st = {}
             prepared = time.monotonic()

@@ -441,6 +441,7 @@ public:
         uint32_t lora = 0;   ///< ... and this LoRA mask (the decision arms are adapters): a pass takes prompts of one setting only
         const float* lora_w = nullptr;   ///< ... and their per-adapter weights (kLoraAdapters floats; null: 1.0)
         bool cards = false;              ///< performance mode, one for the pass (PrefillRequest::cards)
+        int runs = 0;                    ///< fewer repeated runs (set_runs), one for the pass; 0: all
     };
     struct DecisionPick {
         int32_t pick = 0;
@@ -465,8 +466,8 @@ public:
     virtual int decision_batch() const { return 0; }
     virtual int64_t decision_rows() const { return 0; }
     virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                               const float* lora_w = nullptr, bool cards = false) const {
-        (void) ids; (void) n; (void) mark; (void) ucen; (void) lora; (void) lora_w; (void) cards;
+                               const float* lora_w = nullptr, bool cards = false, int runs = 0) const {
+        (void) ids; (void) n; (void) mark; (void) ucen; (void) lora; (void) lora_w; (void) cards; (void) runs;
         return false;
     }
     virtual Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {

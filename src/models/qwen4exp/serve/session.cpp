@@ -743,7 +743,7 @@ void Session::set_ucen(bool enabled) {
 void Session::set_runs(int runs, float scale) {
     const int made = e_.g.runs_made;
     const uint8_t n = (uint8_t) (runs > 0 && runs < made ? runs : 0);
-    const float f = n == 0 ? 1.0f : scale > 0 ? scale : (float) made / (float) n;
+    const float f = n != 0 && scale > 0 ? scale : e_.g.run_scale(n);
     const auto give = [&](basalt::core::SessionState& s) { s.runs = n; s.run_scale = f; };
     for (size_t k = 0; k <= e_.stages.size(); ++k) give(e_.stage_state(k, b_));
     if ((size_t) b_ < e_.rviews.size()) give(e_.rviews[(size_t) b_]);
@@ -1006,14 +1006,14 @@ Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer,
 }
 int64_t Session::decision_rows() const { return e_.decision_rows(); }
 bool Session::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
-                             const float* lora_w, bool cards) const {
-    return e_.decision_ready(ids, n, mark, ucen, lora, lora_w, cards);
+                             const float* lora_w, bool cards, int runs) const {
+    return e_.decision_ready(ids, n, mark, ucen, lora, lora_w, cards, runs);
 }
 
 Result Session::decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
     std::vector<DecisionRead> reads;
     for (const DecisionPrompt& p : prompts) {
-        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w, p.cards);
+        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w, p.cards, p.runs);
         if (root == nullptr) return {Status::Error, "decide: no root for a prompt"};
         reads.push_back({root, p.ids, p.n, p.cards});
     }

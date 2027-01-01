@@ -3,6 +3,7 @@
 // PACK --compare FILE: compares the repeated layers' experts and writes what the start reads (repeats_file).
 #include "models/qwen4exp/load/repeats.hpp"
 #include "models/qwen4exp/meta.hpp"
+#include "models/qwen4exp/serve/qfn_decision.hpp"
 #include "models/qwen4exp/serve/tier_rank.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/model_file.hpp"
@@ -122,6 +123,19 @@ int main(int argc, char** argv) {
     basalt::core::SessionState t;
     t.take_request(s);
     check(t.runs == 2 && t.run_scale == 1.5f, "a view takes them");
+    // a decision's stored prefix: read on only by a prompt of as many runs, and its key names them (all of them: the key of a model without)
+    {
+        basalt::models::qwen4exp::serve::DecisionRoot root;
+        check(root.read_with(false, 0, root.lora_w.w, 0) && !root.read_with(false, 0, root.lora_w.w, 1), "all runs: not read on with one");
+        root.runs = 1;
+        check(root.read_with(false, 0, root.lora_w.w, 1) && !root.read_with(false, 0, root.lora_w.w, 0) && !root.read_with(false, 0, root.lora_w.w, 2),
+              "one run: not read on with all or two");
+        check(!root.read_with(true, 0, root.lora_w.w, 1) && !root.read_with(false, 2, root.lora_w.w, 1), "nor with another ucen or LoRA");
+        const auto tag = [](int n) { return basalt::core::experts_tag(5, basalt::core::runs_name(n, 0)); };
+        check(tag(0) == 5 && tag(1) != 5 && tag(2) != 5 && tag(1) != tag(2), "the tag of a prefix's key");
+        check(g.run_scale(0) == 1.0f && g.run_scale(1) == 3.0f && g.run_scale(2) == 1.5f && g.run_scale(3) == 1.0f, "what the kept runs' writes are times");
+        check(basalt::core::ModelGeometry{}.run_scale(0) == 1.0f, "a model without runs");
+    }
     if (fails == 0) std::puts("repeats_test: OK");
     return fails != 0;
 }
