@@ -165,6 +165,17 @@ def dropped(runs, held: dict | None) -> str:
     return f"\n\n{shown}\n\n"
 
 
+def thought_cut(runs, held: dict | None, gap: str) -> str:
+    """The record of a loop that was dropped from the thinking; the thinking goes on behind it, after `gap` (which a client may strip). `held`: of `Held.take`."""
+    ident = uuid.uuid4().hex[:12]
+    shown = f"**🧮 Tools** · the thinking repeated itself, so the repeated part was dropped · {ident}"
+    try:
+        runs.put({"id": ident, "shown": shown, "dropped": True, "thinking": True, "args": {}, "result": "", "gap": gap, **(held or {})})
+    except Exception as exc:                    # noqa: BLE001 - the reply goes on without it
+        print(f"[server] a cut in the thinking is not kept: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
+    return f"\n\n{shown}\n\n"
+
+
 def ident_of(record: str) -> str | None:
     """The id in a record of `keep`."""
     return m[1] if (m := _HEAD.search(record)) else None
@@ -207,8 +218,9 @@ def _whole(call: dict) -> str:
 
 
 def _stands(thought: str, call: dict) -> bool:
-    """Whether the thinking before a call is still what the model wrote there."""
-    return "".join(_whole(call).split()).startswith("".join(thought.split()))
+    """Whether the thinking before a call is still what the model wrote there. Before a loop that was cut out the client has more than what stayed."""
+    stayed, thought = "".join(_whole(call).split()), "".join(thought.split())
+    return thought.startswith(stayed) if call.get("thinking") else stayed.startswith(thought)
 
 
 HELD, PLAIN, CUTS = "_held", "_held_plain", "_held_cuts"
@@ -278,6 +290,7 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pic
             cuts += [c + len(text) for c in call.get("cuts", ())]
             text += _whole(call)
             seen += _pictures(call)
+        text += calls[-1].get("gap", "")
         return {"role": "assistant", "content": seen or "", "reasoning_content": f"held-{secrets.token_hex(12)}", HELD: text, PLAIN: plain, **({CUTS: cuts} if cuts else {})}
     for i, m in enumerate(messages):
         if taken:
@@ -308,12 +321,17 @@ def restored(messages: list[dict], runs, offered: bool, whole: bool = False, pic
             out.append(as_held([call for _, call in parts[:n]]))
         if at:
             m = {**m, "content": m["content"][at:].lstrip("\n")}
+        lead = ""
         for before, call in parts[n:]:
+            before, lead = lead + before, ""
+            if call.get("thinking"):            # a loop was cut out of the thinking: here it is one again
+                lead = before + "\n\n"
+                continue
             if call.get("dropped"):             # nothing ran: the system's words alone
                 out.append({"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), AFTER: [AGAIN]})
                 continue
             out += [{"role": "assistant", "content": "", "reasoning_content": _RECORD.sub(_RAN, before), "tool_calls": [{"function": {"name": mini_batch.TOOL_NAME, "arguments": call["args"]}}]},
                     {"role": "tool", "content": [{"type": "text", "text": call["result"]}, *_pictures(call)] if pictures and call.get("pictures") else call["result"], **({AFTER: [call["told"]]} if call.get("told") else {})}, *([{"role": "user", "content": call["user"]}] if call.get("user") else [])]
         if not parts or goes_on or then:
-            out.append({**m, "reasoning_content": _RECORD.sub(_RAN, rest)})
+            out.append({**m, "reasoning_content": _RECORD.sub(_RAN, lead + rest)})
     return out

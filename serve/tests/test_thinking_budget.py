@@ -259,18 +259,20 @@ class ThinkingBudget(unittest.TestCase):
         self.assertEqual(b["choices"][0]["finish_reason"], "stop")
 
     def test_a_token_repeated_in_the_thinking_ends_it(self):
-        """256 of one token in a row inside the thinking: the thinking is ended and the model answers."""
-        from serve.service_core import REASONING_CLOSE
+        """256 of one token in a row inside the thinking: they are dropped but for the first, and the model goes on once; here it repeats itself again, so the thinking is closed (test_loop_turn.py)."""
+        from serve.service_core import REASONING_WRAP_UP
+        from serve.service_think import AROUND
         self.engine.THOUGHT = "Let me see. " + "0" * 400
         code, b = self.openai(max_tokens=2000)
         self.assertEqual(code, 200, b)
         msg = b["choices"][0]["message"]
-        self.assertEqual(msg["reasoning_content"], "Let me see. " + "0" * 256 + REASONING_CLOSE.split("</think>")[0])
+        self.assertTrue(msg["reasoning_content"].startswith("Let me see. " + "0" * 256 + "\n\n**🧮 Tools** · the thinking repeated itself"))
         self.assertEqual(msg["content"], ThinkingEngine.ANSWER)
         self.assertEqual(b["choices"][0]["finish_reason"], "stop")
-        first, second = self.engine.prompts
-        extra = self.tok.encode(REASONING_CLOSE, parse_special=True)
-        self.assertEqual(second, first + self.tok.encode("Let me see. " + "0" * 256) + extra)
+        first, second, third = self.engine.prompts
+        self.assertEqual(second, first + self.tok.encode("Let me see. 0\n\n" + AROUND))
+        self.assertEqual(third[:len(second)], second)
+        self.assertTrue(self.tok.decode(third).endswith(REASONING_WRAP_UP))
 
     def test_a_shorter_run_in_the_thinking_and_any_run_in_the_answer_stay(self):
         self.engine.THOUGHT = "Let me see. " + "0" * 255 + "1" + "0" * 255

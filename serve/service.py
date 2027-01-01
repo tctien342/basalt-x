@@ -34,7 +34,7 @@ from serve.service_prompt import ServicePrompt, continued_reply, conversation_ke
 from serve.service_raw import ServiceRaw
 from serve.service_sleep import ServiceSleep
 from serve.service_stream import ServiceStream
-from serve.service_think import ServiceThink, ThinkWatch, at_text_boundary, can_close_thinking, phase_sampling
+from serve.service_think import AROUND, ServiceThink, ThinkWatch, at_text_boundary, can_close_thinking, in_code, phase_sampling, without_loop
 from serve.service_turn import ServiceTurn
 from serve.service_finish import ServiceFinish
 
@@ -137,6 +137,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         guard_terminated = False
         guard_dropped = False   # a call the loop guard stopped, or a private one too long, was dropped and no further one is allowed (once per reply)
         redone = False          # before that: a call that repeated itself was dropped, and the model told to write it again (once per reply)
+        turned = False          # a loop was dropped from the thinking, and the thinking went on (once per reply)
         chosen = bool(force)    # the client asked for a call: the server wrote its opening
         call_n = 0              # tokens of the private call being written (across passes)
         call_open = self.tok.encode(self.dialect.call_open, parse_special=True)   # its opener, where a dropped call resumes
@@ -319,10 +320,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
 
         def anew():
             """A message of the user ended the answer: the next one starts as a reply does, with its own limits."""
-            nonlocal thought, budget, budget_ready, closed_by_server, batches, sampling, thinking_closed, reopen_closes, closed_early, quoted_n, watch, guard_dropped, redone, call_n, hold, stops
+            nonlocal thought, budget, budget_ready, closed_by_server, batches, sampling, thinking_closed, reopen_closes, closed_early, quoted_n, watch, guard_dropped, redone, turned, call_n, hold, stops
             nonlocal answered, call_start, steer, left_thinking, was_thinking, detok, tail, said, gap, parser_done, finish
             thought, budget, budget_ready = 0, budget_asked if thinking else None, False
-            closed_by_server = thinking_closed = closed_early = guard_dropped = redone = answered = left_thinking = was_thinking = gap = parser_done = False
+            closed_by_server = thinking_closed = closed_early = guard_dropped = redone = turned = answered = left_thinking = was_thinking = gap = parser_done = False
             batches = reopen_closes = quoted_n = call_n = 0
             sampling = {k: v for k, v in {**(sampling or {}), BIAS_KEY: bias}.items() if k != GPROMPT_KEY and (k != BIAS_KEY or v is not None)}
             watch, hold, stops, call_start = ThinkWatch(), ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser)), StopMatcher(stop_list) if stop_list else None, None
@@ -502,6 +503,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         looped = False                  # the wrap is for a loop event or code-block limit, not the budget
                         native_close = False
                         guarded = False                 # ... and it is the loop guard's
+                        loop_cut = around = False       # ... and the loop was dropped; and the thinking goes on
                         loop_reason = ""                # human-readable reason for the loop/stagnation wrap log line
                         steered = False                 # a template's text goes in at the paragraph's end this pass stopped at
                         reopened = False                # the wrap is for a second thinking block: write a forced call
@@ -1115,6 +1117,33 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     native_close = wrap = looped = guarded = True
                                 else:
                                     resumed = True       # a partially decoded character or held tag must finish first
+                        span = None
+                        if guarded and wrap and self.dialect.loop_guard and not cancel.is_set():
+                            span = run_last.get("loop_span") if native_close else (1, watch.run_n)
+                        if span:
+                            # The loop is dropped but for its first round. The first time the thinking then goes on, if it has the room; else it is closed.
+                            stay, text = without_loop(self.tok, seg, *span)
+                            left = room_left - self.answer_reserve(max_new, max_thinking=max_thinking)
+                            for most in (budget - thought if budget else None, steer.room() if steer is not None else None):
+                                left = left if most is None else min(left, most)
+                            around = not turned and left >= ANSWER_RESERVE_MIN and not (live is not None and live.answer_now.is_set())
+                            print(f"[server] loop guard: the thinking repeated itself ({span[0]} tokens, {span[1]} in all), {len(seg) - stay} tokens dropped, "
+                                  + ("it goes on" if around else "it is closed"), flush=True)
+                            seg, loop_cut, gap_text = seg[:stay], True, "\n\n"
+                            if around:
+                                turned, loop_seen, wrap, watch = True, True, False, ThinkWatch()
+                                gap_text = "\n" if in_code(text) else gap_text
+                                ok = parser.mini_ok
+                                parser.reopen_thinking()
+                                parser.mini_ok = ok
+                                if steer is not None:
+                                    steer.reopened()
+                                self.engine_settings.guard_did("thinking")
+                                if page:
+                                    yield "guard", "thinking"
+                            held = prompt + seg
+                            record = private_calls.thought_cut(self.system_tools.calls, told.take(held, len(held) - len(seg) if reply_at is None else reply_at) if told is not None else None, gap_text)
+                            yield "event", Event("reasoning", wait.over() + record)
                         if drained and (capped or cut_pass) and not wrap and n - n_pass0 >= pass_cap and room_left >= 1 and not cancel.is_set():
                             if can_close_thinking(parser, detok) and thought >= budget:
                                 wrap = True             # the budget's last token: close the thinking
@@ -1126,7 +1155,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 asked = not over
                             else:                       # a split tag or character, or the thinking ended meanwhile
                                 resumed = True
-                        if steer is not None and not (wrap or opens or ended_thinking or cancel.is_set()):
+                        if steer is not None and not (wrap or around or opens or ended_thinking or cancel.is_set()):
                             # The steer asked for its text at the pass's last token. An engine that held there holds exactly
                             # that; one that wrote on goes back to a checkpoint and reads the reply's tokens again.
                             steered = steer.asked is not None and room_left >= 1
@@ -1135,7 +1164,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             elif drained and room_left >= 1 and (steer_capped and n - n_pass0 >= pass_cap or (
                                     isinstance(run_last, dict) and run_last is not engine_last0 and run_last.get("loop_guard") == "think_hold")):
                                 resumed = True          # no text here (the steer waits, or the thinking is over): the reply goes on
-                        if inbox is not None and not cancel.is_set() and finish == "length" and room_left >= 1 and (inbox.due or pausing) and not opens:
+                        if inbox is not None and not cancel.is_set() and finish == "length" and room_left >= 1 and (inbox.due or pausing) and not (opens or around):
                             if inbox.due and can_close_thinking(parser, detok) and (
                                     wrap or ended_thinking or steering.place(tail, bool(parser.fence), waited) is not None):
                                 words, steered, resumed = inbox.take(instant=True), steered and wrap, False
@@ -1246,7 +1275,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     continue
                             if jobs is None or not jobs.open():
                                 break
-                        if not (wrap or opens or ended_thinking or resumed or steered or quoted or words) or cancel.is_set():
+                        if not (wrap or around or opens or ended_thinking or resumed or steered or quoted or words) or cancel.is_set():
                             if finish != "stop" or jobs is None or not jobs.open() or to_client or cancel.is_set():
                                 break
                             # The reply is over but its jobs are not: the client sees that they run, then the model reads the results in a system turn and writes on.
@@ -1326,6 +1355,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         lead = forced_answer_lead if forced_answer_lead is not None else self.dialect.answer_lead_for(tools)
                         if words and not (wrap or ended_thinking):
                             extra, close_n, stop = [], 0, None
+                        elif around and not wrap:
+                            extra, close_n, stop, tail = self.tok.encode(gap_text + ("```\n\n" if gap_text == "\n" else "") + AROUND, parse_special=False), 0, None, "\n\n"
                         elif steered and not wrap:
                             extra, close_n, stop = self.tok.encode(steer.asked[0], parse_special=False), 0, None
                             if room_left - len(extra) < 1:      # no room for it: the thinking goes on unled
@@ -1337,7 +1368,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 room_left=room_left, parser=parser, tail=tail, n=n, thought=thought, thinking_n=thinking_n,
                                 looped=looped, asked=asked, reopened=reopened, loop_reason=loop_reason, run_n=watch.run_n,
                                 marker=marker, max_thinking=max_thinking, native_close=native_close,
-                                handover=steer.asked[0] if steered else "", answer_lead=lead)
+                                handover=steer.asked[0] if steered else "", answer_lead=lead, loop_cut=loop_cut)
                         if stop is not None:
                             for s in words:
                                 yield "user", s.returned()
@@ -1426,7 +1457,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         reply_at = base_len if reply_at is None else reply_at
                         sampling = {**(sampling or {}), REPLY_KEY: reply_at}
                         if has_grammar:
-                            if resumed or quoted or ((steered or words) and not (wrap or ended_thinking)):
+                            if resumed or quoted or ((steered or words or around) and not (wrap or ended_thinking)):
                                 gprompt0 = gprompt0 if gprompt0 is not None else base_len
                             elif opens or forced_here:
                                 gprompt0 = base_len + len(seg) + len(heard) + close_n

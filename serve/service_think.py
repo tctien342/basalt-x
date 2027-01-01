@@ -4,6 +4,10 @@ from __future__ import annotations
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.prompt import CTX_SLACK, overflow_error
 from serve.service_core import WRAP_SOFT_MAX, pass_effective
+from serve.util.text import Detokenizer
+
+# what the thinking goes on with where a loop was cut out of it (once per reply)
+AROUND = "I have been going round in circles here. I leave that, keep what I know for sure, and take another way.\n\n"
 
 
 def at_text_boundary(parser, detok) -> bool:
@@ -31,6 +35,28 @@ def phase_sampling(sampling, thinking: bool, in_thinking: bool):
         pass_sampling = {k: v for k, v in sampling.items()
                          if k not in ("thinking_temperature", "think_close", "think_close_seq")}
     return pass_sampling, phase_thinking
+
+
+def without_loop(tok, ids, period: int, span: int) -> tuple[int, str]:
+    """(how many of the ids `ids` stay, their text) when the loop at their end is dropped but for its first `period` tokens. The guard saw the last `span` tokens
+    repeat; what stands before them belongs to the loop too, 32 tokens at a time, as long as at least half of it is made of the same pieces of four tokens."""
+    at = max(0, len(ids) - span)
+    seen = {tuple(ids[i:i + 4]) for i in range(at, len(ids) - 3)}
+    while at > 0:
+        before = max(0, at - 32)
+        if 2 * sum(tuple(ids[i:i + 4]) in seen for i in range(before, at)) < at - before:
+            break
+        at = before
+    detok, text, stay, whole = Detokenizer(tok), "", 0, 0
+    for i, t in enumerate(ids[:min(at + period, len(ids))]):
+        text += detok.push(t)
+        if not detok.pending():             # not in the middle of a character
+            stay, whole = i + 1, len(text)
+    return stay, text[:whole]
+
+
+def in_code(text: str) -> bool:
+    return sum(line.lstrip(" ").startswith("```") for line in text.split("\n")) % 2 == 1
 
 
 class ThinkWatch:
@@ -119,11 +145,11 @@ class ServiceThink:
 
     def _continuation(self, *, ended_thinking, wrap, resumed, quoted, force, room_left, parser, tail, n, thought,
                       thinking_n, looped, asked, reopened, loop_reason, run_n, marker, max_thinking=False, native_close=False,
-                      handover="", answer_lead=None):
+                      handover="", answer_lead=None, loop_cut=False):
         """The token ids a pass that stopped early goes on with: the thinking closed (the turn ended in it, the budget
         or a loop or answer now wrapped it up), nothing (the pass stopped at a split tag or character), a quoted
         marker, or the forced call's opening. The next prompt extends this one, so the engine keeps its prefix.
-        `handover`: a thinking template's own last words in place of the wrap-up. Returns
+        `handover`: a thinking template's own last words in place of the wrap-up. `loop_cut`: the loop was dropped, so the thinking ends with the wrap-up. Returns
         (extra, close_n, force, stop): `close_n` the ids that close the thinking, `force` what is left to
         force, `stop` "stop" or "room" when the continuation leaves no room to answer, else None."""
         close_n = 0
@@ -140,7 +166,7 @@ class ServiceThink:
                 return extra, close_n, force, "stop"
             print("[server] the model ended while thinking, closing it for an answer", flush=True)
         elif wrap:
-            close = handover + self.dialect.reasoning_close if handover else self.dialect.reasoning_close if looped or asked or max_thinking else \
+            close = handover + self.dialect.reasoning_close if handover else self.dialect.reasoning_close if looped and not loop_cut or asked or max_thinking else \
                 (self.wrap_up_text() or self.dialect.reasoning_close)
 
             def closing(text):

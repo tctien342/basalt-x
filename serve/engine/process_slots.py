@@ -168,6 +168,7 @@ class EngineSlots:
         cause = f[12] if len(f) > 12 and f[12] in ("loop_close", "loop_stop", "think_hold") else None   # field 11 is the SSD file reads
         if cause is not None or "loop_guard" in cur:
             merged["loop_guard"] = cause
+            merged["loop_span"] = (int(f[13]), int(f[14])) if cause == "loop_close" and len(f) > 14 and f[13].isdigit() and f[14].isdigit() else None
         if base is None:
             self.last = merged
         return merged

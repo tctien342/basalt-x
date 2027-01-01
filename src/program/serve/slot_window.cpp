@@ -622,11 +622,14 @@ void Runtime::end_slot(int b, const char* fin) {
     const LookupCounts lc = tl != nullptr ? tl->look : LookupCounts{};
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
     // Keep the wire finish conventional; only the request consumer interprets the optional cause (after the SSD lookups).
-    const char* cause = std::strncmp(fin, "loop_", 5) == 0 || std::strcmp(fin, "think_hold") == 0 ? fin : "";
+    std::string cause = std::strncmp(fin, "loop_", 5) == 0 || std::strcmp(fin, "think_hold") == 0 ? fin : "";
+    const bool held = !cause.empty();
+    if (held && sl.loop_guard && cause == "loop_close")     // the last repetition and all that repeats, in tokens from the end
+        cause += " " + std::to_string(sl.loop_guard->period) + " " + std::to_string(sl.loop_guard->tokens);
     std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld %lld%s%s\n", b, (long long) sl.produced,
-                *cause ? "stop" : fin, ms, (long long) sl.drafts_accepted, (long long) sl.drafts_offered,
+                held ? "stop" : fin, ms, (long long) sl.drafts_accepted, (long long) sl.drafts_offered,
                 (long long) sl.windows, (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded,
-                (long long) lc.files, *cause ? " " : "", cause);
+                (long long) lc.files, held ? " " : "", cause.c_str());
     if (sl.decode_timing && sl.windows > 0) {
         const auto& timing = *sl.decode_timing;
         const auto adapt = slot_session(b).decode_adapt_stats();
