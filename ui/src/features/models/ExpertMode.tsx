@@ -143,7 +143,7 @@ export function LayerRuns({ value, made, pack, onChange }: { value: number; made
     <Field label="Passes of the repeated layers" hint="For prompt and reply, and for requests that do not say. A running chat is read again once after a change.">
       {(c) => <Select {...c} className="w-full" value={String(runs)} onChange={(v) => onChange(Number(v))} options={Array.from({ length: made }, (_, i) => made - i).map((n) => ({
         value: String(n), title: n === made ? `${n}, as the model was made` : n === 1 ? "1 pass" : `${n} passes`,
-        about: n === made ? "Every layer of the file runs." : withShort(n === 1 ? "runs-1" : "runs-2", pack, "Further from the model as it was made."),
+        about: n === made ? "Every layer of the file runs." : withShort(n === 1 ? "runs-1" : "runs-2", pack, `Leaves out ${made - n} of the ${made} passes.`),
       }))} />}
     </Field>
   )

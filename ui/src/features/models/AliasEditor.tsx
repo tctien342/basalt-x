@@ -414,6 +414,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                     set({ defaults: n === data.layer_runs ? rest : { ...rest, layer_runs: n } })
                   }} />
                   {measured(runs === data.layer_runs ? "" : runs === 1 ? "runs-1" : "runs-2")}
+                  {measured("runs-shared")}
                 </div>
               ) : null}
               {data.loop_guard ? <LoopGuard value={draft.defaults.loop_guard as LoopGuardMode | undefined} engine={data.loop_guard} onChange={(mode) => {

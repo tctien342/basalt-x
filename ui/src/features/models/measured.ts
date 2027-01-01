@@ -4,8 +4,11 @@
  * proven at work (experts a word, 2-bit copies used) and ran in a known slot. A setting that gave nothing says so; null: not measured yet. Never an estimate.
  */
 export const RUN = { pack: "Flash-Next NVFP4-DQ8", engine: "1a", date: "1 Jan 2027" }
+/** The repeated layers (`runs-`) were measured on the one pack that has them. */
+export const REPEATED_RUN = { pack: "Agnes 3.1 Pro", engine: "1c", date: "1 Jan 2027" }
+const runOf = (what: string) => (what.startsWith("runs-") ? REPEATED_RUN : RUN)
 
-export type Optimisation = "list" | "list-code" | "list-code-reads-all" | "auto" | "needed" | "fast" | "faster" | "copies-drafts" | "copies-all" | "copies-prompt" | "performance" | "prior-light" | "prior-medium" | "prior-strong" | "runs-1" | "runs-2" | "looped"
+export type Optimisation = "list" | "list-code" | "list-code-reads-all" | "auto" | "needed" | "fast" | "faster" | "copies-drafts" | "copies-all" | "copies-prompt" | "performance" | "prior-light" | "prior-medium" | "prior-strong" | "runs-1" | "runs-2" | "runs-shared" | "looped"
 /** The one run of "Prefer experts on the cards": a test build of that release with the setting in it, 1 Jan 2027. */
 const PRIOR_RUN = "Performance in the same run: about 31% faster with four, KL divergence 0.015. A small run on a test build (n49-prior): two sets of four chats, each twice, and seven texts with one chat, English and code."
 export const MEASURED: Record<Optimisation, string | null> = {
@@ -23,8 +26,9 @@ export const MEASURED: Record<Optimisation, string | null> = {
   "prior-light": `no gain in speed found with one chat, about 11% faster with four. About 98% of the next words are the full model's, KL divergence 0.006. ${PRIOR_RUN}`,
   "prior-medium": `no gain in speed found with one chat, about 26% faster with four. About 96% of the next words are the full model's, KL divergence 0.010. ${PRIOR_RUN}`,
   "prior-strong": `no gain in speed found with one chat, about 33% faster with four. About 95% of the next words are the full model's, KL divergence 0.021. ${PRIOR_RUN}`,
-  "runs-1": null,         // Agnes-3.1-Pro only
-  "runs-2": null,
+  "runs-1": "the answers differ more from the full model: KL divergence about 0.036 over four texts, from 0.001 to 0.07 by text, where two runs of the full model differ by about 0.006. With four chats 5 to 8% faster, in a single pair of runs. With one chat there is no sure figure for the speed yet.",
+  "runs-2": "very close to the full model: KL divergence about 0.008, where two runs of the full model differ by 0.004 to 0.006. There is no sure figure for the speed yet.",
+  "runs-shared": "the repeated layers keep their experts in memory once, whatever number of passes is chosen. That writes about 13.5% faster with four chats and 10.4% with one than a copy for each pass, and the answers differ no more than two runs do.",
   // on the build after that release, which counts passes for each alias (n49-loop, window 3)
   looped: "on the build after it, with one chat, 2 passes write about 27% slower than a plain reply and 3 passes about 40% slower (68 and 56 against 94 tokens a second). A new prompt of 5,000 tokens is read at about 700 and 500 tokens a second against 1,400. Whether the answers get better is not measured.",
 }
@@ -41,21 +45,22 @@ export const SHORT = {
   "prior-light": "No gain found with one chat, +11% with four",
   "prior-medium": "No gain found with one chat, +26% with four",
   "prior-strong": "No gain found with one chat, +33% with four",
-  "runs-1": null,
-  "runs-2": null,
+  "runs-1": "Differs more from the full model, speed not sure yet",
+  "runs-2": "Very close to the full model, speed not sure yet",
 } satisfies Partial<Record<Optimisation, string | null>>
 /** What a choice does, behind what it was measured to give. */
 export const withShort = (what: keyof typeof SHORT, pack: string | undefined, about: string): string =>
-  `${ofPack(pack) ? SHORT[what] ?? "Speed not measured" : "Speed not measured on this pack"}. ${about}`
+  `${ofPack(pack, runOf(what)) ? SHORT[what] ?? "Speed not measured" : "Speed not measured on this pack"}. ${about}`
 
 /** Whether these figures are of the pack in use; undefined while it is not known. */
-export const ofPack = (pack?: string) => !pack || pack === RUN.pack
+export const ofPack = (pack?: string, run = RUN) => !pack || pack === run.pack
 
 /** The line under a setting. */
 export function measuredLine(what: Optimisation, pack?: string, lines = MEASURED): string {
-  if (!ofPack(pack)) return `Not measured on this pack (${pack}).`
+  const run = runOf(what)
+  if (!ofPack(pack, run)) return `Not measured on this pack (${pack}).`
   const said = lines[what]
-  return said ? `Measured ${RUN.date} on ${RUN.pack}, release ${RUN.engine}: ${said}` : "Not measured yet."
+  return said ? `Measured ${run.date} on ${run.pack}, release ${run.engine}: ${said}` : "Not measured yet."
 }
 
 /** "Experts for each word", each against ten experts in turn with it. In the order of `COUNT_COLUMNS`; null: not measured. */
