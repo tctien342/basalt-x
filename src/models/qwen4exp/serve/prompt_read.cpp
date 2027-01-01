@@ -918,7 +918,6 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
         if (rt_.df_on) {   // the block drafter's context: the chunk's last rows, the ones its window can still reach
             const int64_t nt = head.dflash2_tap_rows(T);
             const int64_t tail = p0 + T - nt;
-            if (nt < T) rt_.dflash2.skip_prompt_gap(rt_.df_read_sess, tail);
             const basalt::core::OnDevice on_df(0);
             if (!rt_.dflash2.commit(1, rt_.df_read_sess, 0, (int) nt, tail, nullptr, ce,
                                     rt_.multi_gpu ? head.last_dflash2_taps() : nullptr))

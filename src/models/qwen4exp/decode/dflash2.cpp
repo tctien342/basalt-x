@@ -308,6 +308,26 @@ void Dflash2Drafter::run_part(int k, cudaStream_t s) {
     part(k, s);
 }
 
+int64_t Dflash2Drafter::draft_floor(int row, int sess, int32_t anchor, int64_t pos, int block) {
+    std::lock_guard<std::mutex> guard(held_mu_);
+    Dflash2Held& h = held_[(size_t) sess];
+    const int64_t floor = h.floor(pos);
+    h.wrote(pos + block, cap_);
+    launched_[(size_t) row] = {sess, anchor, pos, floor};
+    return floor;
+}
+
+// --exp df_trace=1: a line a draft, `DF <session> <position> <anchor> <lowest position read> <drafts...>`; the rows a window
+// kept are the next line's position less this one's
+void Dflash2Drafter::trace(int row, const int32_t* ids, int n) const {
+    static const bool on = basalt::core::exp_flag("df_trace", 0) != 0;
+    if (!on) return;
+    const Launched& d = launched_[(size_t) row];
+    std::string line = "DF " + std::to_string(d.sess) + " " + std::to_string(d.pos) + " " + std::to_string(d.anchor) + " " + std::to_string(d.floor);
+    for (int i = 0; i < n; ++i) line += " " + std::to_string(ids[i]);
+    basalt::log::raw("%s\n", line.c_str());
+}
+
 bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s, std::string& err,
                            const kernels::CandidateDraw* draw_in) {
     if (!retire_scratch(err)) return false;
@@ -321,7 +341,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
     if (!has_rings(sess)) { err = "dflash2: a draft for a session without its rings"; return false; }
     const auto t0 = std::chrono::steady_clock::now();
     const int B = c_.block, D1 = B - 1;
-    const int64_t N = n_embd_;
+    const int64_t N = n_embd_, floor = draft_floor(0, sess, anchor, pos, B);
     scratch_in_flight_ = true;
     scratch_stream_ = s;
     h_meta_[0] = anchor;
@@ -358,7 +378,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
         gs.window = c_.window;
         gs.cap = cap_;
         gs.causal = c_.causal;
-        { std::lock_guard<std::mutex> guard(from_mu_); gs.min_pos = std::min(from_[(size_t) sess], pos); }
+        gs.min_pos = floor;
         // one segment: every split of the context the plain layout gives (a batch draft's many segments take the wide one)
         kernels::gqa_window_attn_segs(qo_, c_.n_head, c_.n_kv, c_.head_dim, &gs, 1, att_scr_, att_cells_, nullptr, s, false,
                                       static_cast<uint16_t*>(act_));
@@ -482,8 +502,7 @@ bool Dflash2Drafter::emit_draft_pass(const int* sess, const int64_t* pos, int co
             g.window = c_.window;
             g.cap = cap_;
             g.causal = c_.causal;
-            { std::lock_guard<std::mutex> guard(from_mu_);
-              g.min_pos = use_pos_dev ? 0 : std::min(from_[(size_t) sess[i]], pos[i]); }
+            g.min_pos = use_pos_dev ? 0 : launched_[(size_t) (out0 + i)].floor;
             g.pos_dev = use_pos_dev ? pos3 + (size_t) (i * B) * 3 : nullptr;
         }
         kernels::attn_qk_prepare_segs(q_, kb_, vb_, D.q_norm, D.k_norm, c_.eps, rope, pos3, c_.n_head, c_.n_kv, qo_, ps, s,
@@ -551,8 +570,7 @@ bool Dflash2Drafter::emit_draft_pass(const int* sess, const int64_t* pos, int co
 
 bool Dflash2Drafter::graph_position_ok(int sess, int64_t pos, int block) {
     // Graph attention uses a zero floor. A copied prefix can still need a clamped window.
-    std::lock_guard<std::mutex> guard(from_mu_);
-    return Dflash2GraphCache::position_ok(pos, block, c_.window, from_[(size_t) sess]);
+    return Dflash2GraphCache::position_ok(pos, block, c_.window, held(sess).floor(pos));
 }
 
 bool Dflash2Drafter::solo_batch_ready(int sess, int64_t pos) {
@@ -579,8 +597,8 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
     int32_t* hp = ht + RB;
     bool pos_ok = true;
     for (int i = 0; i < count; ++i) {
-        // The read thread may have raised the floor since the solo dispatch check.
-        if (!graph_position_ok(sess[i], pos[i], B)) pos_ok = false;
+        // The read thread may have moved the held rows since the solo dispatch check.
+        if (!Dflash2GraphCache::position_ok(pos[i], B, c_.window, draft_floor(out0 + i, sess[i], anchor[i], pos[i], B))) pos_ok = false;
         for (int t = 0; t < B; ++t) {
             ht[i * B + t] = t == 0 ? anchor[i] : c_.mask_id;
             int32_t* p3 = hp + (size_t) (i * B + t) * 3;
@@ -690,6 +708,7 @@ bool Dflash2Drafter::take_batch(uint64_t gen, int i, cudaStream_t s, int32_t* id
     std::copy(h_ids_ + (size_t) i * D1, h_ids_ + (size_t) i * D1 + n, ids);
     std::copy(h_conf_ + (size_t) i * D1, h_conf_ + (size_t) i * D1 + n, conf);
     out_n = n;
+    trace(i, ids, n);
     return true;
 }
 
@@ -701,6 +720,7 @@ bool Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n, 
     std::copy(h_ids_, h_ids_ + n, ids);
     std::copy(h_conf_, h_conf_ + n, conf);
     out_n = n;
+    trace(0, ids, n);
     return true;
 }
 

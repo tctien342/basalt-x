@@ -260,7 +260,7 @@ int cache_size(Context& context) {
             if (tp_on && o.batch >= 2 && slot_windows)
                 graph_floor = basalt::core::Verifier::batch_graph_count(rows) * kBatchGraphReservePerCount;
             first_b += (int64_t) batch_first_bytes(slot_windows, rows, (uint64_t) o.window_graph_bytes, o.batch,
-                                                   batch_windows && *context.df_on ? context.dflash2->ring_set_bytes() : 0,
+                                                   batch_windows && *context.df_on && !context.dflash2->has_rings(o.batch - 1) ? context.dflash2->ring_set_bytes() : 0,
                                                    basalt::core::vmm::granularity());
         }
         if (rows < want)

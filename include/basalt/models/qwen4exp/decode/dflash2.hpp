@@ -32,6 +32,7 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/kernels/window_gemm.hpp"
+#include "basalt/models/qwen4exp/decode/dflash2_held.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2_vocab_map.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -143,10 +144,16 @@ public:
     /// caller makes room for it first (the server counts it against the expert cache); commit, commit_window, draft and
     /// draft_batch refuse a session without one.
     bool rings_for(int sess, std::string& err);
-    /// A slot copy leaves its drafter's rings behind. Start attention at the copied position; 0 clears the floor.
+    /// Session `sess` goes on at `pos` with a conversation its rings hold nothing of (a new one: pos 0; cells restored or
+    /// copied without the rings): drafts read only what is committed from there on.
     void forget_before(int sess, int64_t pos);
-    /// Keep a copied slot's history contiguous when a prompt chunk only commits its tail.
-    void skip_prompt_gap(int sess, int64_t tail);
+    /// A read of `sess` starts at `pos`: the rows its rings hold from there on belong to an abandoned continuation.
+    void rewind_to(int sess, int64_t pos);
+    /// Session `to` takes over `from`'s conversation below `pos`: its rings' rows with it, as far as they still hold it.
+    /// No work may be in flight on either session.
+    bool copy_rings(int from, int to, int64_t pos, std::string& err);
+    /// What the rings of `sess` hold of its conversation.
+    Dflash2Held held(int sess);
     /// The target's head (Q8_0 rows the native MMVQ takes) and its vocabulary.
     bool bind(const NativeHead* head, int64_t n_vocab, std::string& err);
     /// The device bytes `bind` allocates after a `load` of this config, draft vocabulary and `sessions`, for a head of this
@@ -249,6 +256,7 @@ public:
 
 private:
     friend struct VerifierDiskTestAccess;
+    friend struct Dflash2RingTestAccess;
     /// A projection as the window gemm reads it: BF16 rows, Q8 planes or NVFP4 planes (`scale` its FP32 multiplier).
     struct Mat {
         const uint8_t* w = nullptr;
@@ -293,7 +301,7 @@ private:
     float *hidden_norm_ = nullptr, *norm_ = nullptr;
     std::vector<Layer> L_;
     std::vector<std::vector<Ring>> rings_;   // [session][layer]
-    std::vector<int64_t> from_;              // [session] the lowest position its rings hold of its conversation
+    std::vector<Dflash2Held> held_;          // [session] the positions of its conversation its rings hold
     const NativeHead* head_ = nullptr;
     // scratch: a lane's taps and commit buffers, lane 0's also the draft's
     struct Lane {
@@ -331,7 +339,7 @@ private:
     // the draft vocabulary: position p of the head's list is token map[p]: the base list, the context rows (a ring), -1 padding
     FileRange vocab_;
     Dflash2VocabMap vocab_map_;
-    std::mutex from_mu_;                ///< guards from_, the per-session ring floor: the serving thread (slot ops, decode
+    std::mutex held_mu_;                ///< guards held_, the per-session positions held: the serving thread (slot ops, decode
                                         ///< windows) and the prompt-read thread both RMW it for the same session, and a
                                         ///< stale value makes attn_qk_prepare's slot p % cap_ land outside what was
                                         ///< projected (an OOB ring write)
@@ -367,6 +375,11 @@ private:
     bool df_batch_graph_on_ = true;
     bool batch_warmed_ = false;
     bool graph_position_ok(int sess, int64_t pos, int block);
+    /// The lowest position draft `row` of a call reads, its block's cells counted as written.
+    int64_t draft_floor(int row, int sess, int32_t anchor, int64_t pos, int block);
+    void trace(int row, const int32_t* ids, int n) const;
+    struct Launched { int sess = 0; int32_t anchor = 0; int64_t pos = 0, floor = 0; };
+    Launched launched_[kBatchSlots];   ///< the last call's drafts
     Dflash2GraphCache graph_cache_;
     std::vector<cudaGraphExec_t> parts_;   // a draft's parts between its attention calls, as graphs
     bool graphs_ = true;

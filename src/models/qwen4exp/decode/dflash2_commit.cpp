@@ -55,14 +55,39 @@ uint64_t Dflash2Drafter::ring_set_bytes(const Dflash2Config& c) {
 }
 
 void Dflash2Drafter::forget_before(int sess, int64_t pos) {
-    std::lock_guard<std::mutex> guard(from_mu_);
-    if (sess >= 0 && (size_t) sess < from_.size()) from_[(size_t) sess] = std::max<int64_t>(pos, 0);
+    std::lock_guard<std::mutex> guard(held_mu_);
+    if (sess >= 0 && (size_t) sess < held_.size()) held_[(size_t) sess].reset(pos);
 }
 
-void Dflash2Drafter::skip_prompt_gap(int sess, int64_t tail) {
-    std::lock_guard<std::mutex> guard(from_mu_);
-    if (sess >= 0 && (size_t) sess < from_.size() && from_[(size_t) sess] > 0)
-        from_[(size_t) sess] = std::max(from_[(size_t) sess], tail);
+void Dflash2Drafter::rewind_to(int sess, int64_t pos) {
+    std::lock_guard<std::mutex> guard(held_mu_);
+    if (sess >= 0 && (size_t) sess < held_.size()) held_[(size_t) sess].rewind(pos);
+}
+
+Dflash2Held Dflash2Drafter::held(int sess) {
+    std::lock_guard<std::mutex> guard(held_mu_);
+    return sess >= 0 && (size_t) sess < held_.size() ? held_[(size_t) sess] : Dflash2Held{};
+}
+
+bool Dflash2Drafter::copy_rings(int from, int to, int64_t pos, std::string& err) {
+    if (from == to || !has_rings(from) || !has_rings(to)) {
+        err = "dflash2: a copy between sessions without their rings";
+        return false;
+    }
+    Dflash2Held h = held(from);
+    if (pos > h.hi) h.reset(pos);
+    else h.rewind(pos);
+    if (h.lo < h.hi) {
+        const cudaError_t copied = cudaMemcpy(rings_[(size_t) to][0].k, rings_[(size_t) from][0].k, ring_set_bytes(), cudaMemcpyDeviceToDevice);
+        const cudaError_t landed = cudaStreamSynchronize(nullptr);
+        if (copied != cudaSuccess || landed != cudaSuccess) {
+            err = std::string("dflash2: copying a session's rings: ") + cudaGetErrorString(copied != cudaSuccess ? copied : landed);
+            return false;
+        }
+    }
+    std::lock_guard<std::mutex> guard(held_mu_);
+    held_[(size_t) to] = h;
+    return true;
 }
 
 bool Dflash2Drafter::rings_for(int sess, std::string& err) {
@@ -111,7 +136,7 @@ bool Dflash2Drafter::commit(int lane, int sess, int row0, int n, int64_t pos, cu
         }
         return true;
     }
-    { std::lock_guard<std::mutex> guard(from_mu_); from_[(size_t) sess] = std::min(from_[(size_t) sess], pos); }
+    { std::lock_guard<std::mutex> guard(held_mu_); held_[(size_t) sess].commit(pos, n, n, cap_); }
     Lane& ln = lane_[lane];
     if (lane == 1) s = own_;
     const int64_t N = n_embd_, KV = (int64_t) c_.n_kv * c_.head_dim, K = tap_ld();
@@ -190,9 +215,9 @@ bool Dflash2Drafter::commit_window(const int* sess, const int* row0, const int* 
             return false;
         }
     {
-        std::lock_guard<std::mutex> guard(from_mu_);
+        std::lock_guard<std::mutex> guard(held_mu_);
         for (int i = 0; i < count; ++i)
-            if (n[i] > 0) from_[(size_t) sess[i]] = std::min(from_[(size_t) sess[i]], pos[i]);
+            held_[(size_t) sess[i]].commit(pos[i], n[i], (i + 1 < count ? row0[i + 1] : T) - row0[i], cap_);
     }
     Lane& ln = lane_[0];
     const int64_t N = n_embd_, KV = (int64_t) c_.n_kv * c_.head_dim, K = tap_ld();

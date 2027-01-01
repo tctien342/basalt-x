@@ -543,6 +543,7 @@ Result Engine::fork_shared_core(int b, int donor, int64_t cells, int64_t committ
     if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return {Status::Error, e};
     if (real && mtp_on && (!batch_spec || !mtp.fork_store(donor, b, cells, committed, e)))
         return {Status::Refused, e.empty() ? "shared host KV: private draft store unavailable" : e};
+    if (real && df_on && !dflash2.copy_rings(donor, b, cells, e)) return {Status::Error, e};
     // Restore only the retained edge and pooled indexer. GDN/PLE/tail were restored privately by the caller.
     const size_t pages = (size_t) cells / ps;
     if (cells % ps && (!shared_write(b, cells, cells + 1, e) ||
