@@ -85,8 +85,6 @@ export function Side({ sandbox: { folder, line, jobs, refresh, onSeen } }: { san
     <aside aria-label="This chat and the engine" className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto">
       <Todos />
       {way ? <Panel title={busy ? "This reply" : "Last reply"} className="shrink-0 animate-none!"><WayBar /></Panel> : null}
-      <Trace jobs={jobs} />
-      <Sandbox folder={folder} line={line} refresh={refresh} onSeen={onSeen} />
       <Panel title="Engine" className="shrink-0" actions={<Status tone={d.tone} live={d.busy} className="text-sm">{d.word}</Status>}>
         <Sketch className="-mx-4 mb-1 block h-38 w-[calc(100%+2rem)]" />
         <p className="num mb-4 min-h-5 text-sm text-pretty text-fg-3">{d.detail}</p>
@@ -108,6 +106,8 @@ export function Side({ sandbox: { folder, line, jobs, refresh, onSeen } }: { san
           ))}
         </ul>
       </Panel>
+      <Trace jobs={jobs} />
+      <Sandbox folder={folder} line={line} refresh={refresh} onSeen={onSeen} />
     </aside>
   )
 }
