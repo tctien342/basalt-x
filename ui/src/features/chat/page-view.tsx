@@ -12,7 +12,7 @@ const PHONE = 390
 /** `run`: another number runs it again, at the height it has. */
 export function PageView({ source, run, narrow, full, onFail }: { source: string; run: number; narrow: boolean; full: boolean; onFail(why: string): void }) {
   const frame = useRef<HTMLIFrameElement>(null), area = useRef<HTMLDivElement>(null), [net, setNet] = useState(false), [near, setNear] = useState(false)
-  const from = hosts(source), shut = from.length > 0 && !net, fail = useRef(onFail)
+  const [kept, setKept] = useState({ of: source, hosts: [] as string[] }), from = [...new Set([...hosts(source), ...(kept.of === source ? kept.hosts : [])])], shut = from.length > 0 && !net, fail = useRef(onFail)
   useLayoutEffect(() => { fail.current = onFail })
   const [room, setRoom] = useState({ width: 0, tall: 0 }), sizes = sizesOf({ width: narrow ? Math.min(PHONE, room.width) : room.width, tall: room.tall, phone: narrow, svg: svgOf(source) }), [height, setHeight] = useState(() => startOf(sizes))
   if (height.base !== sizes.base || height.most !== sizes.most) setHeight(startOf(sizes))
@@ -38,11 +38,14 @@ export function PageView({ source, run, narrow, full, onFail }: { source: string
       if (!frame.current || e.source !== frame.current.contentWindow || !e.data || e.data.basaltPreview !== 1) return
       const { height: high, view } = e.data
       if (Number.isFinite(high) && Number.isFinite(view)) setHeight((h) => heard(h, high, view))
+      // what was kept from it although nothing in its text says so
+      const { blocked } = e.data
+      if (!net && typeof blocked === "string" && /^[\w.-]{1,100}$/.test(blocked)) setKept((k) => (k.of !== source ? { of: source, hosts: [blocked] } : k.hosts.includes(blocked) || k.hosts.length > 9 ? k : { of: source, hosts: [...k.hosts, blocked] }))
       if (typeof e.data.error === "string" && first && !shut) { first = false; fail.current(e.data.error.slice(0, 500)) }
     }
     window.addEventListener("message", hear)
     return () => window.removeEventListener("message", hear)
-  }, [shut, run])
+  }, [shut, run, net, source])
   useEffect(() => { frame.current?.contentWindow?.postMessage({ basaltSize: 1 }, "*") }, [height.at, height.most])
   return (
     <>

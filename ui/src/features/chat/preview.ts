@@ -7,12 +7,13 @@ const OPEN = "default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; form
 
 /** Gives pages that keep something a store that forgets, as the browser has none for them. */
 const STORES = `for(const k of ["localStorage","sessionStorage"])try{window[k].length}catch{const m=new Map();Object.defineProperty(window,k,{value:{getItem:n=>m.has(String(n))?m.get(String(n)):null,setItem:(n,v)=>{m.set(String(n),String(v))},removeItem:n=>{m.delete(String(n))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}})}`
-/** Runs first in the frame: tells its errors. `lines`: where an error was thrown and from where that was called; our own script stands on line 1. */
+/** Runs first in the frame: tells its errors, and the host of what the rules kept it from loading, which the browser does not count as an error. `lines`: where an error was thrown and from where that was called; our own script stands on line 1. */
 const HELPER = `(()=>{const say=m=>parent.postMessage({basaltPreview:1,...m},"*");
 ${STORES}
 const lines=(x,n)=>[...new Set([n,...[...String(x&&x.stack||"").matchAll(/(?:about:srcdoc|data:text\\/javascript[^\\s:]*):(\\d+):\\d+/g)].map(m=>+m[1]).filter(l=>l>1)])].filter(Boolean).slice(0,5);
 addEventListener("error",e=>{if(e.message)say({error:e.message+(e.lineno?" (line "+e.lineno+")":""),lines:lines(e.error,e.lineno)})});
-addEventListener("unhandledrejection",e=>{const r=e.reason;say({error:String(r&&r.message||r),lines:lines(r)})})})()`.replace(/\n/g, "")
+addEventListener("unhandledrejection",e=>{const r=e.reason;say({error:String(r&&r.message||r),lines:lines(r)})});
+addEventListener("securitypolicyviolation",e=>{const m=/^(?:https?|wss?):\\/\\/([^/:?#]+)/.exec(e.blockedURI);if(m)say({blocked:m[1]})})})()`.replace(/\n/g, "")
 /** Tells how high the page is and in what height of the frame (frame-size.ts), once its pictures and fonts are there, and when one of the two is another. In another height a page sets itself anew, often a moment later: until that is over nothing is told. A frame out of sight hears of its new height only when it is seen, so it is asked (`basaltSize`), and answers in any case. */
 const SIZE = `(()=>{let was="",on=false,rest;const size=()=>{if(rest)return;const d=document.documentElement,view=innerHeight,height=Math.ceil(d.scrollHeight+view-d.clientHeight);if(on&&was!==(was=height+" "+view))parent.postMessage({basaltPreview:1,height,view},"*")},
 begin=()=>{if(on||!document.body)return;on=true;const seen=new ResizeObserver(size);seen.observe(document.documentElement);seen.observe(document.body);size()};
@@ -87,10 +88,13 @@ export function wholeDoc(source: string, net: boolean, picture: boolean, more = 
 }
 
 const LOADS = [/<(?:script|img|link|iframe|video|audio|source|embed)\b[^>]*?\b(?:src|href)\s*=\s*["']?((?:https?:)?\/\/[^"'\s>]+)/gi, /\burl\(\s*["']?((?:https?:)?\/\/[^"')\s]+)/gi, /\b(?:from|import|fetch\(|import\()\s*["'`](https?:\/\/[^"'`\s]+)/gi]
-/** The addresses the page would load something from, by host. */
+/** An import map names the addresses of a page's modules, as of three.js: in the code stand only their short names. */
+const MAP = /<script\b[^>]*\btype\s*=\s*["']?importmap\b[^>]*>([\s\S]*?)<\/script/gi
+/** The addresses the page would load something from, by host. What is put together by its code is not seen here: the frame tells of that (HELPER). */
 export function hosts(source: string): string[] {
   const found = new Set<string>()
-  for (const r of LOADS) for (const m of source.matchAll(r)) { const h = /^(?:https?:)?\/\/([^/:?#]+)/i.exec(m[1])?.[1]; if (h) found.add(h.toLowerCase()) }
+  const named = [...source.matchAll(MAP)].flatMap((m) => [...m[1].matchAll(/:\s*"((?:https?:)?\/\/[^"\s]+)"/g)])
+  for (const m of [...LOADS.flatMap((r) => [...source.matchAll(r)]), ...named]) { const h = /^(?:https?:)?\/\/([^/:?#]+)/i.exec(m[1])?.[1]; if (h) found.add(h.toLowerCase()) }
   return [...found]
 }
 

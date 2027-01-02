@@ -23,6 +23,8 @@ test("this page allows no frame to go anywhere, and the frame has no origin", ()
 })
 test("which hosts a page wants, and what is a page", () => {
   expect(hosts(`<script src="https://cdn.x.com/a.js"></script><a href="https://no.com">l</a><style>@import url(//fonts.y.com/c)</style><script>fetch('https://api.z.com/1')</script>`)).toEqual(["cdn.x.com", "fonts.y.com", "api.z.com"])
+  const map = (json: string) => hosts(`<script type="importmap">${json}</script><script type="module">import * as T from "three"</script>`)
+  expect([map(`{"imports":{"three":"https://cdn.x.com/three@1/build/three.module.js","three/addons/":"https://cdn.x.com/three@1/examples/jsm/"}}`), map(`{"imports":{"a":"./a.js","b":"data:text/javascript,1"},"scopes":{"/":{"c":"//d.y.com/c.js"}}}`)]).toEqual([["cdn.x.com"], ["d.y.com"]])
   expect([isPage("<!doctype html><p>"), isPage("<svg/>"), isPage("<div>hi</div>")]).toEqual([true, true, false])
 })
 const of = (doc: string) => [...doc.matchAll(/Content-Security-Policy\\?" content=\\?"([^"\\]*)/g)].map((m) => m[1])
