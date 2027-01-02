@@ -40,7 +40,7 @@ async function open({ over = true, models = ["m-base", "m-coder"], s = server(),
 const choose = async (alias: string) => { press("Add alias"); await tick(); press(new RegExp(`^${alias}`)) }
 
 test("over: chosen with its level, its column comes by itself, the others are not touched, and it is in the history and in Run again", async () => {
-  const { s, c, id, end } = await open({ seed: 4 }), before = c.get().run!.sides
+  const { s, c, id, end } = await open({ temperature: 0 }), before = c.get().run!.sides
   await c.rows()
   await choose("writer")
   fireEvent.click(screen.getByRole("radio", { name: /^No thinking/ }))
@@ -56,7 +56,7 @@ test("over: chosen with its level, its column comes by itself, the others are no
   expect(c.get().rows![0]).toMatchObject({ counts: { all: 3, done: 3 }, columns: [{ model: "m-base" }, { model: "m-coder" }, { model: "m-writer", effort: "none" }] })
   press("Run again")
   await tick(5)
-  expect(s.calls.at(-1)!.body).toMatchObject({ seed: 4, aliases: [{ model: "m-base" }, { model: "m-coder" }, { model: "m-writer", effort: "none" }] })
+  expect(s.calls.at(-1)!.body).toMatchObject({ temperature: 0, aliases: [{ model: "m-base" }, { model: "m-coder" }, { model: "m-writer", effort: "none" }] })
 })
 test("while it runs, seen by a second page too, with each answer in its place when there are several", async () => {
   const { s, c, id, end } = await open({ over: false, repeats: 2 }), other = real.createCompare({ client: s.client, again: 5 }), off = other.watch(id)

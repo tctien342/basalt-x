@@ -78,12 +78,12 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, was
   }
   const clear = (w: Whole, a: Answer, anew: Answer["anew"] = null) => { goes.set(`${w.id} ${a.n}`, (goes.get(`${w.id} ${a.n}`) ?? 0) + 1); Object.assign(a, { state: "waiting", why: null, text: "", thinking: "", by: a.try > 1 ? "patch" : null, patch: "", places: null, left_out: null, finish: null, error: null, anew, started: null, ended: null, figures: NONE, ...(a.try > 1 ? {} : { speed: null }) }); if (a.try === 1) gaveWay.delete(a); speeds(w); answer(w, a, true) }
   /** The try that is there becomes the last of those before. */
-  const next = (a: Answer) => { a.earlier = [...a.earlier, { try: a.try, seed: a.seed, thinking: a.thinking, text: a.text, by: a.by, patch: a.patch, places: a.places, left_out: a.left_out, said: a.said, finish: a.finish, figures: a.figures, check: a.check }]; a.try++; a.check = null; a.said = null }
+  const next = (a: Answer) => { a.earlier = [...a.earlier, { try: a.try, thinking: a.thinking, text: a.text, by: a.by, patch: a.patch, places: a.places, left_out: a.left_out, said: a.said, finish: a.finish, figures: a.figures, check: a.check }]; a.try++; a.check = null; a.said = null }
   /** One that was over is in the queue again. */
   const begin = (w: Whole) => { if (order.includes(w.id)) return; w.state = "queued"; w.why = "queue"; w.ended = null; order.splice(runs() ? 1 : 0, 0, w.id); told(w) }
   const gone = new Set<string>()
   const stop = (w: Whole, a: Answer) => { if (over(a.state)) return; Object.assign(a, { state: "stopped", why: null, ended: now() }); answer(w, a) }
-  const blank = (n: number, c: number, r: number, asked: Asked): Answer => ({ n, speed: null, column: c, repeat: r + 1, seed: asked.seed === null ? null : asked.seed + r, state: "waiting", why: null, thinking: "", text: "", by: null, patch: "", places: null, left_out: null, finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE })
+  const blank = (n: number, c: number, r: number): Answer => ({ n, speed: null, column: c, repeat: r + 1, state: "waiting", why: null, thinking: "", text: "", by: null, patch: "", places: null, left_out: null, finish: null, error: null, anew: null, changed: [], ...FIRST, started: null, ended: null, figures: NONE })
   function add(s: Start & { by?: Whole["by"] }): Whole {
     const strange = s.aliases.filter((a) => !models.includes(a.model)).map((a) => a.model)
     if (!s.prompt?.trim()) throw new Refused(400, "A prompt is needed.")
@@ -95,10 +95,10 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, was
       return { name: f.filename ?? (f.file as { filename: string }).filename, type: /^data:([^;,]*)/.exec(url)?.[1] ?? "", bytes: url.slice(url.indexOf(",") + 1) }
     })
     files.set(id, kept)
-    const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", temperature: null, seed: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
+    const asked: Asked = { title: s.title || s.prompt.split("\n")[0].slice(0, 80), instruction: "", repeats: 1, order: "all", temperature: null, ...s, retries: (s.kind ?? "text") === "text" ? 0 : s.retries ?? 2, files: kept.map((f, i) => ({ name: f.name, type: f.type, size: atob(f.bytes).length, file: i })) }
     const w: Whole = {
-      id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, seq: 0, base: served, asked, columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "", ...was?.(a.model) } })),
-      answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c) => blank(asked.order === "measured" ? c * asked.repeats + r : r * asked.aliases.length + c, c, r, asked))).flat().sort((a, b) => a.n - b.n), measured_on: null,
+      id, title: asked.title, kind: asked.kind, state: "queued", why: "queue", place: null, by: s.by ?? { who: "hand", chat: null }, at: now(), started: null, ended: null, seq: 0, base: served, asked, keywords: Array.from({ length: asked.repeats }, (_, r) => Array.from({ length: 5 }, (_, k) => `word ${r * 5 + k + 1}`)), columns: asked.aliases.map((a) => ({ model: a.model, effort: a.effort ?? null, was: { display: a.model, avatar: "", ...was?.(a.model) } })),
+      answers: Array.from({ length: asked.repeats }, (_, r) => asked.aliases.map((_, c) => blank(asked.order === "measured" ? c * asked.repeats + r : r * asked.aliases.length + c, c, r))).flat().sort((a, b) => a.n - b.n), measured_on: null,
     }
     all.set(id, w)
     order.push(id)
@@ -157,7 +157,7 @@ export function comparisons({ models, base = "flash-next", slots = Infinity, was
       if (c >= 6) throw new Refused(409, "a comparison has at most 6 aliases")
       w.columns = [...w.columns, { model, effort, was: { display: model, avatar: "", ...was?.(model) }, ...(served === w.base ? {} : { base: served }) }]
       w.asked = { ...w.asked, aliases: [...w.asked.aliases, { model, effort }] }
-      w.answers = [...w.answers, ...Array.from({ length: w.asked.repeats }, (_, r) => blank(n + r, c, r, w.asked))]
+      w.answers = [...w.answers, ...Array.from({ length: w.asked.repeats }, (_, r) => blank(n + r, c, r))]
       if (served !== w.base && w.measured_on) w.measured_on = { ...w.measured_on, mixed: true }
       speeds(w)
       emit(w, "snapshot", { comparison: { ...w, place: placeOf(w) } }); begin(w)

@@ -18,7 +18,7 @@ const FILES_LONG = 28_000_000, DRAW_MS = { text: 100, html: 250, svg: 250 }, PAG
 /** `kept`: it lies with an older comparison, from where the server takes it. */
 export interface Chosen extends Attachment { kept?: { from: string; file: number } }
 export interface Compare {
-  prompt: string; kind: Kind; picks: Pick[]; /** Answers of each alias. */ times: number; way: Order; temperature: number | null; seed: number | null; /** How often a faulty page or drawing goes back. */ retries: number
+  prompt: string; kind: Kind; picks: Pick[]; /** Answers of each alias. */ times: number; way: Order; temperature: number | null; /** How often a faulty page or drawing goes back. */ retries: number
   /** What goes with a prompt of each kind, where it was changed. */ notes: Partial<Record<Kind, string>>
   /** They go with the prompt. */ files: Chosen[]; /** Files that are being read. */ reading: number
   /** It is on its way to the server. */ starting: boolean
@@ -29,36 +29,31 @@ export interface Compare {
   /** null: not asked yet. */ models: Model[] | null; /** Why there is no list. */ noModels: string
   /** What an alias is, in its owner's words. */ about: Record<string, string>
 }
-type Choice = globalThis.Pick<Compare, "kind" | "picks" | "times" | "way" | "temperature" | "seed" | "retries" | "notes">
+type Choice = globalThis.Pick<Compare, "kind" | "picks" | "times" | "way" | "temperature" | "retries" | "notes">
 /** How this browser shows one: whether the names are hidden, and its columns from left to right. */
 type View = globalThis.Pick<Run, "hidden" | "order"> & { /** An alias came while they were hidden: at work it shows which it is, so they are mixed once more when all is over. */ came?: boolean }
 
 function kept<T>(key: string): Partial<T> { try { return JSON.parse(localStorage.getItem(key) ?? "{}") as Partial<T> } catch { return {} } }
 const keep = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)) } catch { /* full or shut: it is chosen again next time */ } }
-/** At temperature 0 the seed says nothing: two answers of one alias would be the same. So there is no 0 with more than one. */
-const warm = (times: number, temperature: number | null) => (times > 1 && temperature === 0 ? null : temperature)
 function lastChoice(): Partial<Choice> {
   const v = kept<Choice>(KEY), picks = Array.isArray(v.picks) ? v.picks.filter((p) => typeof p?.model === "string" && typeof p.effort === "string").slice(0, MOST) : []
   const num = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n : null)
-  const times = TIMES.includes(v.times!) ? v.times! : 1
-  return { kind: v.kind && v.kind in NOTES ? v.kind : "text", picks, times, way: v.way === "one" || v.way === "measured" ? v.way : "all", temperature: warm(times, num(v.temperature)), seed: num(v.seed), retries: RETRIES.includes(v.retries!) ? v.retries : 2, notes: v.notes && typeof v.notes === "object" ? v.notes : {} }
+  return { kind: v.kind && v.kind in NOTES ? v.kind : "text", picks, times: TIMES.includes(v.times!) ? v.times : 1, way: v.way === "one" || v.way === "measured" ? v.way : "all", temperature: num(v.temperature), retries: RETRIES.includes(v.retries!) ? v.retries : 2, notes: v.notes && typeof v.notes === "object" ? v.notes : {} }
 }
 
 const rest = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => { const t = setTimeout(ok, ms); signal.addEventListener("abort", () => { clearTimeout(t); ok() }, { once: true }) })
 
 export function createCompare({ client = api, random = Math.random, again = 500 }: { client?: globalThis.Pick<Api, "models" | "lora" | "comparisons">; random?(): number; /** ms until a lost connection is tried again, twice as long each time. */ again?: number } = {}) {
   const calls = client.comparisons
-  let state: Compare = { prompt: "", kind: "text", picks: [], times: 1, way: "all", temperature: null, seed: null, retries: 2, notes: {}, files: [], reading: 0, starting: false, run: null, link: "", queue: null, rows: null, more: null, find: "", noRows: "", models: null, noModels: "", about: {}, ...lastChoice() }
+  let state: Compare = { prompt: "", kind: "text", picks: [], times: 1, way: "all", temperature: null, retries: 2, notes: {}, files: [], reading: 0, starting: false, run: null, link: "", queue: null, rows: null, more: null, find: "", noRows: "", models: null, noModels: "", about: {}, ...lastChoice() }
   const listeners = new Set<() => void>(), views = new Map(Object.entries(kept<Record<string, View>>(VIEWS)) as [string, View][])
   let asks = 0, turns = 0
 
   const set = (p: Partial<Compare>) => { state = { ...state, ...p }; for (const f of listeners) f() }
   const choose = (p: Partial<Choice>) => {
-    const next = { ...state, ...p }, temp = warm(next.times, next.temperature)
-    if (temp !== next.temperature) toast(`Temperature 0 is off: with ${next.times}x all answers of an alias would be the same`)
-    set({ ...p, temperature: temp })
-    const { kind, picks, times, way, temperature, seed, retries, notes } = state
-    keep(KEY, { kind, picks, times, way, temperature, seed, retries, notes })
+    set(p)
+    const { kind, picks, times, way, temperature, retries, notes } = state
+    keep(KEY, { kind, picks, times, way, temperature, retries, notes })
   }
   function viewOf(id: string, columns: number, over: boolean): View {
     const v = views.get(id), plain = Array.from({ length: columns }, (_, i) => i), had = v?.order?.length ?? 0
@@ -126,7 +121,7 @@ export function createCompare({ client = api, random = Math.random, again = 500 
   /** What was asked once, as it is asked again; its files are taken from there. */
   const same = (r: Run): Start => ({
     prompt: r.prompt, kind: r.kind, instruction: r.note, title: r.title, aliases: lined(r).map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: r.times, order: r.way, ...(r.kind === "text" ? {} : { retries: r.retries }),
-    ...(warm(r.times, r.temperature) === null ? {} : { temperature: r.temperature! }), ...(r.seed === null ? {} : { seed: r.seed }), ...(r.files.length ? { files: r.files.map((f) => ({ type: "kept", from: r.id, file: f.file })) } : {}),
+    ...(r.temperature === null ? {} : { temperature: r.temperature }), ...(r.files.length ? { files: r.files.map((f) => ({ type: "kept", from: r.id, file: f.file })) } : {}),
   })
   async function send(body: Start): Promise<Whole | null> {
     if (state.starting) return null
@@ -139,10 +134,10 @@ export function createCompare({ client = api, random = Math.random, again = 500 
   }
   const showNow = (w: Whole | null) => { if (w) set({ run: shown(toldOf(w)), link: "" }); return w?.id ?? null }
   const form = (): Start => {
-    const { prompt, kind, picks, times, way, temperature, seed, retries, notes, files } = state
+    const { prompt, kind, picks, times, way, temperature, retries, notes, files } = state
     return {
       prompt: prompt.trim(), kind, instruction: (notes[kind] ?? NOTES[kind]).trim(), aliases: picks.map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: times, order: way, ...(kind === "text" ? {} : { retries }),
-      ...(temperature === null ? {} : { temperature }), ...(seed === null ? {} : { seed }), ...(files.length ? { files: files.map((f) => (f.kept ? { type: "kept", ...f.kept } : partOf(f))) } : {}),
+      ...(temperature === null ? {} : { temperature }), ...(files.length ? { files: files.map((f) => (f.kept ? { type: "kept", ...f.kept } : partOf(f))) } : {}),
     }
   }
   const whole = () => !!state.prompt.trim() && state.picks.length >= FEWEST && !state.reading
@@ -252,7 +247,7 @@ export function createCompare({ client = api, random = Math.random, again = 500 
     /** What was asked, with all its settings, in the form again. */
     reuse(run: Run) {
       const known = state.models ?? [], picks = lined(run).map(({ model, effort }) => ({ model, effort })).filter((p) => !known.length || known.some((m) => m.id === p.model))
-      choose({ kind: run.kind, times: run.times, way: run.way, temperature: run.temperature, seed: run.seed, ...(run.kind === "text" ? {} : { retries: run.retries }), notes: { ...state.notes, [run.kind]: run.note }, ...(picks.length >= FEWEST ? { picks } : {}) })
+      choose({ kind: run.kind, times: run.times, way: run.way, temperature: run.temperature, ...(run.kind === "text" ? {} : { retries: run.retries }), notes: { ...state.notes, [run.kind]: run.note }, ...(picks.length >= FEWEST ? { picks } : {}) })
       set({ prompt: run.prompt, files: [] })
       if (run.files.length) void filesOf(run).then((files) => set({ files: [...files, ...state.files] }), () => toast("The files of this comparison did not come", { tone: "err" }))
     },

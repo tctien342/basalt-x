@@ -6,7 +6,7 @@ import { cn } from "cn"
 import { Avatar } from "@/components/avatar"
 import { Button } from "@/components/ui/button"
 import { tried } from "@/components/ui/failure"
-import { Field, Input, Textarea } from "@/components/ui/fields"
+import { Input, Textarea } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { Sideways } from "@/components/ui/sideways"
 import { toast } from "@/components/ui/toast"
@@ -195,7 +195,7 @@ function Level({ model, value, name, onChange }: { model: Model | undefined; val
 /** Where an own temperature begins. */
 const FIRST_OWN = 0.7
 function More() {
-  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), way = useCompare((s) => s.way), times = useCompare((s) => s.times), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), way === "one" && "one by one", way === "measured" && "measures speed", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
+  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), way = useCompare((s) => s.way), temperature = useCompare((s) => s.temperature), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), way === "one" && "one by one", way === "measured" && "measures speed", temperature !== null && `temperature ${temperature}`].filter(Boolean).join(", ")
   const warmth = temperature === null ? "alias" : temperature === 0 ? "zero" : "own"
   const num = (v: string, low: number, high: number) => (v.trim() && Number.isFinite(Number(v)) ? Math.min(high, Math.max(low, Number(v))) : null)
   return (
@@ -203,10 +203,10 @@ function More() {
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Temperature</p>
         <div className="flex items-center gap-2">
-          <Segmented label="Temperature" value={warmth} onChange={(v) => compare.choose({ temperature: v === "alias" ? null : v === "zero" ? 0 : FIRST_OWN })} options={[{ value: "alias", label: "As each alias has it" }, ...(times > 1 ? [] : [{ value: "zero" as const, label: "0" }]), { value: "own", label: "Own" }]} />
+          <Segmented label="Temperature" value={warmth} onChange={(v) => compare.choose({ temperature: v === "alias" ? null : v === "zero" ? 0 : FIRST_OWN })} options={[{ value: "alias", label: "As each alias has it" }, { value: "zero", label: "0" }, { value: "own", label: "Own" }]} />
           {warmth === "own" ? <Input key={temperature} aria-label="Own temperature" type="number" min={0} max={2} step={0.1} defaultValue={temperature ?? ""} className="num h-8 min-w-0 flex-1 px-2" onBlur={(e) => compare.choose({ temperature: num(e.target.value, 0, 2) })} /> : null}
         </div>
-        <p className="mt-1.5 text-sm text-pretty text-fg-3">{warmth === "own" ? "The same for every alias, from 0 to 2. Higher: more varied words." : times > 1 ? `0 is only for 1x: with ${times}x all answers of an alias would be the same.` : "0: the likeliest word each time. For fair tests of facts and code; long answers can still differ from run to run."}</p>
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">{warmth === "own" ? "The same for every alias, from 0 to 2. Higher: more varied words." : "0: the likeliest word each time. For fair tests of facts and code; long answers can still differ from run to run."}</p>
       </div>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Order</p>
@@ -220,10 +220,7 @@ function More() {
           <p className="mt-1.5 text-sm text-pretty text-fg-3">{retries ? "Each answer is checked for errors. A faulty one goes back to its alias with what is wrong, so many times at most." : "Each answer is checked for errors, and stays as it is."}</p>
         </div>
       )}
-      <div>
-        <Field label="Seed">{(c) => <Input {...c} key={seed} type="number" step={1} placeholder="Random" defaultValue={seed ?? ""} className="num" onBlur={(e) => { const v = num(e.target.value, 0, Number.MAX_SAFE_INTEGER); compare.choose({ seed: v === null ? null : Math.round(v) }) }} />}</Field>
-        <p className="mt-1.5 text-sm text-pretty text-fg-3">With 2x or 3x the second and third answers take the next seeds, the same for every alias. A seed does not promise the same answer twice.</p>
-      </div>
+      <p className="text-sm text-pretty text-fg-3">Before it starts, the engine finds five keywords about your prompt for each answer and puts them at its end. Every alias gets the same five; the next answers of 2x and 3x get others, so they differ at temperature 0 too.</p>
       <p className="text-sm text-pretty text-fg-3">Each alias answers with its own instructions, adapters and settings. Its notes, tools and knowledge stay out, so a comparison never writes a note.</p>
     </Pop>
   )

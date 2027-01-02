@@ -9,7 +9,7 @@ export type WhenBusy = "share" | "pause"
 export interface Setting { when_busy: WhenBusy; limit: { unit: "percent" | "tokens"; value: number } | null; can_limit: boolean; why_not: string | null }
 /** All at once, one after another, or alias by alias, each answer alone at the engine so that its speed can be measured. */
 export type Order = "all" | "one" | "measured"
-export interface Asked { prompt: string; kind: Kind; instruction: string; title: string; aliases: { model: string; effort?: string | null }[]; repeats: number; order: Order; retries: number; temperature: number | null; seed: number | null; files: Kept[] }
+export interface Asked { prompt: string; kind: Kind; instruction: string; title: string; aliases: { model: string; effort?: string | null }[]; repeats: number; order: Order; retries: number; temperature: number | null; files: Kept[] }
 /** What was sent to start one: what is left out is as usual. */
 export type Start = globalThis.Pick<Asked, "prompt" | "kind" | "aliases"> & Partial<Omit<Asked, "files">> & { files?: object[] }
 
@@ -34,17 +34,17 @@ export interface Check { /** Null: nothing was found, but not all of it could be
 interface Counts { prompt_tokens: number | null; /** thinking and answer together. */ tokens: number | null; thinking_tokens: number | null; answer_tokens: number | null }
 /** How a retry was made; an older server says nothing of it. */
 interface How { by?: Mended["by"]; patch?: string; places?: number | null; left_out?: number | null; /** What a reader said was wrong, when it was asked for by hand. */ said?: string | null }
-export interface Tried extends How { try: number; seed: number | null; thinking: string; text: string; finish: string | null; figures: Counts; check: Check | null }
+export interface Tried extends How { try: number; thinking: string; text: string; finish: string | null; figures: Counts; check: Check | null }
 /** An event brings no texts, neither its own nor those of the earlier tries. */
 type Head_ = Omit<Answer, "text" | "thinking" | "patch" | "earlier"> & { earlier: Omit<Tried, "text" | "thinking" | "patch">[] }
 export interface Answer extends How {
   /** How many retries it may have, once one was asked for by hand; null: as all of them. */ retries?: number | null
   /** 1: the first one, 2: the first retry. */ try: number; check: Check | null; earlier: Tried[]; /** Of all tries together, once it is over. */ total: Omit<Counts, "prompt_tokens"> | null
-  n: number; column: number; repeat: number; seed: number | null; state: "waiting" | "reading" | "writing" | "checking" | "paused" | "done" | "stopped" | "failed"; why: Why | "faulty"
+  n: number; column: number; repeat: number; state: "waiting" | "reading" | "writing" | "checking" | "paused" | "done" | "stopped" | "failed"; why: Why | "faulty"
   thinking: string; text: string; finish: string | null; error: string | null; /** It was cut and asked again from its start. */ anew: { why: "restart" | "dropped" | "skipped"; at: number; times: number } | null; /** What of its alias was not any more as in `was`. */ changed?: string[]
   started: number | null; ended: number | null; figures: Counts; /** Of its first try, and only with `order` "measured". */ speed?: { rate: number | null; why: string | null; interrupted: number; first_s: number | null; read: number | null; reused: number | null } | null
 }
-export interface Whole extends Head { seq: number; pack?: string | null; measured_on?: Measured | null; asked: Asked; columns: { model: string; effort: string | null; was: Was; speed?: Speeds | null; /** Of an alias that was added while another model or pack was in use. */ base?: string; pack?: string }[]; /** In the order they are asked, which `order` decides: go by `column` and `repeat`. */ answers: Answer[] }
+export interface Whole extends Head { seq: number; /** Five for each repeat; null: not found yet, or asked before there were any. */ keywords?: string[][] | null; pack?: string | null; measured_on?: Measured | null; asked: Asked; columns: { model: string; effort: string | null; was: Was; speed?: Speeds | null; /** Of an alias that was added while another model or pack was in use. */ base?: string; pack?: string }[]; /** In the order they are asked, which `order` decides: go by `column` and `repeat`. */ answers: Answer[] }
 
 const STATE: Record<Answer["state"], State> = { waiting: "waits", reading: "reads", writing: "writes", checking: "checks", paused: "paused", done: "done", stopped: "stopped", failed: "failed" }
 const known = (v: number | null | undefined) => v ?? undefined
@@ -71,7 +71,7 @@ export function sideOf(a: Head_, { text, thinking, patch }: Words, earlier: Try[
 type Told = Omit<Run, "order" | "hidden">
 const head = (w: Omit<Whole, "answers">): Omit<Told, "sides" | "columns"> => ({
   id: w.id, title: w.title, state: w.state, why: w.why, place: w.place ?? null, by: w.by ?? { who: "hand", chat: null }, at: w.at, kind: w.kind, prompt: w.asked.prompt, note: w.asked.instruction ?? "", files: w.asked.files ?? [], times: w.asked.repeats, way: w.asked.order, speeds: w.columns.map((c) => c.speed ?? null), measured: w.measured_on ?? null,
-  temperature: w.asked.temperature ?? null, seed: w.asked.seed ?? null, retries: w.asked.retries ?? 0, model: w.base ?? undefined, pack: w.pack ?? undefined, waitsFor: w.waits_for ?? undefined,
+  temperature: w.asked.temperature ?? null, keywords: w.keywords ?? null, retries: w.asked.retries ?? 0, model: w.base ?? undefined, pack: w.pack ?? undefined, waitsFor: w.waits_for ?? undefined,
 })
 /** A whole one, in the place of what the page had. A page or drawing that did not merely grow since then is drawn from its beginning. */
 export function toldOf(w: Whole, had?: Told | null): Told {

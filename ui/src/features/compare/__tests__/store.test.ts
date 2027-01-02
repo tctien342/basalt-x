@@ -23,10 +23,10 @@ async function begin({ picks = ["m-base", "m-coder"], slots, more = {}, s = serv
 }
 
 test("what is sent: the prompt with what goes with it, the aliases as chosen and only the settings that were set", async () => {
-  const { s, c, start } = await begin({ more: { kind: "svg", seed: 7, times: 2, way: "one" } })
+  const { s, c, start } = await begin({ more: { kind: "svg", temperature: 0, times: 2, way: "one" } })
   c.pick(1, { effort: "none" })
   await start()
-  expect(s.calls[0].body).toEqual({ prompt: "Why is the sky blue?", kind: "svg", instruction: expect.stringMatching(/^Answer with one self-contained SVG/), aliases: [{ model: "m-base" }, { model: "m-coder", effort: "none" }], repeats: 2, order: "one", retries: 2, seed: 7 })
+  expect(s.calls[0].body).toEqual({ prompt: "Why is the sky blue?", kind: "svg", instruction: expect.stringMatching(/^Answer with one self-contained SVG/), aliases: [{ model: "m-base" }, { model: "m-coder", effort: "none" }], repeats: 2, order: "one", retries: 2, temperature: 0 })
 })
 test("an answer from waiting to done, with its tokens; one that fails harms no other", async () => {
   const { s, start, run, states } = await begin({ picks: ["m-base", "m-coder", "m-writer"], slots: 2 }), id = await start()
@@ -120,9 +120,9 @@ test("paused by hand and resumed", async () => {
   await settle(PACED)
   expect([run().state, states()[0]]).toEqual(["running", "reads"])
 })
-test("three answers each: round after round, with seeds that go on; one or a whole column is stopped and asked again", async () => {
-  const { s, c, start, run, states } = await begin({ slots: 4, more: { times: 3, seed: 40 } }), id = await start()
-  expect([states(), s.get(id)!.answers.map((a) => a.seed)]).toEqual([["reads", "reads", "reads", "reads", "waits", "waits"], [40, 40, 41, 41, 42, 42]])
+test("three answers each: round after round, each with its own keywords; one or a whole column is stopped and asked again", async () => {
+  const { s, c, start, run, states } = await begin({ slots: 4, more: { times: 3 } }), id = await start()
+  expect([states(), run().keywords]).toEqual([["reads", "reads", "reads", "reads", "waits", "waits"], [0, 1, 2].map((r) => [1, 2, 3, 4, 5].map((k) => `word ${r * 5 + k}`))])
   await c.stop(1)                                        // the second column with all its rounds
   await c.stop(0, 2)
   await settle(PACED)
@@ -195,28 +195,18 @@ test("a server without comparisons says so; one that is away too", async () => {
   await c.rows()
   expect(c.get().noRows).toBe("The server does not answer.")
 })
-test("temperature 0 is only for one answer each: with more they would all be the same", async () => {
-  const { s, c, start } = await begin({ more: { temperature: 0, seed: 342 } })
-  await start()
-  expect(s.calls.at(-1)!.body).toMatchObject({ temperature: 0, repeats: 1, seed: 342 })
-  c.choose({ times: 3 })
-  expect(c.get()).toMatchObject({ times: 3, temperature: null, seed: 342 })
-  c.choose({ temperature: 0.7 })
-  c.choose({ times: 2 })
-  expect(c.get().temperature).toBe(0.7)
-})
 test("run again and change: the same settings, and files are taken from the old one", async () => {
-  const { s, c, start, run } = await begin({ more: { kind: "html", times: 2, seed: 3 } })
+  const { s, c, start, run } = await begin({ more: { kind: "html", times: 2, temperature: 0 } })
   await c.attach([new File(["a,b"], "menu.csv", { type: "text/csv" })])
   const id = await start()
   expect(s.calls[0].body).toMatchObject({ files: [{ type: "file", file: { filename: "menu.csv", file_data: expect.stringMatching(/^data:text\/plain/) } }] })
   const next = await c.repeat()
   expect(next).not.toBe(id)
-  expect(s.calls[1].body).toMatchObject({ kind: "html", repeats: 2, seed: 3, files: [{ type: "kept", from: id, file: 0 }] })
-  c.choose({ kind: "text", times: 1, seed: null })
+  expect(s.calls[1].body).toMatchObject({ kind: "html", repeats: 2, temperature: 0, files: [{ type: "kept", from: id, file: 0 }] })
+  c.choose({ kind: "text", times: 1, temperature: null })
   c.reuse(run())
   await settle(20)
-  expect(c.get()).toMatchObject({ kind: "html", times: 2, seed: 3, files: [{ name: "menu.csv", kept: { from: next, file: 0 } }] })
+  expect(c.get()).toMatchObject({ kind: "html", times: 2, temperature: 0, files: [{ name: "menu.csv", kept: { from: next, file: 0 } }] })
   await c.attach(Array.from({ length: 9 }, (_, i) => new File(["x"], `${i}.txt`)))
   expect(c.get().files.length).toBe(8)
 })
