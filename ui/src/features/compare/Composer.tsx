@@ -64,7 +64,7 @@ function With({ run }: { run: Run }) {
 export function Composer({ from, onRun, onSetting, onClose }: { from: Run | null; onRun(id: string): void; onSetting(): void; onClose(): void }) {
   const small = !!from
   const alone = useCompare((s) => s.way === "measured")
-  const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), files = useCompare((s) => s.files), reading = useCompare((s) => s.reading), starting = useCompare((s) => s.starting), queued = useCompare((s) => !!s.queue && (!!s.queue.running || !!s.queue.waiting.length)), noModels = useCompare((s) => s.noModels), alike = useCompare((s) => (s.temperature === 0 && s.times > 1 ? s.times : 0))
+  const prompt = useCompare((s) => s.prompt), kind = useCompare((s) => s.kind), files = useCompare((s) => s.files), reading = useCompare((s) => s.reading), starting = useCompare((s) => s.starting), queued = useCompare((s) => !!s.queue && (!!s.queue.running || !!s.queue.waiting.length)), noModels = useCompare((s) => s.noModels)
   const ready = useCompare((s) => s.picks.length >= FEWEST && !!s.models?.length && !!s.prompt.trim() && !s.reading && !s.starting)
   const box = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
@@ -100,7 +100,6 @@ export function Composer({ from, onRun, onSetting, onClose }: { from: Run | null
         </div>
       </div>
       {alone ? null : <Holds onChange={onSetting} className="px-3.5 pb-2.5" />}
-      {alike ? <p className="px-3.5 pb-2.5 text-sm text-pretty text-fg-3">Temperature 0 always takes the likeliest word. Two runs can still part where two words are close, as experts are computed in different places.</p> : null}
       {noModels ? <p role="alert" className="border-t border-line px-3.5 py-2 text-sm text-err">The list of aliases did not come: {noModels} <button type="button" className="font-medium underline underline-offset-3" onClick={() => void compare.open()}>Ask again</button></p> : null}
       <DropHere take={take} />
     </form>
@@ -196,7 +195,7 @@ function Level({ model, value, name, onChange }: { model: Model | undefined; val
 /** Where an own temperature begins. */
 const FIRST_OWN = 0.7
 function More() {
-  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), way = useCompare((s) => s.way), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), way === "one" && "one by one", way === "measured" && "measures speed", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
+  const kind = useCompare((s) => s.kind), retries = useCompare((s) => s.retries), way = useCompare((s) => s.way), times = useCompare((s) => s.times), temperature = useCompare((s) => s.temperature), seed = useCompare((s) => s.seed), said = [kind !== "text" && (retries ? `up to ${retries} ${retries === 1 ? "retry" : "retries"}` : "no retries"), way === "one" && "one by one", way === "measured" && "measures speed", temperature !== null && `temperature ${temperature}`, seed !== null && `seed ${seed}`].filter(Boolean).join(", ")
   const warmth = temperature === null ? "alias" : temperature === 0 ? "zero" : "own"
   const num = (v: string, low: number, high: number) => (v.trim() && Number.isFinite(Number(v)) ? Math.min(high, Math.max(low, Number(v))) : null)
   return (
@@ -204,10 +203,10 @@ function More() {
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Temperature</p>
         <div className="flex items-center gap-2">
-          <Segmented label="Temperature" value={warmth} onChange={(v) => compare.choose({ temperature: v === "alias" ? null : v === "zero" ? 0 : FIRST_OWN })} options={[{ value: "alias", label: "As each alias has it" }, { value: "zero", label: "0" }, { value: "own", label: "Own" }]} />
+          <Segmented label="Temperature" value={warmth} onChange={(v) => compare.choose({ temperature: v === "alias" ? null : v === "zero" ? 0 : FIRST_OWN })} options={[{ value: "alias", label: "As each alias has it" }, ...(times > 1 ? [] : [{ value: "zero" as const, label: "0" }]), { value: "own", label: "Own" }]} />
           {warmth === "own" ? <Input key={temperature} aria-label="Own temperature" type="number" min={0} max={2} step={0.1} defaultValue={temperature ?? ""} className="num h-8 min-w-0 flex-1 px-2" onBlur={(e) => compare.choose({ temperature: num(e.target.value, 0, 2) })} /> : null}
         </div>
-        <p className="mt-1.5 text-sm text-pretty text-fg-3">{warmth === "own" ? "The same for every alias, from 0 to 2. Higher: more varied words." : "0: the likeliest word each time. For fair tests of facts and code; long answers can still differ from run to run."}</p>
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">{warmth === "own" ? "The same for every alias, from 0 to 2. Higher: more varied words." : times > 1 ? `0 is only for 1x: with ${times}x all answers of an alias would be the same.` : "0: the likeliest word each time. For fair tests of facts and code; long answers can still differ from run to run."}</p>
       </div>
       <div>
         <p className="mb-1.5 text-sm font-medium text-fg-2">Order</p>
@@ -223,7 +222,7 @@ function More() {
       )}
       <div>
         <Field label="Seed">{(c) => <Input {...c} key={seed} type="number" step={1} placeholder="Random" defaultValue={seed ?? ""} className="num" onBlur={(e) => { const v = num(e.target.value, 0, Number.MAX_SAFE_INTEGER); compare.choose({ seed: v === null ? null : Math.round(v) }) }} />}</Field>
-        <p className="mt-1.5 text-sm text-pretty text-fg-3">With 2x or 3x the second and third answers take the next seeds. A seed does not promise the same answer twice.</p>
+        <p className="mt-1.5 text-sm text-pretty text-fg-3">With 2x or 3x the second and third answers take the next seeds, the same for every alias. A seed does not promise the same answer twice.</p>
       </div>
       <p className="text-sm text-pretty text-fg-3">Each alias answers with its own instructions, adapters and settings. Its notes, tools and knowledge stay out, so a comparison never writes a note.</p>
     </Pop>

@@ -35,10 +35,13 @@ type View = globalThis.Pick<Run, "hidden" | "order"> & { /** An alias came while
 
 function kept<T>(key: string): Partial<T> { try { return JSON.parse(localStorage.getItem(key) ?? "{}") as Partial<T> } catch { return {} } }
 const keep = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)) } catch { /* full or shut: it is chosen again next time */ } }
+/** At temperature 0 the seed says nothing: two answers of one alias would be the same. So there is no 0 with more than one. */
+const warm = (times: number, temperature: number | null) => (times > 1 && temperature === 0 ? null : temperature)
 function lastChoice(): Partial<Choice> {
   const v = kept<Choice>(KEY), picks = Array.isArray(v.picks) ? v.picks.filter((p) => typeof p?.model === "string" && typeof p.effort === "string").slice(0, MOST) : []
   const num = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n : null)
-  return { kind: v.kind && v.kind in NOTES ? v.kind : "text", picks, times: TIMES.includes(v.times!) ? v.times : 1, way: v.way === "one" || v.way === "measured" ? v.way : "all", temperature: num(v.temperature), seed: num(v.seed), retries: RETRIES.includes(v.retries!) ? v.retries : 2, notes: v.notes && typeof v.notes === "object" ? v.notes : {} }
+  const times = TIMES.includes(v.times!) ? v.times! : 1
+  return { kind: v.kind && v.kind in NOTES ? v.kind : "text", picks, times, way: v.way === "one" || v.way === "measured" ? v.way : "all", temperature: warm(times, num(v.temperature)), seed: num(v.seed), retries: RETRIES.includes(v.retries!) ? v.retries : 2, notes: v.notes && typeof v.notes === "object" ? v.notes : {} }
 }
 
 const rest = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => { const t = setTimeout(ok, ms); signal.addEventListener("abort", () => { clearTimeout(t); ok() }, { once: true }) })
@@ -51,7 +54,9 @@ export function createCompare({ client = api, random = Math.random, again = 500 
 
   const set = (p: Partial<Compare>) => { state = { ...state, ...p }; for (const f of listeners) f() }
   const choose = (p: Partial<Choice>) => {
-    set(p)
+    const next = { ...state, ...p }, temp = warm(next.times, next.temperature)
+    if (temp !== next.temperature) toast(`Temperature 0 is off: with ${next.times}x all answers of an alias would be the same`)
+    set({ ...p, temperature: temp })
     const { kind, picks, times, way, temperature, seed, retries, notes } = state
     keep(KEY, { kind, picks, times, way, temperature, seed, retries, notes })
   }
@@ -121,7 +126,7 @@ export function createCompare({ client = api, random = Math.random, again = 500 
   /** What was asked once, as it is asked again; its files are taken from there. */
   const same = (r: Run): Start => ({
     prompt: r.prompt, kind: r.kind, instruction: r.note, title: r.title, aliases: lined(r).map((p) => ({ model: p.model, ...(p.effort ? { effort: p.effort } : {}) })), repeats: r.times, order: r.way, ...(r.kind === "text" ? {} : { retries: r.retries }),
-    ...(r.temperature === null ? {} : { temperature: r.temperature }), ...(r.seed === null ? {} : { seed: r.seed }), ...(r.files.length ? { files: r.files.map((f) => ({ type: "kept", from: r.id, file: f.file })) } : {}),
+    ...(warm(r.times, r.temperature) === null ? {} : { temperature: r.temperature! }), ...(r.seed === null ? {} : { seed: r.seed }), ...(r.files.length ? { files: r.files.map((f) => ({ type: "kept", from: r.id, file: f.file })) } : {}),
   })
   async function send(body: Start): Promise<Whole | null> {
     if (state.starting) return null

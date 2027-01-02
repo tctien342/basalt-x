@@ -195,6 +195,16 @@ test("a server without comparisons says so; one that is away too", async () => {
   await c.rows()
   expect(c.get().noRows).toBe("The server does not answer.")
 })
+test("temperature 0 is only for one answer each: with more they would all be the same", async () => {
+  const { s, c, start } = await begin({ more: { temperature: 0, seed: 342 } })
+  await start()
+  expect(s.calls.at(-1)!.body).toMatchObject({ temperature: 0, repeats: 1, seed: 342 })
+  c.choose({ times: 3 })
+  expect(c.get()).toMatchObject({ times: 3, temperature: null, seed: 342 })
+  c.choose({ temperature: 0.7 })
+  c.choose({ times: 2 })
+  expect(c.get().temperature).toBe(0.7)
+})
 test("run again and change: the same settings, and files are taken from the old one", async () => {
   const { s, c, start, run } = await begin({ more: { kind: "html", times: 2, seed: 3 } })
   await c.attach([new File(["a,b"], "menu.csv", { type: "text/csv" })])

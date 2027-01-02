@@ -244,16 +244,18 @@ test("the head over a column takes all its figures from the same answers: one th
   await shows("mean 19,697 tokens (13,264 to 26,130)20 thinking13,177 answer6,500 retries")
 })
 test("temperature: each alias its own, 0, or a number for all; one set by hand is said with the result and in the history", async () => {
-  const { s } = await open({ names: ["m-base", "m-coder"], times: 2 }), more = () => within(screen.getByRole("group", { name: "Temperature" })), pressed = () => more().getAllByRole("button").find((b) => b.getAttribute("aria-pressed") === "true")!.textContent
+  const { s } = await open({ names: ["m-base", "m-coder"], times: 1 }), more = () => within(screen.getByRole("group", { name: "Temperature" })), pressed = () => more().getAllByRole("button").find((b) => b.getAttribute("aria-pressed") === "true")!.textContent
   fireEvent.click(screen.getByRole("button", { name: "More" }))
   expect(pressed()).toBe("As each alias has it")
+  act(() => now.choose({ times: 3 }))
+  expect(more().queryByRole("button", { name: "0" })).toBeNull()
+  screen.getByText("0 is only for 1x: with 3x all answers of an alias would be the same.")
+  act(() => now.choose({ times: 1 }))
   fireEvent.click(more().getByRole("button", { name: "Own" }))
   fireEvent.change(screen.getByLabelText("Own temperature"), { target: { value: "1.3" } }); fireEvent.blur(screen.getByLabelText("Own temperature"))
   expect([pressed(), now.get().temperature]).toEqual(["Own", 1.3])
-  expect(document.body.textContent).not.toContain("Two runs can still part")
   fireEvent.click(more().getByRole("button", { name: "0" }))
   expect([pressed(), now.get().temperature, screen.queryByLabelText("Own temperature")]).toEqual(["0", 0, null])
-  screen.getByText("Temperature 0 always takes the likeliest word. Two runs can still part where two words are close, as experts are computed in different places.")
   fireEvent.keyDown(document.activeElement!, { key: "Escape" })
   await ask()
   expect(s.calls[0].body).toMatchObject({ temperature: 0 })
