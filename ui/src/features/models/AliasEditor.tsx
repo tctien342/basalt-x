@@ -315,7 +315,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   {measured(expert === "full" ? "" : expert === "code" && readsAll ? "list-code-reads-all" : modeFigure(expert))}
                 </div>
               ) : null}
-              {data.expert_modes?.length ? (
+              {/* needs no list of experts, so it is there for a model that has none too */}
+              {data.modes || data.expert_modes?.length ? (
                 <div className="grid gap-3">
                   <Explained art={<SpreadArt fewest={fewest} most={most} />}>
                     {!adaptiveK ? "Every word uses ten experts in each layer, however sure it is." : `A sure word stops at ${fewest === 1 ? "one expert" : `${fewest} experts`}. One that spreads over many goes up to ${most}${most > 10 ? " in the last layers" : ""}.`}
