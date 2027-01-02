@@ -39,7 +39,7 @@ void tensor_cards(const model::MemoryAsk& ask, const Options& o, const PlanPack&
     p.host.pinned = embd + 2 * k.dflash2_book + taps +
                     2 * (uint64_t) sessions * core::session_host_bytes(session_g, want);
     if (mtp) p.host.pinned += core::MtpDrafter::host_bytes(k.draft, want, o.spec, o.mtp_window, o.batch);
-    if (ask.req.ple_io == "ram") p.host.ple = tensor_bytes(tensors, "per_layer_token_embd.weight");
+    if (ask.req.ple_io == "ram") p.host.ple = k.ple_table;
     if (!o.mmap_experts) p.host.expert_bytes = p.experts_total_bytes;
     const uint64_t mapped = core::pin_mapping_bytes(p.host.pinned + p.host.ple);
     const uint64_t mapped_early = core::pin_mapping_bytes(embd + p.host.ple +

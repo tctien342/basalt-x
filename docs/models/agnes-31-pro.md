@@ -42,6 +42,10 @@ higher bar for drafts (`kPartialResidencyBlockScale`): four chats 90.2 -> 122.4 
 of the repeated layers, 97.6 -> 132.7 with one; one chat 48.9 -> 58.9 and 68.4 -> 84.1. Four chats, the bar over its base: 1.4 and 2.8 are slower than 2.0 on thinking. DFlash2 runs beside K/V streamed from RAM
 (`--kv-resident` with several slots). A layer split with that K/V is refused. `--spec 0` starts without the drafter and writes one token a step, prompt lookup off too.
 
+Its n-gram table (28.8 GB, IQ4_NL) is Flash-Next's: same rows, same hash, finer in Flash-Next's NVFP4-DQ8 pack (Q8_0). `--ple-pack FILE` reads it from
+there, so a disk with both packs needs it once; the start refuses a table of another size or hash. A row then takes 170 bytes of RAM in `ple-row-cache`, not 90.
+A pack whose own table was freed (a hole in the file) is refused without `--ple-pack`.
+
 ## Architecture
 
 42 gated delta-net layers and 14 QSA layers with an indexer (every fourth), hidden size 2,560, 4 hyper-connection streams of rank 320, the n-gram

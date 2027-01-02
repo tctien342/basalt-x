@@ -124,6 +124,8 @@ struct Options : CommonOptions {
     std::string drafter;          ///< --drafter: mtp, dflash2 or dmtp (empty: the dmtp drafter on one card when the pack has it, else the block drafter, else the MTP)
     std::string dmtp_weights = "nvfp4";   ///< --dmtp-weights (A/B): bf16 or nvfp4, the DMTP drafter's projections
     std::string drafter_pack;     ///< --drafter-pack FILE: a pack whose block drafter stands in place of the model's own
+    std::string ple_pack;         ///< --ple-pack FILE: a pack whose n-gram table is read in place of the model's own
+    const std::string& ple_file() const { return ple_pack.empty() ? model : ple_pack; }   ///< the file the n-gram table is read from
     std::string draft_vocab;      ///< --draft-vocab FILE: the drafters' token list in place of the pack's mtp/draft_vocab
     std::string tensor_link;   ///< --diag-tensor-link: host or p2p (gpu-mode tensor; empty: p2p when both ways, else host)
     int64_t mtp_window = model::flag_default::mtp_window;   ///< the draft layer attends to the last N cells (0 = every cell)

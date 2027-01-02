@@ -47,7 +47,7 @@ int vision(Context& context) {
     float* ple_scratch = nullptr;
     if (has_ple) {
         if (!o.ple_io_given && basalt::core::current_device_integrated()) {
-            const uint64_t table_b = basalt::kernels::PleTable::table_bytes(o.model);
+            const uint64_t table_b = basalt::kernels::PleTable::table_bytes(o.ple_file());
             size_t own_free = 0, own_total = 0;
             if (!basalt::core::nvml_device_memory(own_free, own_total)) own_free = 0;
             AutoPleInputs ap;
@@ -81,13 +81,13 @@ int vision(Context& context) {
             pio.keepalive_window_s = 60.0;
             if (pio.mode != basalt::kernels::PleIo::Direct) pio.keepalive_ms = 0;
         }
-        if (!ple_table.open(o.model, err, pio)) {
+        if (!ple_table.open(o.ple_file(), err, pio)) {
             return fatal_start_error(err);
         }
         // a token's sixteen rows are one hidden-wide vector: the table's row width is the model's (n_embd / 16)
         if ((int64_t) ple_table.head_dim() * basalt::kernels::PLE_N_HEADS != g.n_embd) {
             basalt::log::error("basalt generate", "%s: the n-gram table's rows are %d wide; the model's hidden size %lld needs %lld",
-                               o.model.c_str(), ple_table.head_dim(), (long long) g.n_embd,
+                               o.ple_file().c_str(), ple_table.head_dim(), (long long) g.n_embd,
                                (long long) (g.n_embd / basalt::kernels::PLE_N_HEADS));
             return 1;
         }
@@ -95,11 +95,11 @@ int vision(Context& context) {
             // --ple-io direct's random reads (up to --ple-inflight at once) are for SSDs; a rotational disk can take
             // longer than the stall watchdog's limit for one prompt chunk's rows.  Recommended, not forced.
             std::string dev;
-            if (basalt::platform::disk_rotational(o.model, dev) == 1)
+            if (basalt::platform::disk_rotational(o.ple_file(), dev) == 1)
                 basalt::log::warn("basalt generate", "the n-gram table (%s) is on a rotational disk (%s): "
                                      "--ple-io direct reads it at random and can stall a prompt for minutes. "
                                      "--ple-io ram (it then needs RAM for the table) or the model on an SSD is "
-                                     "recommended", o.model.c_str(), dev.c_str());
+                                     "recommended", o.ple_file().c_str(), dev.c_str());
         }
         if (pio.keepalive_ms > 0)
             basalt::log::info("basalt generate", "the SSD is kept awake while rows are read: one page of the table after "
