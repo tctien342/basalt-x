@@ -16,16 +16,19 @@ import { Contents } from "./context-fold"
 import { chat, useChat, useThreads } from "./threads"
 import { WayBar, wayWord } from "./way-bar"
 
-const RING = "radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px))"
+/** As large and about as thin as the icons beside it, with round ends; `share` of the way around from the top. */
+const ROUND = 2 * Math.PI * 6.25
+const line = (share: number) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-dasharray="${share * ROUND} ${ROUND}" transform="rotate(-90 8 8)"/></svg>`)}")`
+const WHOLE = line(1)
 /** The colours of what Infinity keeps (`LANES`), once around. */
 const MANY = "conic-gradient(var(--p0), var(--p1), var(--p3), var(--ember), var(--p2), var(--p4), var(--p0))"
 
 function Ring({ share, endless }: { share: number; endless: boolean }) {
-  const upTo = `conic-gradient(#000 ${share * 100}%, transparent 0)`, fill = endless ? MANY : share >= 0.95 ? "var(--err)" : share >= 0.8 ? "var(--warn)" : "var(--fg)"
+  const fill = endless ? MANY : share >= 0.95 ? "var(--err)" : share >= 0.8 ? "var(--warn)" : "var(--fg-2)"
   return (
-    <span aria-hidden="true" data-endless={endless || undefined} className="relative block size-5">
-      <i className={cn("absolute inset-0 rounded-full", endless && "opacity-35")} style={{ background: endless ? MANY : "var(--line-strong)", maskImage: RING }} />
-      <i className="absolute inset-0 rounded-full" style={{ background: fill, maskImage: `${RING}, ${upTo}`, maskComposite: "intersect" }} />
+    <span aria-hidden="true" data-endless={endless || undefined} className="relative block size-4">
+      <i className={cn("absolute inset-0", endless && "opacity-35")} style={{ background: endless ? MANY : "var(--line-strong)", maskImage: WHOLE }} />
+      {share > 0 ? <i className="absolute inset-0" style={{ background: fill, maskImage: line(share) }} /> : null}
     </span>
   )
 }
