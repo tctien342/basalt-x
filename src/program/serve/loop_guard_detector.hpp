@@ -324,6 +324,10 @@ class BlockRepeat {
 public:
     static constexpr int longest = Longest;
 
+    void clear() {
+        if (count_ != 0) *this = {};
+    }
+
     // The period, once it fills `least` tokens and stands there `times` times; else 0.
     int push(std::int32_t id, int least, int times) {
         const bool on = period_ != 0 && ids_[(count_ - period_) % ring] == id;

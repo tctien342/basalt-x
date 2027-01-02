@@ -25,13 +25,13 @@ public:
         }
         ++at_;
         const auto hit = detector_.push(id, bytes, thinking_);
-        if (thinking_) {
-            const int block = thought_.push(id, think_repeat, think_times);
-            if (block != 0 && !thought_hit_ && (mode_ == 1 || closing_room)) {
-                thought_hit_ = true;
-                return stopped(block, thought_.tokens(), Close);
+        if (thinking_ || !detector_.fenced()) {
+            const int block = passage_.push(id, passage_repeat, passage_times);
+            if (block > (thinking_ ? 0 : answer_period) && !passage_hit_ && (mode_ == 1 || !thinking_ || closing_room)) {
+                passage_hit_ = true;
+                return stopped(block, passage_.tokens(), thinking_ ? Close : Terminate);
             }
-        }
+        } else passage_.clear();
         if (!hit) {
             level = 0;
             answer_ = 0;
@@ -78,9 +78,10 @@ public:
     // 2026-12-30: none in 943 calls that the model wrote, one in 13,419 files of up to 200 KB (an icon).
     static constexpr int block_repeat = 2048, block_times = 8;
 
-    // And in the thinking, code blocks included, where the detector knows periods up to 512: a block token for token the same
-    // that fills this many tokens and stands there this many times closes it.
-    static constexpr int think_repeat = 1536, think_times = 3;
+    // And a passage, token for token the same, that fills this many tokens and stands there this many times: it closes the
+    // thinking, code blocks included, and ends an answer, outside of them. In an answer only a period that the detector does
+    // not know, as below that people ask for repeats (answer_repeat).
+    static constexpr int passage_repeat = 1536, passage_times = 3, answer_period = 512;
 
     // A code block, which the detector skips: a short cycle this long closes the thinking or ends the answer. The longest
     // in those files was 477 tokens; 4 KB of base64 zeros are 512, 300 zeros on one line 900.
@@ -97,8 +98,8 @@ private:
         answer_ = 0;
         code_.clear();
         code_hit_ = false;
-        thought_ = {};
-        thought_hit_ = false;
+        passage_.clear();
+        passage_hit_ = false;
     }
 
     Action in_call(int32_t id) {
@@ -133,8 +134,8 @@ private:
     int answer_ = 0;                                // tokens in a row that repeat, in an answer
     detail::ShortRepeat call_, code_;               // of the call's arguments; of the open code block
     detail::BlockRepeat<512> block_;
-    detail::BlockRepeat<4096> thought_;             // 64 KiB
-    bool call_hit_ = false, code_hit_ = false, thought_hit_ = false;    // one event per call pass, per code block and per thinking
+    detail::BlockRepeat<4096> passage_;             // 64 KiB
+    bool call_hit_ = false, code_hit_ = false, passage_hit_ = false;    // one event per call pass, per code block and per phase
 };
 
 }  // namespace basalt::serve::loop_guard
