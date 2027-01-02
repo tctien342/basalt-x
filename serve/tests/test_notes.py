@@ -919,6 +919,53 @@ class EngineLine(unittest.TestCase):
         self.assertEqual(notes_engine_line(object())[0], "warning")
 
 
+class TwoModels(unittest.TestCase):
+    """Each model's vectors are kept: a change back makes only those of notes that are new or changed since."""
+
+    def setUp(self):
+        self.embed = Embed("aa:mean:16")
+        self.s = store(self.embed)
+        put_all(self.s, FACTS[:3])
+
+    def to(self, model):
+        """The texts that had to be embedded after the change to `model`, without the one that asks for the model's id."""
+        self.embed.model, self.embed.calls = model, []
+        self.assertEqual(self.s.reembed_all()[1], 0)
+        self.assertEqual({m for (m,) in rows(self.s, "SELECT model FROM notes WHERE deleted IS NULL")}, {model})
+        return [t for call in self.embed.calls[1:] for t in call]
+
+    def test_a_change_back_makes_none_again(self):
+        before = rows(self.s, "SELECT id, vec FROM notes ORDER BY id")
+        self.assertEqual(len(self.to("bb:mean:16")), 3)
+        self.assertEqual(self.to("aa:mean:16"), [])
+        self.assertEqual(rows(self.s, "SELECT id, vec FROM notes ORDER BY id"), before)
+        self.assertEqual(self.to("bb:mean:16"), [])
+
+    def test_only_what_changed_meanwhile_is_made(self):
+        self.to("bb:mean:16")
+        put_all(self.s, [FACTS[3]])
+        with sqlite3.connect(self.s.path) as db:
+            db.execute("UPDATE notes SET text = 'Another text altogether', vec = NULL, model = NULL WHERE id = 1")
+        made = self.to("aa:mean:16")
+        self.assertEqual((len(made), any("Another text" in t for t in made), any(FACTS[3] in t for t in made)), (2, True, True))
+
+    def test_vectors_made_another_way_and_of_texts_that_are_gone_are_not_kept(self):
+        self.to("aa:mean:32")
+        self.assertEqual(rows(self.s, "SELECT count(*) FROM vectors"), [(0,)])
+        self.to("bb:mean:32")
+        self.assertEqual(rows(self.s, "SELECT count(*) FROM vectors"), [(3,)])
+        with sqlite3.connect(self.s.path) as db:
+            db.execute("UPDATE notes SET deleted = 1 WHERE id = 1")
+        self.to("aa:mean:32")
+        self.assertEqual(rows(self.s, "SELECT count(DISTINCT key) FROM vectors"), [(2,)])
+
+    def test_a_search_takes_the_kept_ones_too(self):
+        self.to("bb:mean:16")
+        self.embed.model, self.embed.calls = "aa:mean:16", []
+        self.s._stale("aa:mean:16")
+        self.assertEqual((self.embed.calls, rows(self.s, "SELECT DISTINCT model FROM notes")), ([], [("aa:mean:16",)]))
+
+
 class Embedding(unittest.TestCase):
     def test_the_service_embeds_in_the_engines_batches_within_its_cap(self):
         svc, fake = with_engine(batch=2)

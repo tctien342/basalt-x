@@ -3,7 +3,7 @@
 One SQLite store that every conversation and alias shares (an alias with a namespace has another one of the same kind: serve/note_spaces.py) at a release-independent path, with FTS5
 for keyword search (BM25) and a vector per note from the model's own base weights (the engine's embed command, reached
 through `embed`: texts -> (vectors, model id)). A note's vector carries the model id; a note with none or another id is
-re-embedded lazily when a search runs. Search fuses the keyword and vector rankings (`fusion`: rrf or sum).
+re-embedded lazily when a search runs, and its vector of the other model is kept for the change back (`vectors`). Search fuses the keyword and vector rankings (`fusion`: rrf or sum).
 
 A note is {category, title, text, kind, tags}, shown as `category#id` (the id is the row id, unique across categories, and
 stays when the note moves). A category is `global`, `general` (what serves several projects; a search within a project
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import array
 import datetime as dt
+import hashlib
 import heapq
 import json
 import math
@@ -108,6 +109,7 @@ CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, category TEXT NOT NULL
                                   status TEXT NOT NULL, note INTEGER, reason TEXT, revised TEXT, batch TEXT,
                                   tries INTEGER NOT NULL DEFAULT 0, tried REAL, at REAL, vec BLOB, model TEXT);
 CREATE INDEX IF NOT EXISTS inbox_status ON inbox (status, id);
+CREATE TABLE IF NOT EXISTS vectors (key TEXT NOT NULL, model TEXT NOT NULL, v BLOB NOT NULL, PRIMARY KEY (key, model));
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '2');
 """
 # Columns added to the tables above (space-separated slugs). Additive with a default, so an older bridge, which names
@@ -337,6 +339,11 @@ def _etext(title: str, text: str) -> str:
     return f"{title}. {text}"
 
 
+def _key(etext: str) -> str:
+    """What a kept vector is found by: the text it was made of."""
+    return hashlib.sha256(etext.encode()).hexdigest()[:32]
+
+
 def _day(t: float) -> str:
     return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
 
@@ -463,16 +470,33 @@ class Notes:
                        [(v.tobytes(), model, i) for v, i in zip(vectors, ids)])
         return len(ids)
 
-    def _renew_vectors(self, rows, table: str = "notes") -> int:
-        """Vectors for `rows` (id, title, text), made before the write lock is taken: the engine may be busy for many seconds, and a chat turn
-        writes to the same file. A row that was changed meanwhile keeps what its own write gave it."""
-        vectors, model = self._embed([_etext(title, text) for _, title, text in rows])
-        if len(vectors) != len(rows):
-            return 0
+    def _renew_vectors(self, rows, model: str, table: str = "notes") -> int:
+        """Vectors of `model` for `rows` (id, title, text): those kept from when this model ran before, the others made, before the write lock is
+        taken: the engine may be busy for many seconds, and a chat turn writes to the same file. A row that was changed meanwhile keeps what its own
+        write gave it. The vector of another model that a row had is kept in `vectors`, for the change back; one made another way (layer, pooling) is not."""
+        keys = [_key(_etext(title, text)) for _, title, text in rows]
+        with closing(self._db()) as db:
+            have = {k: got[0] for k in set(keys) if (got := db.execute("SELECT v FROM vectors WHERE key = ? AND model = ?", (k, model)).fetchone())}
+        new = [i for i, k in enumerate(keys) if k not in have]
+        if new:
+            vectors, made = self._embed([_etext(*rows[i][1:]) for i in new])
+            if len(vectors) != len(new) or made != model:       # (another model since: the next pass is for that one)
+                return 0
+            have.update((keys[i], v.tobytes()) for i, v in zip(new, vectors))
         with self._txn() as db:
-            db.executemany(f"UPDATE {table} SET vec = ?, model = ? WHERE id = ? AND title IS ? AND text IS ?",
-                           [(v.tobytes(), model, *row) for v, row in zip(vectors, rows)])
+            for key, row in zip(keys, rows):
+                old = db.execute(f"SELECT vec, model FROM {table} WHERE id = ? AND title IS ? AND text IS ?", row).fetchone()
+                if old and old[0] is not None and old[1] and old[1] != model and old[1].partition(":")[2] == model.partition(":")[2]:
+                    db.execute("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", (key, old[1], old[0]))
+                db.execute(f"UPDATE {table} SET vec = ?, model = ? WHERE id = ? AND title IS ? AND text IS ?", (have[key], model, *row))
         return len(rows)
+
+    def _drop_vectors(self) -> None:
+        """Kept vectors of texts that no live or waiting note has any more."""
+        with self._txn() as db:
+            if gone := {k for (k,) in db.execute("SELECT DISTINCT key FROM vectors")}:
+                gone -= {_key(_etext(*r)) for r in db.execute("SELECT title, text FROM notes WHERE deleted IS NULL UNION SELECT title, text FROM inbox WHERE status = ?", (PENDING,))}
+                db.executemany("DELETE FROM vectors WHERE key = ?", [(k,) for k in gone])
 
     def _embed_notes(self, db, ids) -> None:
         """Embed the live notes among `ids` in one call."""
@@ -487,10 +511,10 @@ class Notes:
             rows = db.execute("SELECT id, title, text FROM notes WHERE deleted IS NULL AND (vec IS NULL OR model IS NOT ?) "
                               "ORDER BY id DESC LIMIT ?", (model, REEMBED)).fetchall()
         if rows:
-            self._renew_vectors(rows)
+            self._renew_vectors(rows, model)
 
     def reembed_all(self, batch: int = 16) -> tuple[int, int]:
-        """Embed every live note, and every inbox note still processing (the curator merges by its vector), that has no
+        """Give a vector to every live note, and every inbox note still processing (the curator merges by its vector), that has no
         vector of the embed model's current id (a store copied from another model keeps its notes and loses their
         vectors): the lazy REEMBED of a search, all in one go. `batch` texts per embed call; (notes embedded, notes
         still without), the second not 0 when the embed fails or stops answering."""
@@ -509,10 +533,11 @@ class Notes:
         done, total = 0, sum(len(rows) for _, rows in todo)
         for table, rows in todo:
             for i in range(0, len(rows), batch):
-                stored = self._renew_vectors(rows[i:i + batch], table)
+                stored = self._renew_vectors(rows[i:i + batch], model, table)
                 if not stored:
                     return done, total - done
                 done += stored
+        self._drop_vectors()
         return done, 0
 
     # ---- rows, revisions ----
