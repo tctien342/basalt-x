@@ -49,12 +49,13 @@ def _folded(svc, chat: dict) -> tuple[int, dict]:
 
 
 def _delete(svc, ident: str, forks) -> dict:
-    """With its forks, and with what was folded of them."""
-    if svc.folds is None:
-        return svc.chats.delete(ident, forks if type(forks) is int else 0)
+    """With its forks, with what was folded of them, and with their sandbox folders."""
     own, others = svc.chats.forks(ident)
-    gone = [svc.chats.get(i) for i in (ident, *own)]
+    gone = [svc.chats.get(i) for i in (ident, *own)] if svc.folds is not None else []
     done = svc.chats.delete(ident, forks if type(forks) is int else 0)
+    if (folders := getattr(getattr(svc, "system_tools", None), "scratch", None)) is not None:
+        for i in (ident, *own):
+            folders.forget(i)
     for chat in gone:
         try:
             svc.folds.forget(svc, chat, (svc.chats.get(i) for i in others))

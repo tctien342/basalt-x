@@ -44,7 +44,7 @@ BUILTIN = {
     SEARCH: ("Web search", f"Searches the web with the address set on the Engine page, at most {WEB_CALLS} times in a reply.", (SEARCH,)),
     FETCH: ("Read web pages", f"Reads a public page, a PDF or a YouTube video's transcript, at most {WEB_CALLS} times in a reply. Passages that give orders to AI are cut out.", (FETCH,)),
     VIEW: ("Look closer at pictures", "Cuts a picture of the conversation into a grid or an area and shows the enlarged parts to the model.", (VIEW,)),
-    workspace.SWITCH: ("Working folder", "A small harness in a sandbox: runs commands, reads, writes and edits files, looks at pictures, and gives files to the user. Each chat has its own folder, for six hours without use.", workspace.NAMES),
+    workspace.SWITCH: ("Working folder", "A small harness in a sandbox: runs commands, reads, writes and edits files, looks at pictures, and gives files to the user. Each chat has its own folder, for 7 days without use.", workspace.NAMES),
     workspace.SWITCH_NET: ("Network in the working folder", "Commands there reach the internet, and every machine and service of the local network too. Without it they reach nothing.", ()),
     MAGIC: ("Magic call", "One script of the model calls many tools, the client's too, and only what it prints is read. The model prefers a client's own code mode.", (MAGIC,)),
     ADVISOR: ("Ask the advisor", "Asks the advisor's model for advice, with only what the model writes to it.", (ADVISOR,)),
@@ -790,7 +790,7 @@ class Session:
         """An `internal_python` item: with the conversation's /tmp when something made here can leave files there, or files are attached."""
         with scratch.using(self.place if self.jailed or self.place is not None and self.place.back else None, JAILED, None) as held:
             got = sandbox.run(code, timeout=seconds, **({"stop": held.stop, "tmp": held.path} if held.path else {}))
-            return self.tools.hide(got) if held.path else got       # a command may have written a value into a file there
+            return {**self.tools.hide(got), **({"note": held.note} if held.note else {})} if held.path else got       # a command may have written a value into a file there
 
     def _run(self, entry: dict, args: dict, stop: threading.Event) -> dict:
         with scratch.using(self.place if entry["kind"] != "system" else None, JAILED, stop) as held:        # a system tool has its user's home

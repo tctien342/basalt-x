@@ -3,10 +3,12 @@ import { useNavigate, useParams, useSearchParams } from "react-router"
 
 import { Page } from "@/app/page"
 import { useMediaQuery } from "@/lib/useMediaQuery"
+import { ClearedNote } from "./cleared"
 import { Side, Way } from "./cockpit"
 import { Composer } from "./composer"
 import { Conversation } from "./conversation"
 import { DropHere } from "./files"
+import { useFolder } from "./folder"
 import { NewChat, ThreadColumn, ThreadsButton } from "./thread-list"
 import { threads, useChat, useThreads } from "./threads"
 import { useNoGround } from "@/scene/away"
@@ -36,7 +38,7 @@ function useAddress() {
 
 export default function ChatPage() {
   const current = useThreads((t) => t.current), busy = useChat((s) => s.busy)
-  const wide = useMediaQuery("(min-width: 80rem)"), widest = useMediaQuery("(min-width: 100rem)")
+  const wide = useMediaQuery("(min-width: 80rem)"), widest = useMediaQuery("(min-width: 100rem)"), sandbox = useFolder()
   useAddress()
   useNoGround()
   return (
@@ -48,11 +50,12 @@ export default function ChatPage() {
           <Conversation />
           <div className="mx-auto w-full max-w-184">
             {busy && !wide ? <div className="arrive px-1 pb-2.5"><Way /></div> : null}
+            <ClearedNote chat={current} cleared={sandbox.folder?.cleared} />
             <Composer />
           </div>
           <DropHere />
         </div>
-        {wide ? <Side /> : null}
+        {wide ? <Side sandbox={sandbox} /> : null}
       </div>
     </Page>
   )

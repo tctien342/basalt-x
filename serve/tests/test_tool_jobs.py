@@ -161,6 +161,7 @@ class Replies(Base):
         self.assertEqual(self.read(3).count("cat after 0.7"), 1)
         # the server starts again: the same words from the disk
         long = [*chat, more, {"role": "tool", "content": "text", "tool_call_id": more["tool_calls"][0]["id"]}]
+        self.svc.system_tools.scratch.close()
         self.svc.system_tools = Tools(self.home + "/a.tools.sqlite", scratch=scratch.Scratch(self.home + "/s"))
         self.turn(long, [READ])
         self.assertEqual(self.read(4), self.read(3))

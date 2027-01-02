@@ -11,6 +11,7 @@ import zipfile
 from unittest import mock
 
 from serve import chats, file_view, scratch, tool_jobs
+from serve.api import chats as chats_api
 from serve.api import folder as api
 from serve.sandbox import USER
 from serve.server import serve
@@ -109,6 +110,27 @@ class Whose(Base):
         self.assertEqual([(n["path"], n["size"]) for n in got["newest"]], [("/tmp/new.txt", 2), ("/tmp/old.txt", 1)])
         self.assertEqual(got["disk"]["most"], scratch.EACH)
         self.assertGreaterEqual(got["disk"]["used"], 6)
+
+
+    def test_a_cleared_folder_is_told_until_there_is_a_new_one(self):
+        self.assertIsNone(self.state()["cleared"])
+        self.put("a.txt")
+        self.now += scratch.IDLE_S + 1
+        self.store.clean()
+        got = self.state()
+        self.assertEqual((got["exists"], got["cleared"], self.state(B)["cleared"]), (False, {"at": self.now, "why": "idle"}, None))
+        with mock.patch.object(self.svc.chats, "main", lambda chat: A if chat == FORK else None):
+            self.assertEqual(self.state(FORK)["cleared"]["why"], "idle")
+        self.put("b.txt")
+        self.assertEqual((self.state().get("cleared"), self.list()), (None, ["b.txt"]))
+
+    def test_a_chat_that_is_deleted_takes_it_along(self):
+        for chat in (A, B):
+            self.svc.chats.save(chat, {"rev": 0, "title": "x", "settings": {}, "messages": [user("hi")]})
+            self.put("a.txt", chat=chat)
+        root = self.root_of()
+        self.assertEqual(chats_api.post(self.svc, f"/v1/chats/{A}/delete", {})[0], 200)
+        self.assertEqual((os.path.exists(root), self.list(chat=B)), (False, ["a.txt"]))
 
 
 class Paths(Base):

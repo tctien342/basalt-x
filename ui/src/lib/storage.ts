@@ -12,6 +12,7 @@ export const STORAGE_KEYS = {
   errorsRead: "basalt.errors.read",
   asSource: "basalt.requests.source",
   places: "basalt.places",
+  cleared: "basalt.chat.cleared",
 } as const
 
 export type ThemeChoice = "auto" | "light" | "dark"
@@ -157,4 +158,17 @@ export function getPlaces(): Record<string, string> {
 }
 export function setPlaces(places: Readonly<Record<string, string>>): void {
   write(session(), STORAGE_KEYS.places, JSON.stringify(places))
+}
+
+/* basalt.chat.cleared: chat -> when its sandbox was cleared, of the warnings that were closed. */
+export function getClosedClearings(): Record<string, number> {
+  try {
+    const kept: unknown = JSON.parse(read(local(), STORAGE_KEYS.cleared) ?? "{}")
+    return kept && typeof kept === "object" ? Object.fromEntries(Object.entries(kept).filter((e): e is [string, number] => typeof e[1] === "number")) : {}
+  } catch {
+    return {}
+  }
+}
+export function setClosedClearings(closed: Readonly<Record<string, number>>): void {
+  write(local(), STORAGE_KEYS.cleared, JSON.stringify(closed))
 }

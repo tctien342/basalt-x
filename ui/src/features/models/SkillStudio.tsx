@@ -253,7 +253,7 @@ function Running({ draft, set, wrong, data, user }: Part & { data: SkillsData; u
             </Field>
           ))}
         </div>
-        <p className="mt-2 text-sm text-pretty text-fg-3">In a chat the folder stays: what a command writes there or in /tmp, packages it loads too, is there at the next one, until six hours without a run. No other chat sees it. Without a time limit the reply waits as long as it runs.</p>
+        <p className="mt-2 text-sm text-pretty text-fg-3">In a chat the folder stays: what a command writes there or in /tmp, packages it loads too, is there at the next one, until 7 days without a run. No other chat sees it. Without a time limit the reply waits as long as it runs.</p>
       </>}
     </Panel>
   )
