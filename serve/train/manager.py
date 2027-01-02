@@ -1147,7 +1147,7 @@ class TrainCenter:
                 return
             self.svc.request_ctx.session = SESSION
             self._wake()
-            self._wait_op(lib, lib.remove(name, [n for n, a in reg["aliases"].items() if name in a.get("adapters", [])] or None))
+            self._wait_op(lib, lib.remove(name, [n for n, a in reg["aliases"].items() if name in a.get("adapters", []) and "home" not in a] or None))
         except Exception as exc:
             print(f"[server] train: the evaluation adapter {name} stays in the library: {str(exc)[:200]}", flush=True)
 

@@ -91,6 +91,7 @@ class Alias:
     looped: bool | int | None = None  # `:looped` opt-in (the registry's `looped`, always explicit there): True, the passes of the setting
                                       # `loop-depth`, or 2 or 3, its own; None: not said, every listed alias has one
     packs: str = ""             # the knowledge packs that are on, as a request names them (packs_text)
+    shared: bool = False        # of several models (serve/engine/lora_shared.py): a setting that the running engine lacks is left out, not refused
     weights: tuple[tuple[str, float], ...] = ()   # per-adapter factors != 1.0, sorted by adapter name (the alias plan's "weights")
 
 
@@ -211,13 +212,13 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
-        hidden, defaults, looped, weight_spec, packs = False, (), None, None, ""
+        hidden, defaults, looped, weight_spec, packs, shared = False, (), None, None, "", False
         if isinstance(spec, dict):
-            if set(spec) - {"adapters", "hidden", "defaults", "looped", "weights", "packs"} or not isinstance(spec.get("hidden", False), bool) \
+            if set(spec) - {"adapters", "hidden", "defaults", "looped", "weights", "packs", "shared"} or not isinstance(spec.get("hidden", False), bool) \
                     or looped_value(asked := spec.get("looped", False)) is not asked:
                 raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
                                    f'"looped": true, 2 or 3, "defaults": {{...}}, "weights": {{adapter: factor}}}}')
-            looped = spec.get("looped")
+            looped, shared = spec.get("looped"), spec.get("shared") is True
             defaults = alias_defaults(name, spec.get("defaults", {}))
             weight_spec = spec.get("weights")
             packs = packs_text(name, spec.get("packs", {}))
@@ -244,7 +245,7 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
                     raise AdapterError(f"aliases.{name}.weights.{k}: outside [0, 4]")
                 if float(v) != 1.0:
                     weights[k] = float(v)   # absent / 1.0 = default: identity unchanged
-        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, looped, packs, tuple(sorted(weights.items())))
+        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, looped, packs, shared, tuple(sorted(weights.items())))
     return plan
 
 

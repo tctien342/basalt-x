@@ -360,6 +360,8 @@ class ServiceCore:
             plan.aliases[self.model] = Alias(self.model, ())
             if self.ucen_name is not None:
                 plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
+        if (lib := getattr(self, "lora_library", None)) is not None and any(a.shared for a in plan.aliases.values()):
+            plan = Plan(plan.adapters, {n: lib.for_engine(a) if a.shared else a for n, a in plan.aliases.items()})
         info = getattr(self.engine, "info", None) or {}
         return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
                         self.engine_settings.loop_passes(getattr(self, "loop_depth", 0)), getattr(self.engine, "rope_given", 0) == 1, self.lora_seats is not None,

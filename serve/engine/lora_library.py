@@ -49,6 +49,7 @@ from serve.engine.last_answer import LastAnswer
 from serve.engine.lora import (MOST_PASSES, NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, loop_passes, loop_range,
                                looped_value, parse_plan, quant_error)
 from serve.engine.lora_edit import Edits
+from serve.engine.lora_shared import ENGINE_SETTINGS, Shared, adapters_of, defaults_of, looped_of, seen_by, settle, with_shared
 from serve.engine.lora_seats import DEFAULT_R_CAP, START_ZERO, Seats, file_modules
 from serve.engine.lora_trained import Trained
 from serve import hf
@@ -201,18 +202,20 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
         status = al.get("status")
         if status not in SERVED:
             continue
+        if shared := "elsewhere" in al:      # of several models (serve/engine/lora_shared.py): what this one lacks is kept, not served
+            al = seen_by(al, reg)
         for ident in al.get("adapters", []):
             if ident not in names:
                 raise AdapterError(f"registry alias {name}: adapter {ident!r} is not served (status "
                                    f"{reg['adapters'].get(ident, {}).get('status', 'unknown')})")
         listed = [names[i] for i in al.get("adapters", [])]
-        hidden, defaults = bool(al.get("hidden")) or status == "testing", al.get("defaults") or {}
+        hidden, defaults = bool(al.get("hidden")) or status == "testing", defaults_of(al)
         w = al.get("weights")
         defaulted = {names[i]: strengths[i] for i in al.get("adapters", []) if i in strengths}
         if isinstance(w, dict) or (w is None and defaulted):
             w = {**defaulted, **{names.get(i, i): v for i, v in (w or {}).items()}}
-        aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": looped_value(al.get("looped"))}),   # (a listed alias: `:looped` only on opt-in)
-                         **({"defaults": defaults} if defaults else {}),
+        aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": looped_of(al)}),   # (a listed alias: `:looped` only on opt-in)
+                         **({"defaults": defaults} if defaults else {}), **({"shared": True} if shared else {}),
                          **({"weights": w} if w is not None else {}),
                          **({"packs": packs} if (packs := alias_packs(reg, al)) else {})}
     return adapters, aliases
@@ -550,7 +553,7 @@ def _left_out(defaults: dict, looped: bool, routed: list[str]) -> list[str]:
     return out
 
 
-class LoraLibrary(Edits, Trained):
+class LoraLibrary(Edits, Trained, Shared):
     """`engine`: has `.info` and `.lora_command(text, timeout)`. `replan(plan, kv)` installs an alias table (service_core.replan_lora);
     `plan()`/`kv()` read the live ones. `ask(model, prompt, max_tokens=)` answers a greedy chat completion for the canary and
     test-prompt helper. `geometry()` is the model's Geometry and `cache` the converted-file cache (as server.lora_words).
@@ -597,7 +600,8 @@ class LoraLibrary(Edits, Trained):
 
     # -- reading --
     def registry(self) -> dict:
-        return load_registry(self.path)
+        """The registry, and in it the aliases of other models that are active for this one (serve/engine/lora_shared.py); `_save` writes it."""
+        return with_shared(load_registry(self.path), self.model, self._others())
 
     def status(self) -> dict[str, dict]:
         """The engine's adapters ({} when the engine is not up or has no LORA command)."""
@@ -649,7 +653,7 @@ class LoraLibrary(Edits, Trained):
         reg, st = self.registry(), self.shown()[0]
         aliases = {}
         for an, al in reg["aliases"].items():
-            for ident in al.get("adapters", []):
+            for ident in al.get("adapters", []) if "home" not in al else ():      # one of another model stays when the adapter goes
                 aliases.setdefault(ident, []).append(an)
         rows = []
         for ident, e in reg["adapters"].items():
@@ -734,16 +738,19 @@ class LoraLibrary(Edits, Trained):
         weights = dict(al.get("weights") or {})
         effective = {i: weights.get(i, default_strength(reg["adapters"][i])) for i in ads
                      if reg["adapters"].get(i, {}).get("kind") == "lora"}
-        refused = context_size.refusal((al.get("defaults") or {}).get("context"), context_size.cells(self.engine))
+        defaults, looped, away = defaults_of(al), looped_of(al), al.get("elsewhere")
+        refused = context_size.refusal(defaults.get("context"), context_size.cells(self.engine)) if away is None else None      # a shared one goes without
         return {"name": name, "adapters": ads, "weights": weights, "effective": effective, "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
                 "skills": list(al.get("skills") or []), "notes": self._alias_notes(al), "note_space": al.get("note_space") or "", "avatar": al.get("avatar") or "", "knowledge": list(al.get("knowledge") or []), "tools": self._alias_tools(al), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
-                "looped": looped_value(al.get("looped")), "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
-                **({"loop_runs": held[1]} if (held := self._held(looped_value(al.get("looped")))) else {}),
+                "looped": looped, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
+                **({"loop_runs": held[1]} if (held := self._held(looped)) else {}),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
-                "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served and not refused, **({"refused": f"defaults.{refused}"} if refused else {}), "protected": alias_protection(reg, name),
-                **({"chat_template_problem": why} if self.chat_templates is not None and (why := self.chat_templates.problem((al.get("defaults") or {}).get("chat_template"))) else {})}
+                "defaults": defaults, "generated": al.get("generated"), "served": served and not refused, **({"refused": f"defaults.{refused}"} if refused else {}), "protected": alias_protection(reg, name),
+                **({"home": al.get("home", self.model), "models": [al.get("home", self.model), *(away.get("models") or [])], "lacks": self.lacks(defaults),
+                    "kept": {"order": adapters_of(al), "adapters": away.get("adapters") or [], "weights": away.get("weights") or {}, "packs": [p["id"] for p in away.get("packs") or [] if p.get("on")]}} if away is not None else {}),
+                **({"chat_template_problem": why} if self.chat_templates is not None and (why := self.chat_templates.problem(defaults.get("chat_template"))) else {})}
 
     def _held(self, looped) -> tuple[int, int] | None:
         """(the passes an alias with `looped` asks for, the passes the running engine gives its replies), when they differ; else None.
@@ -770,7 +777,8 @@ class LoraLibrary(Edits, Trained):
         return {name: on for name, on in said.items() if name in defaults and on != defaults[name]}
 
     def aliases(self) -> dict:
-        """The registry's aliases with their stacks, metadata and whether the running alias table serves them."""
+        """The registry's aliases with their stacks, metadata and whether the running alias table serves them. `others`: those of the other models that are
+        not active for this one."""
         reg = self.registry()
         plan = self._plan()
         rows = [self._alias_row(reg, name, plan) for name in reg["aliases"]]
@@ -779,7 +787,18 @@ class LoraLibrary(Edits, Trained):
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena, "context_choices": context_size.choices(context_size.cells(self.engine), self.folds), **({"modes": True} if info.get("modes") else {}),
                 **({"missed_q2": True} if info.get("missed_q2") else {}), **({"layer_runs": int(info["runs"])} if info.get("runs") else {}), **({"thinking_switch": True} if self.thinking_switch() else {}), **({"loop_guard": mode} if (mode := self.loop_guard()) else {}),
                 **({"loop": loop} if (loop := self.loop_choices()) else {}),
+                **({"model": {"id": self.model, "title": self.title}, "others": [lib._rows_away(reg) for lib in self.others.values()]} if self.others else {}),
                 "expert_modes": expert_modes.LIBRARY.rows() if expert_modes.LIBRARY is not None else []}
+
+    def _rows_away(self, used: dict) -> dict:
+        """This model's part of `others` in the answer of the running one's library, whose registry is `used`."""
+        out = {"id": self.model, "title": self.title, "base": None, "aliases": []}
+        try:
+            reg = self.registry()
+        except (OSError, ValueError) as e:
+            return {**out, "error": str(e)[:200]}
+        active = {n for n, al in used["aliases"].items() if al.get("home") == self.model}
+        return {**out, "base": base_alias_name(reg), "aliases": [{**self._alias_row(reg, n), "served": False} for n in reg["aliases"] if n not in active]}
 
     def note_spaces(self) -> dict[str, list[str]]:
         """{namespace: the aliases whose notes are there} (serve/note_spaces.py); the shared notes are not in it."""
@@ -818,7 +837,9 @@ class LoraLibrary(Edits, Trained):
         return out
 
     def drop_knowledge(self, ident: str) -> None:
-        """A knowledge source is deleted: it leaves the aliases' lists."""
+        """A knowledge source is deleted: it leaves the aliases' lists, also of the models that are not in use."""
+        for lib in self.others.values():
+            lib.drop_knowledge(ident)
         if ident not in self.knowledge():
             return
         with self.held_op():
@@ -879,18 +900,22 @@ class LoraLibrary(Edits, Trained):
         if "adapters" in spec:
             ads = spec["adapters"]
         elif current is not None:
-            ads = list(current.get("adapters") or [])
+            ads = adapters_of(current)
         else:
             ads = []
         if not isinstance(ads, list) or not all(isinstance(x, str) for x in ads):
             errors.append("adapters: a list of adapter ids")
             ads = []
-        unique, seen = [], set()
+        unique, seen, away = [], {}, (current or {}).get("elsewhere")
+        kept = []                               # of a shared alias: what this model does not have, and it has for another one
         for ident in ads:
             if ident in seen:
                 errors.append(f"adapters: {ident!r} is listed twice")
                 continue
-            seen.add(ident)
+            seen[ident] = True
+            if ident in ((away or {}).get("adapters") or ()):
+                kept.append(ident)
+                continue
             unique.append(ident)
             e = reg["adapters"].get(ident)
             if e is None:
@@ -902,13 +927,13 @@ class LoraLibrary(Edits, Trained):
             if not isinstance(raw_w, dict):
                 errors.append("weights: an object {adapter: number}")
                 raw_w = {}
-        elif current is not None and isinstance(current.get("weights"), dict):
-            raw_w = {k: v for k, v in current["weights"].items() if k in unique}   # dropped adapters lose their weight
+        elif current is not None and (had_w := {**((away or {}).get("weights") or {}), **(current.get("weights") or {})}):
+            raw_w = {k: v for k, v in had_w.items() if k in seen}   # dropped adapters lose their weight
         else:
             raw_w = {}
         clean_w = {}
         for k, v in raw_w.items():
-            if not isinstance(k, str) or k not in unique:
+            if not isinstance(k, str) or k not in seen:
                 errors.append(f"weights: {k!r} is not one of the alias's adapters")
                 continue
             e = reg["adapters"].get(k)
@@ -922,7 +947,7 @@ class LoraLibrary(Edits, Trained):
                 errors.append(f"weights.{k}: outside [0, 4]")
                 continue
             w = float(v)
-            if w == default_strength(e or {}):
+            if away is None and w == default_strength(e or {}):          # (another model may have another default)
                 continue
             if w > 1.5:
                 warnings.append(f"adapter {k!r}: weight {self._num_text(w)} is above 1.5 and may degrade output")
@@ -1011,15 +1036,15 @@ class LoraLibrary(Edits, Trained):
         if "looped" in spec:
             looped = spec["looped"]
         elif current is not None and status == "live":
-            looped = looped_value(current.get("looped"))
+            looped = looped_of(current)
         else:
             looped = False
         if looped_value(looped) is not looped:
             errors.append(f"looped: false, true or a number of passes from 2 to {MOST_PASSES}")
             looped = False
-        elif looped:
-            if status != "live" or hidden:
-                errors.append("looped: only a live, listed alias can opt into :looped")
+        elif looped and status != "live":
+            errors.append("looped: only a live, listed alias can opt into :looped")
+        elif looped and not (away is not None and looped == looped_of(current)):
             info = getattr(self.engine, "info", None) or {}
             if "loop" in info and loop_info(info) < 2:
                 errors.append("looped: the engine was started without the loop (loop depth 1)")
@@ -1125,19 +1150,23 @@ class LoraLibrary(Edits, Trained):
         except ValueError as e:
             errors.append(str(e))
             knowledge = []
-        defaults = spec.get("defaults", (current or {}).get("defaults")) or {}
+        had_defaults = defaults_of(current or {})
+        defaults = spec.get("defaults", had_defaults) or {}
         try:
             alias_defaults("alias", defaults)
         except AdapterError as e:
             errors.append(str(e).removeprefix("aliases.alias."))
             defaults = {}
-        if refused := context_size.refusal(defaults.get("context"), context_size.cells(self.engine)):
+        if self.away:
+            moved = [k for k in ENGINE_SETTINGS if defaults.get(k) not in (None, had_defaults.get(k))]
+            errors += [f"{k}: can be changed while {self.title} is in use only" for k in [f"defaults.{k}" for k in moved] + ["looped"] * (bool(looped) and looped != looped_of(current or {}))]
+        elif (away is None or defaults.get("context") != had_defaults.get("context")) and (refused := context_size.refusal(defaults.get("context"), context_size.cells(self.engine))):
             errors.append(f"defaults.{refused}")
-        if (mode := defaults.get("expert_mode")) not in (None, ((current or {}).get("defaults") or {}).get("expert_mode")) and not expert_modes.known(mode):
+        if (mode := defaults.get("expert_mode")) not in (None, had_defaults.get("expert_mode")) and not self.away and not expert_modes.known(mode):
             errors.append(f"defaults.expert_mode: no list {mode!r} on this server")
-        if (lead := defaults.get("thinking_template")) != ((current or {}).get("defaults") or {}).get("thinking_template") and (gone := thinking_templates.unknown(lead)):
+        if (lead := defaults.get("thinking_template")) != had_defaults.get("thinking_template") and (gone := thinking_templates.unknown(lead)):
             errors.append(f"defaults.thinking_template: no template {gone[0]!r} on this server")
-        if (shape := defaults.get("chat_template")) not in (None, ((current or {}).get("defaults") or {}).get("chat_template")) and self.chat_templates is not None and (why := self.chat_templates.refusal(shape)):
+        if (shape := defaults.get("chat_template")) not in (None, had_defaults.get("chat_template")) and self.chat_templates is not None and (why := self.chat_templates.refusal(shape)):
             errors.append(f"defaults.chat_template: {why}")
         warnings += _left_out(defaults, bool(looped), routed)
         entry = None
@@ -1170,10 +1199,13 @@ class LoraLibrary(Edits, Trained):
                 entry["skills"] = clean_sk
             else:
                 entry.pop("skills", None)
-            if clean_w:
-                entry["weights"] = clean_w
+            if here_w := {i: w for i, w in clean_w.items() if i not in kept}:
+                entry["weights"] = here_w
             else:
                 entry.pop("weights", None)
+            if away is not None:
+                entry["elsewhere"] |= {"order": list(seen), "adapters": kept, "weights": {i: w for i, w in clean_w.items() if i in kept}}
+                settle(entry, current, defaults, looped)
         if entry is not None:
             entry.pop("notes", None)
             entry.pop("tools", None)
@@ -1225,11 +1257,11 @@ class LoraLibrary(Edits, Trained):
             parse_plan(*expand_registry(new))
         except AdapterError as e:
             raise Refused(str(e)) from None
-        save_registry(self.path, new)
+        self._save(new, reg)
         try:
             self._install(new)
         except BaseException:
-            save_registry(self.path, reg)
+            self._save(reg, new)
             with contextlib.suppress(BaseException):
                 self._install(reg)
             raise
@@ -1266,6 +1298,10 @@ class LoraLibrary(Edits, Trained):
             prot = alias_protection(reg, name)
             if prot:
                 raise Refused(f"alias {name!r} is {prot} and cannot be deleted")
+            if home := reg["aliases"][name].get("home"):
+                self.others[home].delete_alias(name)
+                self._install(self.registry())
+                return {"name": name, "deleted": True}
             newreg = copy.deepcopy(reg)
             del newreg["aliases"][name]
             self.commit(reg, newreg)
@@ -1426,7 +1462,7 @@ class LoraLibrary(Edits, Trained):
                 except (OSError, ValueError) as ex:
                     errors[ident] = str(ex)[:200]
                     upd.update(checked_at=now, error=f"check failed: {str(ex)[:160]}")
-            save_registry(self.path, reg)
+            self._save(reg)
         self.checked_at = now
         return errors
 
@@ -1645,7 +1681,7 @@ class LoraLibrary(Edits, Trained):
         with self._rw:
             reg = self.registry()
             change(reg)
-            save_registry(self.path, reg)
+            self._save(reg)
             return reg
 
     def _update(self, ident: str, sha: str, step) -> None:
