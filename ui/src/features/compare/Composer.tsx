@@ -14,7 +14,7 @@ import { baseOf, type Model, modelLooks } from "@/features/chat/store"
 import { Attach, DropHere, Files } from "@/features/chat/files"
 import { Pop } from "@/features/chat/send-while"
 import type { Attachment } from "@/features/chat/attach"
-import { lookOf } from "@/lib/avatar"
+import { lookOf, looksWith } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { AddAlias } from "./AddAlias"
 import { Grip, useArrange } from "./arrange"
@@ -28,7 +28,7 @@ const PLACEHOLDER: Record<Kind, string> = { text: "Ask all of them the same", ht
 
 /** Over the results: one line that says what was asked, so that they have the room, and what can be done: one alias more here, or another comparison like it. A press on the prompt is "Edit as new". */
 export function Strip({ run, onOpen, onRepeat }: { run: Run; onOpen(): void; onRepeat(): void }) {
-  const looks = modelLooks(useCompare((s) => s.models) ?? []), Icon = KIND_ICON[run.kind], open = isOpen(run.state), held = run.state === "paused" && run.why === "hand"
+  const looks = looksWith(modelLooks(useCompare((s) => s.models) ?? []), run.columns.map((c) => c.model)), Icon = KIND_ICON[run.kind], open = isOpen(run.state), held = run.state === "paused" && run.why === "hand"
   return (
     <div className="arrive flex shrink-0 items-center gap-1.5 hud hud-solid pr-1.5">
       <button type="button" onClick={onOpen} aria-label={`Edit as new: ${run.prompt}`} title="Edit as new" className="flex h-12 min-w-0 flex-1 items-center gap-2.5 pl-3.5 text-left hover:bg-hover">

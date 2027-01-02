@@ -13,7 +13,7 @@ import { Field, Input, SearchInput } from "@/components/ui/fields"
 import { Confirm, Menu, Modal, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
 import { modelLooks } from "@/features/chat/store"
-import { lookOf } from "@/lib/avatar"
+import { lookOf, looksWith } from "@/lib/avatar"
 import { useNow } from "@/lib/useNow"
 import { KIND_ICON } from "./choices"
 import { isOpen, rateSaid, tally } from "./domain"
@@ -33,7 +33,7 @@ export function dayOf(at: number, now: number): string {
 
 /** Whom it asks and how often; without the names where they are hidden. */
 function Whom({ row }: { row: Row }) {
-  const looks = modelLooks(useCompare((s) => s.models) ?? []), columns = compare.orderOf(row.id, row.columns.length).map((i) => row.columns[i])
+  const looks = looksWith(modelLooks(useCompare((s) => s.models) ?? []), row.columns.map((c) => c.model)), columns = compare.orderOf(row.id, row.columns.length).map((i) => row.columns[i])
   return (
     <>
       {compare.hides(row.id) ? <span>{row.columns.length} aliases, names hidden</span> : <span className="flex -space-x-1.5" title={columns.map((c) => c.display || c.model).join(", ")}>{columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={20} />)}</span>}
@@ -54,7 +54,7 @@ function Ended({ row }: { row: Row }) {
 
 /** The median speed of each alias, of one that measured. */
 function Medians({ row }: { row: Row }) {
-  const looks = modelLooks(useCompare((s) => s.models) ?? [])
+  const looks = looksWith(modelLooks(useCompare((s) => s.models) ?? []), row.columns.map((c) => c.model))
   if (row.order !== "measured" || compare.hides(row.id) || !row.columns.some((c) => c.speed?.median)) return null
   return (
     <p className="num mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg-2">

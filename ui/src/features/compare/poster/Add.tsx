@@ -11,7 +11,7 @@ import { Modal } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Skeleton } from "@/components/ui/panel"
 import type { Width } from "@/features/chat/live-page"
 import { modelLooks } from "@/features/chat/store"
-import { lookOf } from "@/lib/avatar"
+import { lookOf, looksWith } from "@/lib/avatar"
 import { useNow } from "@/lib/useNow"
 import { levelBeside, whosOf } from "../Column"
 import { codeOf, isOpen, MOST, sideAt, withFile, type Kind, type Run, type Side } from "../domain"
@@ -65,7 +65,7 @@ function Past({ kind, not, find, onFind, onOpen }: { kind: Kind; not: string[]; 
               <li key={r.id} className="relative -mx-2 rounded-md px-2 py-2.5 transition-colors hover:bg-hover">
                 <button type="button" onClick={() => onOpen(r.id)} className="line-clamp-2 text-left font-medium [overflow-wrap:anywhere] after:absolute after:inset-0 after:content-['']">{r.title || r.prompt}</button>
                 <p className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-fg-3"><span>{dayOf(r.ended ?? r.at, now)}</span>
-                  {compare.hides(r.id) ? <span>{r.columns.length} aliases, names hidden</span> : <span className="flex -space-x-1.5" title={r.columns.map((c) => c.display || c.model).join(", ")}>{r.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={20} />)}</span>}{r.repeats > 1 ? <span className="num">{r.repeats}x</span> : null}</p>
+                  {compare.hides(r.id) ? <span>{r.columns.length} aliases, names hidden</span> : <span className="flex -space-x-1.5" title={r.columns.map((c) => c.display || c.model).join(", ")}>{r.columns.map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looksWith(looks, r.columns.map((x) => x.model)), c.model)} size={20} />)}</span>}{r.repeats > 1 ? <span className="num">{r.repeats}x</span> : null}</p>
                 {kind === "text" || compare.hides(r.id) ? null : <Thumbs run={r.id} />}
               </li>
             ))}

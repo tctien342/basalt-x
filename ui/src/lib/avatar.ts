@@ -53,6 +53,19 @@ function assign(rows: readonly Named[]): { looks: Map<string, Look>; taken: Set<
 export const looksOf = (rows: readonly Named[]): Map<string, Look> => assign(rows).looks
 export const lookOf = (looks: Map<string, Look>, name: string): Look | undefined => looks.get(plain(name))
 
+/** `looks` with the `names` that it lacks, such as the aliases of a model that does not run now: each has the one that follows from its name, or the next one that none of `names` has. */
+export function looksWith(looks: Map<string, Look>, names: readonly string[]): Map<string, Look> {
+  const all = new Map(looks), taken = new Set(names.map((n) => lookOf(looks, n)))
+  for (const own of names.map(plain)) {
+    if (all.has(own)) continue
+    let at = hash(own) % ALL
+    for (let i = 0; i < ALL && taken.has(lookAt(at)); i++) at = (at + 1) % ALL
+    taken.add(lookAt(at))
+    all.set(own, lookAt(at))
+  }
+  return all
+}
+
 /** One at random that nobody in the list has. */
 export function anotherLook(rows: readonly Named[]): Look {
   const { taken } = assign(rows), all = Array.from({ length: ALL }, (_, i) => lookAt(i)), free = all.filter((l) => !taken.has(l)), from = free.length ? free : all
