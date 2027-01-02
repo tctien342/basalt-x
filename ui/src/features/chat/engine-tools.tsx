@@ -20,7 +20,6 @@ const KINDS: [RegExp, ReactNode, string, string][] = [
   [/^python$/, <IconCode />, "Running Python", "Ran Python"],
   [/^magic_call$/, <IconCode />, "Running a script", "Ran a script"],
   [/^read$/, <IconFileText />, "Reading", "Read"],
-  [/^grep$/, <IconSearch />, "Searching the files for", "Searched the files for"],
   [/^write$/, <IconPencil />, "Writing", "Wrote"],
   [/^edit$/, <IconPencil />, "Changing", "Changed"],
   [/^send_file$/, <IconSend />, "Handing over", "Handed over"],

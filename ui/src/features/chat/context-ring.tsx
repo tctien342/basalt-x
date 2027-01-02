@@ -118,7 +118,7 @@ function Breakdown({ total, room, page, blocks, view }: { total: number; room: n
         {parts.map((p) => <li key={p.id} className="flex items-center gap-2"><i aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: p.color }} /><span className="text-fg-2">{p.name}</span><span className="num ml-auto text-fg-3">{tokens(p.tokens)}</span></li>)}
         <li className="flex items-center gap-2"><i aria-hidden="true" className="size-2 shrink-0 rounded-full border border-line-strong" /><span className="text-fg-2">Free</span><span className="num ml-auto text-fg-3">{Math.round(Math.max(0, 1 - total / room) * 100)}%</span></li>
       </ul>
-      <p className="mt-2 text-xs text-fg-3">The parts are estimates. The total is counted by the engine after each reply.</p>
+      <p className="mt-2 text-xs text-fg-3">Estimates, set right by the engine&apos;s own count after each reply.</p>
     </>
   )
 }
