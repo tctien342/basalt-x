@@ -93,7 +93,7 @@ In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 4821
      "by": {"who": "hand", "chat": null},
      "seq": 57,                     // number of the last change that is in here
      "base": "qwen38-flash-next", "pack": "….gguf",      // the served model when it was added. A column of an alias that came later has a "base" or "pack" of its own where that was another
-     "keywords": [["…", "…", "…", "…", "…"], …],         // five for each repeat, found by the served model before the first answer is asked (null until then; words.py). No keyword comes twice. The prompt of repeat r ends with "Test keywords: " and its five, for all aliases the same
+     "keywords": [["…", "…", "…", "…", "…"], …],         // five details for each repeat, which make one variant of the task of it; found by the served model before the first answer is asked (null until then; words.py). None comes twice, and for a task with a right answer they are only a setting. The prompt of repeat r ends with "Details to work into it: " and its five, for all aliases the same
      "asked": {…the SPEC with every default filled in, without "by"; "files" as above…},
      "columns": [{"model": "coder", "effort": "high",     // effort null = the alias's own
                   "was": {"display": "Coder", "about": "…", "purpose": "…", "avatar": "mug/teal", "adapters": [{"id": "coder-lora", "strength": 1.0}],

@@ -92,7 +92,7 @@ class Scripted(unittest.TestCase):
         self.httpd.hub, self.httpd.svc, self.httpd.asked, self.httpd.worded, self.httpd.gate, self.httpd.pace = self.hub, self.svc, [], [], threading.Event(), 0.0
         self.httpd.gate.set()
         self.httpd.say = lambda body: ("hm", "answer of " + body["model"], "stop")
-        self.httpd.words = lambda body: ("", json.dumps({"keywords": [f"w{i + 1}" for i in range(20)]}), "stop")
+        self.httpd.words = lambda body: ("", json.dumps({"variants": [[f"w{r * 5 + i + 1}" for i in range(5)] for r in range(3)]}), "stop")
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
@@ -145,7 +145,7 @@ class Asking(Scripted):
         self.assertEqual(got["answers"][0]["figures"], {"tokens": 13, "thinking_tokens": 2, "answer_tokens": 11, "prompt_tokens": 7})
         self.assertEqual(got["answers"][0]["total"], {"tokens": 13, "thinking_tokens": 2, "answer_tokens": 11})
         body = next(b for b in self.httpd.asked if b["model"] == "a" and "w1," in b["messages"][0]["content"])
-        self.assertEqual((body["messages"], body["temperature"], body["reasoning_effort"], body["tool_choice"]), ([{"role": "user", "content": "Tiếng Việt\nplease\n\nShort.\n\nTest keywords: w1, w2, w3, w4, w5"}], 0.6, "low", "none"))
+        self.assertEqual((body["messages"], body["temperature"], body["reasoning_effort"], body["tool_choice"]), ([{"role": "user", "content": "Tiếng Việt\nplease\n\nShort.\n\nDetails to work into it: w1, w2, w3, w4, w5"}], 0.6, "low", "none"))
         self.assertEqual(sorted((b["model"], b["messages"][0]["content"].rsplit(": ", 1)[1]) for b in self.httpd.asked), [(m, w) for m in "ab" for w in ("w1, w2, w3, w4, w5", "w6, w7, w8, w9, w10")])
         self.assertEqual((got["keywords"], [(b["model"], b["reasoning_effort"]) for b in self.httpd.worded], any("seed" in b for b in self.httpd.asked)), ([["w1", "w2", "w3", "w4", "w5"], ["w6", "w7", "w8", "w9", "w10"]], [("flash", "none")], False))
         self.assertEqual((got["title"], got["by"], got["base"], got["asked"]["retries"], got["columns"][0]["was"]["defaults"]["temperature"]), ("Tea", {"who": "agent", "chat": "c-1"}, "flash", 0, 0.6))
@@ -155,7 +155,7 @@ class Asking(Scripted):
 
     def test_keywords_that_come_twice_are_asked_for_again(self):
         good, turns = self.httpd.words, []
-        self.httpd.words = lambda body: (turns.append(1), ("", json.dumps({"keywords": ["Tea", "tea", " tea "] * 4}), "stop") if len(turns) < 2 else good(body))[1]
+        self.httpd.words = lambda body: (turns.append(1), ("", json.dumps({"variants": [["Tea", "tea", " tea ", "a", "b", "c", "a"]]}), "stop") if len(turns) < 2 else good(body))[1]
         got = self.over(self.add("a", "b"))
         self.assertEqual(([a["state"] for a in got["answers"]], len(turns), got["keywords"]), (["done", "done"], 2, [["w1", "w2", "w3", "w4", "w5"]]))
 

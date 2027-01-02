@@ -67,7 +67,7 @@ function Keywords({ all }: { all: string[][] }) {
           <Comes kind="menu" />
           <h3 className="font-semibold">Test keywords</h3>
           <dl className="mt-2 grid gap-2.5 text-sm">{all.map((words, r) => <div key={r}>{all.length > 1 ? <dt className="text-fg-3">Answer {r + 1}</dt> : null}<dd className="text-pretty text-fg">{words.join(", ")}</dd></div>)}</dl>
-          <p className="mt-3 border-t border-line pt-3 text-sm text-pretty text-fg-3">The engine found them from your prompt and put them at its end. {all.length > 1 ? "Every alias gets the same five for the same answer, and each answer has its own, so that none comes out twice, at temperature 0 too." : "Every alias gets the same five. Another run gets others."}</p>
+          <p className="mt-3 border-t border-line pt-3 text-sm text-pretty text-fg-3">{all.length > 1 ? "Details the engine added to your prompt: each answer is its own variant of it, the same for every alias." : "Details the engine added to your prompt, the same for every alias. Another run gets others."}</p>
         </HoverCard.Content>
       </HoverCard.Portal>
     </HoverCard.Root>
@@ -240,7 +240,7 @@ function More() {
           <p className="mt-1.5 text-sm text-pretty text-fg-3">{retries ? "Each answer is checked for errors. A faulty one goes back to its alias with what is wrong, so many times at most." : "Each answer is checked for errors, and stays as it is."}</p>
         </div>
       )}
-      <p className="text-sm text-pretty text-fg-3">Before it starts, the engine finds five keywords about your prompt for each answer and puts them at its end. Every alias gets the same five; the next answers of 2x and 3x get others, so they differ at temperature 0 too.</p>
+      <p className="text-sm text-pretty text-fg-3">Before it starts, the engine adds five details to your prompt, such as ripe rice, early sun and birds in flight for a field. Every alias gets the same ones; each answer of 2x and 3x is a variant of its own, at temperature 0 too.</p>
       <p className="text-sm text-pretty text-fg-3">Each alias answers with its own instructions, adapters and settings. Its notes, tools and knowledge stay out, so a comparison never writes a note.</p>
     </Pop>
   )
