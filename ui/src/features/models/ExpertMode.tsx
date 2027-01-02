@@ -3,7 +3,7 @@ import { cn } from "cn"
 import { Field, Switch } from "@/components/ui/fields"
 import { Segmented } from "@/components/ui/segmented"
 import { Select } from "@/components/ui/select"
-import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack, withShort } from "./measured"
+import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack, RUN, withShort } from "./measured"
 import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2, type Prior } from "./domain"
 
 /** Under which name a list or a pair of bounds was measured. */
@@ -67,43 +67,44 @@ const ROW = "@2xl:grid @2xl:grid-cols-[minmax(0,1fr)_3.75rem_3.75rem_3.75rem_4.7
 /** One choice of four, each with what it was measured to give and to cost. */
 export function AdaptiveK({ value, pack, onChange }: { value: ExpertCount; /** The pack in use: figures of another are not shown. */ pack?: string; onChange(k: ExpertCount): void }) {
   const kind: Kind = typeof value === "string" ? value : value ? "needed" : "ten"
+  const known = ofPack(pack), columns = known ? ROW : ""        // the figures are of one pack: with another there are none to show
   const pick = (k: Kind) => onChange(k === "ten" ? 0 : k === "needed" ? 16 : k)
   return (
     <fieldset className="grid min-w-0 gap-4">
       <legend className="mb-2 font-medium">Experts for each word</legend>
       <div className="num @container text-sm">
-        <div aria-hidden="true" className={cn("hidden items-end border-b border-line px-2 pb-1.5 text-fg-3 *:text-right", ROW)}>
+        {known ? <div aria-hidden="true" className={cn("hidden items-end border-b border-line px-2 pb-1.5 text-fg-3 *:text-right", ROW)}>
           <span className="col-span-3 col-start-2 row-start-1 pb-1">Writing speed</span><span className="col-start-5 row-start-1 pb-1">Same next</span>
           <span className="col-start-1 row-start-2 text-left!">Experts in each layer</span>
           {COUNT_COLUMNS.map((c) => <span key={c} className="row-start-2">{c}</span>)}
-        </div>
+        </div> : null}
         <div className="divide-y divide-line">
           {COUNTS.map((row) => (row.id === "needed" && kind === "needed" ? { ...row, range: `7 to ${value}` } : row)).map((c) => (
-            <label key={c.id} className={cn("block cursor-pointer items-center px-2 py-2.5 transition-colors hover:bg-raised", ROW, kind === c.id && "bg-raised")}>
+            <label key={c.id} className={cn("block cursor-pointer items-center px-2 py-2.5 transition-colors hover:bg-raised", columns, kind === c.id && "bg-raised")}>
               <span className="flex items-start gap-3">
                 <input type="radio" name="expert-count" aria-label={`${c.name}, ${c.range} experts`} checked={kind === c.id} onChange={() => pick(c.id)} className="mt-0.5 size-4 shrink-0 accent-(--fg)" />
                 <span className="min-w-0"><span className="block text-base font-medium">{c.name} <span className="font-normal text-fg-2">({c.range})</span></span><span className="block text-pretty text-fg-3">{c.about}</span></span>
               </span>
-              <span className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 pl-7 @2xl:contents">
-                {COUNT_FIGURES[c.id].map((f) => (ofPack(pack) ? f : null)).map((f, i) => (
+              {known ? <span className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 pl-7 @2xl:contents">
+                {COUNT_FIGURES[c.id].map((f, i) => (
                   <span key={i} className={cn("flex items-baseline justify-between gap-2 @2xl:block @2xl:text-right", f === null || c.id === "ten" ? "text-fg-3" : "text-fg")}>
                     <span className="text-fg-3 @2xl:sr-only">{ALONE[i]}</span> <span className="whitespace-nowrap">{f ?? "–"}</span>
                   </span>
                 ))}
-              </span>
+              </span> : null}
             </label>
           ))}
         </div>
       </div>
       {kind === "needed" ? (
-        <Field label="At most" className="sm:max-w-1/2" hint="In the last third of the layers, for words that spread over many experts. Elsewhere it is 10. The figures above are for 16.">
+        <Field label="At most" className="sm:max-w-1/2" hint={`In the last third of the layers, for words that spread over many experts. Elsewhere it is 10.${known ? " The figures above are for 16." : ""}`}>
           {(c) => <Select {...c} className="w-full" value={String(value)} onChange={(n) => onChange(Number(n))} options={[16, 15, 14, 13, 12, 11, 10].map((n) => ({
             value: String(n), title: `${n} experts`, about: n === 16 ? "As max thinking does" : n === 10 ? "Never more than usual" : undefined,
           }))} />}
         </Field>
       ) : null}
       <details className="text-sm text-fg-3">
-        <summary className="w-fit cursor-pointer rounded-sm text-fg-2 hover:text-fg">How this was measured</summary>
+        <summary className="w-fit cursor-pointer rounded-sm text-fg-2 hover:text-fg">{known ? "How this was measured" : `Not measured on this pack, only on ${RUN.pack}`}</summary>
         <ul className="mt-2 grid list-disc gap-1 pl-5 text-pretty">{COUNT_NOTES.map((t) => <li key={t}>{t}</li>)}</ul>
       </details>
     </fieldset>

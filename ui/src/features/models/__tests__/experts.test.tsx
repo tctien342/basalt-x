@@ -55,6 +55,8 @@ test("experts for each word: four choices, and a limit only for as needed", () =
   expect(radio(/^As needed/).checked).toBe(true)
   expect(screen.getByLabelText("At most").textContent).toContain("14 experts")
   expect(screen.getByText("(7 to 14)")).toBeTruthy()
+  rerender(<AdaptiveK value={0} pack="Another" onChange={set} />)          // figures of another pack are not shown
+  expect([screen.queryByText("+25%"), screen.queryByText("Speed, code"), screen.getAllByRole("radio").length]).toEqual([null, null, 4])
   rerender(<AdaptiveK value="faster" onChange={set} />)
   expect(radio(/^Faster/).checked).toBe(true)
   expect(screen.queryByLabelText("At most")).toBeNull()
