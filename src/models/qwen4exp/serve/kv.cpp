@@ -835,7 +835,7 @@ bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, c
                                 const basalt::core::SessionState* self, int64_t keep_free, int64_t cut) {
     basalt::core::ExpertCache& xc = *sd.cache;
     kv_short = kv_read_holds = false;
-    if (kv_floor <= 0) return true;
+    if (kv_floor <= 0 && cut < 0) return true;   // (a cut that the caller planned is made without a KV floor too: decision_borrow)
     // the side's own card, so the free memory read is that card's (side 0 is CUDA0)
     std::optional<basalt::core::OnDevice> dev_on;
     if (sd.dev >= 0) dev_on.emplace(sd.dev);

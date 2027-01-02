@@ -247,10 +247,23 @@ bool Engine::decision_init(std::string& e) {
 }
 
 // The pockets' memory for one pass: behind the same addresses each time, so that the states laid out over them stay as they are.  What was in it is gone.
+// A card with too little free (the window graphs of several chats take what slot lending keeps free) has the expert cache's tail cut by that much, once;
+// the cache maps it again as room comes back (room_take).
 bool Engine::decision_borrow(std::string& e) {
-    for (DecisionKit::Stage& sk : dec_->stage) {
+    for (size_t k = 0; k < dec_->stage.size(); ++k) {
+        DecisionKit::Stage& sk = dec_->stage[k];
         const basalt::core::OnDevice on(sk.dev);
-        if (sk.backing == 0 && (sk.backing = basalt::core::vmm::map(sk.mem, sk.bytes)) == 0) {
+        if (sk.backing == 0) sk.backing = basalt::core::vmm::map(sk.mem, sk.bytes);
+        if (std::string why; sk.backing == 0) {
+            const KvSide sd = kv_side((int) k);
+            const int64_t gran = (int64_t) std::max<uint64_t>(basalt::core::vmm::granularity(), 1);
+            const int64_t keep = std::max<int64_t>(0, sd.cache->mapped_bytes() - (int64_t) sk.bytes) / gran * gran;
+            if (graph_room_side(sd, sk.bytes, why, "decision pockets", nullptr, 0, keep)) sk.backing = basalt::core::vmm::map(sk.mem, sk.bytes);
+            else basalt::log::info("basalt serve", "decision pockets: %s", why.c_str());
+            kv_short = kv_read_holds = false;   // (what a KV grow would wait for: a decision does not)
+            regrow_due_ = true;
+        }
+        if (sk.backing == 0) {
             e = "no memory for the pockets now";
             std::string ignored;
             (void) decision_return(*dec_, ignored);
