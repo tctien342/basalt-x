@@ -213,6 +213,9 @@ public:
     // the loop's identity in its own content digest, profile_content)
     std::string loop_identity() const override { return e_.loop_p1_ ? std::string() : e_.loop_identity_; }
 
+    /// The n-gram table of another pack (--ple-pack): conversations computed with it and with the model's own never meet.
+    bool disk_identity_extra(std::string& out) const override;
+
     // the engine's facts
     basalt::model::Result set_low_memory(bool low, int64_t& expert_slots) override;
     uint64_t release_host_memory() override { return e_.release_host(); }

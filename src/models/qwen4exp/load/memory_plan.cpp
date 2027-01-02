@@ -37,6 +37,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "tensor_budget.hpp"
 #include "repeats.hpp"
+#include "ple_file.hpp"
 #include "../serve/tier_rank.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
@@ -350,6 +351,7 @@ struct PlanPack {
     std::vector<int64_t> profile_blobs;
     std::vector<uint64_t> peer_slots;   // the peer tier sizes a slot by layer, in the same profile order
     std::set<std::string> names;
+    uint64_t ple_table = 0;   // the n-gram table, the model's own or --ple-pack's; 0: none
     core::FileRange hc_fp8;
     uint64_t arena = 0, native = 0;
     DenseI8 i8;
@@ -372,6 +374,8 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
     const auto refuse = [&k](const std::string& why) { k.reason = "qwen4exp: " + why; };
     if (!k.mf.open(path, err) || !k.mf.load_meta(err) || !k.mf.register_gguf_view(err)) return refuse(err);
     if (!o.drafter_pack.empty() && !k.mf.take_drafter(o.drafter_pack, err)) return refuse("--drafter-pack: " + err);
+    if (!o.ple_pack.empty() && !take_ple_pack(path, o.ple_pack, err)) return refuse("--ple-pack: " + err);
+    k.ple_table = kernels::PleTable::table_bytes(o.ple_pack.empty() ? path : o.ple_pack);
     core::model_sources(k.mf, k.srcs);
     core::ModelGeometry& g = k.g;
     try {
@@ -703,7 +707,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
                 c.workspace += b.vram;
             }
         }
-        const uint64_t ple = ask.req.ple_io == "ram" ? tensor_bytes(tensors, "per_layer_token_embd.weight") : 0;
+        const uint64_t ple = ask.req.ple_io == "ram" ? k.ple_table : 0;
         c.workspace += core::pin_mapping_bytes(p.host.pinned + ple);
     }
 
@@ -860,7 +864,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     p.host.experts = n_experts - on_gpus_full;
     p.host.expert_bytes = experts_bytes;
     p.host.pinned += checkpoints + peer_prompt.host;
-    if (const uint64_t ple = tensor_bytes(tensors, "per_layer_token_embd.weight"); ple > 0) {
+    if (const uint64_t ple = k.ple_table; ple > 0) {
         p.host.ple_mode = ask.req.ple_io;
         if (ask.req.ple_io == "ram") p.host.ple = ple;
     }

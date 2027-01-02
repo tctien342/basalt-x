@@ -1080,6 +1080,11 @@ Result Session::restore_host_memory() {
     return {};
 }
 
+bool Session::disk_identity_extra(std::string& out) const {
+    if (!e_.o.ple_pack.empty()) out = "ple-pack " + std::to_string(basalt::core::conversation_store_hash_file(e_.o.ple_pack, 1));
+    return true;
+}
+
 bool Session::table_rows(TableRows& out) const {
     out.row_bytes = e_.ple_table.row_bytes();
     return e_.ple_table.row_counts(out.held, out.capacity, out.asked, out.ssd);

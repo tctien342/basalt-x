@@ -276,6 +276,20 @@ bool parse_ple_format(const TensorInfo& t, int hd, PleFormat& fmt, int& exl3_k, 
 }
 }  // namespace
 
+namespace {
+// A pack may have given its table's space back to the disk (a hole, which reads as zeros) for a start with --ple-pack. In a real
+// table only the padding behind the last head is zeros (90 rows), so a few of 64 over the whole table tell, a table freed in part too.
+bool ple_table_freed(const uint8_t* table, uint64_t n_rows, uint32_t row_bytes) {
+    const uint64_t n = std::min<uint64_t>(n_rows, 64);
+    uint64_t zeros = 0;
+    for (uint64_t i = 0; i < n; ++i) {
+        const uint8_t* const row = table + n_rows / n * i * row_bytes;
+        zeros += std::all_of(row, row + row_bytes, [](uint8_t b) { return b == 0; });
+    }
+    return zeros > n / 16;
+}
+}  // namespace
+
 uint64_t PleTable::table_bytes(const std::string& gguf_path) {
     try {
         GgufFile file(gguf_path);
@@ -389,6 +403,11 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
                       (unsigned long long) t->offset, (unsigned long long) have,
                       (unsigned long long) impl_->file->data_start());
         err = buf;
+        close();
+        return false;
+    }
+    if (ple_table_freed(impl_->data, impl_->n_rows, (uint32_t) impl_->rb)) {
+        err = gguf_path + ": its n-gram table reads as zeros (its space on the disk was freed): name the pack that holds the table with --ple-pack";
         close();
         return false;
     }

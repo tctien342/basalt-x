@@ -464,7 +464,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                 return 1;
             }
             basalt::log::info("basalt generate", "PLE on, table %llu rows of %s",
-                         (unsigned long long) ple_table.rows(), o.model.c_str());
+                         (unsigned long long) ple_table.rows(), o.ple_file().c_str());
         }
     }
     if (tp_on) {

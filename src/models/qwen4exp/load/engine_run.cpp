@@ -24,6 +24,7 @@
 #include "models/qwen4exp/adapter.hpp"
 #include "models/qwen4exp/cli/kv_batch.hpp"
 #include "models/qwen4exp/meta.hpp"
+#include "ple_file.hpp"
 
 namespace basalt::models::qwen4exp {
 
@@ -42,6 +43,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             return fatal_start_error("--model: " + merr);
         }
         if (!o.drafter_pack.empty() && !model_file.take_drafter(o.drafter_pack, merr)) return fatal_start_error("--drafter-pack: " + merr);
+        if (!o.ple_pack.empty() && !take_ple_pack(o.model, o.ple_pack, merr)) return fatal_start_error("--ple-pack: " + merr);
         basalt::core::model_sources(model_file, srcs);
         // the source tensors (embedding, PLE table, native projections, head) are served through the GGUF view of the file
         o.native_shards = {o.model};

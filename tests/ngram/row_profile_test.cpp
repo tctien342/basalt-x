@@ -96,6 +96,9 @@ void file(const std::string& dir) {
     ng::RowTable other = t;
     other.file_bytes = 1001;
     CHECK(!ng::read_row_profile(p, other, got, why) && got.empty(), "another table's list was taken");
+    other = t;
+    other.row_bytes = 90;
+    CHECK(!ng::read_row_profile(p, other, got, why) && got.empty(), "the list of a table in another row format was taken");
     std::ifstream in(p, std::ios::binary);
     const std::string whole((std::istreambuf_iterator<char>(in)), {});
     in.close();
