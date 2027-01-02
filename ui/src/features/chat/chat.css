@@ -106,5 +106,13 @@
 /* what was thought and done one after the other hangs on one line */
 .chat-step { position: relative; }
 .chat-step:has(+ .chat-step)::after { content: ""; position: absolute; left: 7.5px; top: 28px; bottom: -8px; width: 1px; background: var(--line-strong); opacity: 0.7; }
+/* the same line through the calls beside the chat (timeline.tsx); a job in the background is a branch of it */
+.trace-node { position: relative; --mark: 6px; }
+.trace-node[data-tall="row"] { --mark: 10px; }
+.trace-node:is([data-tall="step"], [data-tall="question"]) { --mark: 14px; }
+.trace-node:not(:first-child)::before, .trace-node:not(:last-child)::after { content: ""; position: absolute; left: 7.5px; border-left: 1px solid var(--line-strong); opacity: 0.7; pointer-events: none; }
+.trace-node:not(:first-child)::before { top: 0; height: var(--mark); }
+.trace-node:not(:last-child)::after { top: calc(var(--mark) + 16px); bottom: 0; }
+.trace-node[data-branch]:not(:last-child)::after { border-left-style: dashed; opacity: 1; }
 /* text goes under the edge, it is not cut off by it; not while a reply is written, as a mask makes every step of the scrolling a full paint */
 .chat-scroll:not([data-busy]) { mask-image: linear-gradient(transparent, #000 18px); }

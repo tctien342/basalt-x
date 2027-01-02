@@ -1,22 +1,13 @@
-// The panels beside the conversation that are about this chat: its list of steps and the calls of its tools (its sandbox: sandbox.tsx). Each is there only when it has something to show.
+// The panels beside the conversation that are about this chat: its list of steps (the calls of its tools: timeline.tsx, its sandbox: sandbox.tsx). It is there only when it has something to show.
 import { useMemo, useState, type ReactNode } from "react"
-import { IconAlertTriangle, IconBan, IconCheck, IconChevronRight, IconCircle, IconCircleDot, IconClock, IconMinus, IconPlayerStop, IconQuestionMark, IconRotateClockwise2 } from "@tabler/icons-react"
+import { IconCheck, IconChevronRight, IconCircle, IconCircleDot, IconMinus } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { Button } from "@/components/ui/button"
-import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
-import { Given, Output } from "@/features/requests/Content"
-import { gist } from "@/features/requests/trace"
-import { duration, int } from "@/lib/format"
-import { useNow } from "@/lib/useNow"
-import { wordsFor } from "./engine-tools"
-import type { Job } from "./folder"
 import { useChat } from "./threads"
 import { openOf, progress, todosOf, type Todo } from "./todo"
-import { active, DOING, past, traceOf, working, type Call, type Doing, type Row } from "./trace"
 
-const STEP: Record<Todo["state"], { icon: ReactNode; said: string; text: string }> = {
+export const STEP: Record<Todo["state"], { icon: ReactNode; said: string; text: string }> = {
   pending: { icon: <IconCircle className="text-fg-3" />, said: "Open", text: "text-fg-2" },
   in_progress: { icon: <IconCircleDot className="text-ember" />, said: "Now", text: "font-medium text-fg" },
   done: { icon: <IconCheck className="text-ok" />, said: "Done", text: "text-fg-3" },
@@ -42,66 +33,6 @@ export function Todos() {
           ))}
         </ol>
       ) : null}
-    </Panel>
-  )
-}
-
-const MARK: Record<Doing, ReactNode> = {
-  approval: <IconQuestionMark className="text-warn" />, answer: <IconQuestionMark className="text-warn" />, running: <IconRotateClockwise2 className="text-ember" />, background: <IconRotateClockwise2 className="text-read" />,
-  queued: <IconClock className="text-fg-3" />, done: <IconCheck className="text-ok" />, failed: <IconAlertTriangle className="text-err" />, declined: <IconBan className="text-fg-3" />, stopped: <IconPlayerStop className="text-fg-3" />, ended: <IconPlayerStop className="text-fg-3" />,
-}
-const FEW = 6, MANY = 200
-
-function Took({ call }: { call: Call }) {
-  const now = useNow(call.since ? 1 : 3600), s = call.since ? Math.max(0, Math.round(now - call.since / 1000)) : call.seconds
-  return <span className="num shrink-0 text-sm text-fg-3">{s === undefined || s < (call.since ? 1 : 0.1) ? "" : duration(s).replace(/\.0 s$/, " s")}</span>
-}
-
-const about = (c: Call): string => (c.own ? wordsFor({ tool: `internal_${c.name}`, args: c.args }, false).about || gist(c.args) : c.line ?? "")
-
-function CallRow({ call, onOpen }: { call: Call; onOpen(key: string): void }) {
-  const what = about(call)
-  return (
-    <button type="button" onClick={() => onOpen(call.key)} className="-mx-2 flex w-[calc(100%+1rem)] items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0">
-      {call.exit ? <IconAlertTriangle className="text-warn" /> : MARK[call.doing]}
-      <span className="min-w-0 flex-1">
-        <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate text-sm font-medium">{call.name}</span><Took call={call} /></span>
-        <span className="block truncate text-sm text-fg-3" title={what}><span className={cn(call.doing === "failed" ? "text-err" : call.doing === "approval" || call.doing === "answer" || call.exit ? "text-warn" : undefined)}>{call.exit ? `Exit ${call.exit}` : DOING[call.doing]}</span>{what ? ` · ${what}` : ""}</span>
-      </span>
-    </button>
-  )
-}
-
-function CallWindow({ call, onClose }: { call: Call | undefined; onClose(): void }) {
-  const [kept, setKept] = useState(call)
-  if (call && call !== kept) setKept(call)        // it stays while the window closes
-  return (
-    <Modal open={!!call} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={kept ? [DOING[kept.doing], kept.exit ? `exit ${kept.exit}` : "", kept.seconds !== undefined ? duration(kept.seconds) : ""].filter(Boolean).join(", ") : ""} size="large">
-      {kept ? (
-        <div className="grid gap-2.5">
-          <Given name={kept.own ? `internal_${kept.name}` : kept.name} raw={kept.args} />
-          {kept.result !== undefined ? <Output label={kept.doing === "failed" ? "What went wrong" : "Result"} text={kept.result} cut={kept.cut} />
-            : <p className="text-sm text-fg-3">{kept.since || kept.doing === "queued" || kept.doing === "approval" || kept.doing === "answer" ? "The result comes when it is done." : kept.doing === "stopped" ? "There is no result." : "It went on beside the reply, and the model was told the result."}</p>}
-        </div>
-      ) : null}
-    </Modal>
-  )
-}
-
-/** The calls of its tools, what is at work first. */
-export function Trace({ jobs }: { jobs: readonly Job[] }) {
-  const messages = useChat((s) => s.messages), steps = useChat((s) => s.live?.steps), tool = useChat((s) => s.live?.tool), began = useChat((s) => s.live?.began), cards = useChat((s) => s.cards), questions = useChat((s) => s.questions), busy = useChat((s) => s.busy)
-  const before = useMemo(() => past(messages, jobs), [messages, jobs]), now = useMemo(() => active({ messages, steps, tool, began, cards, questions, busy }, jobs), [messages, steps, tool, began, cards, questions, busy, jobs])
-  const rows = useMemo(() => traceOf(now, before), [now, before]), [all, setAll] = useState(false), [open, setOpen] = useState("")
-  if (!rows.length) return null
-  const at = working(rows), most = Math.max(FEW, at), shown = rows.slice(0, all ? MANY : most)
-  return (
-    <Panel title="Tools" note={at ? `${at} at work` : undefined} className="shrink-0 animate-none!" actions={rows.length > most ? <Button size="sm" variant="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${int(rows.length)}`}</Button> : undefined}>
-      <ul aria-label="Calls of tools" className={cn("grid px-2 -mx-2", all ? "max-h-96 overflow-y-auto" : at > FEW && "max-h-96 overflow-y-auto")}>
-        {shown.map((r: Row) => <li key={r.key} className="min-w-0">{"told" in r ? <p className="py-1 pl-6 text-sm text-pretty text-fg-3">{r.told === "repeat" ? "It was told that the call repeats itself" : "It was reminded of its open steps"}</p> : <CallRow call={r} onOpen={setOpen} />}</li>)}
-        {all && rows.length > MANY ? <li className="py-1 pl-6 text-sm text-fg-3">{int(rows.length - MANY)} older ones are in the conversation.</li> : null}
-      </ul>
-      <CallWindow call={rows.find((r): r is Call => r.key === open && "doing" in r)} onClose={() => setOpen("")} />
     </Panel>
   )
 }

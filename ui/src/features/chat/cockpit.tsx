@@ -10,9 +10,10 @@ import { useNow } from "@/lib/useNow"
 import { Sketch } from "@/scene/sketch-view"
 import type { Phase } from "./status"
 import type { Seen } from "./folder"
-import { Todos, Trace } from "./panels"
+import { Todos } from "./panels"
 import { Sandbox } from "./sandbox"
 import { useChat } from "./threads"
+import { Trace } from "./timeline"
 import { spent } from "./way"
 
 const PARTS: { phase: Phase; name: string; now: string; bar: string; text: string }[] = [
