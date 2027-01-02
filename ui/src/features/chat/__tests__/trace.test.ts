@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test"
 
 import type { Message, ToolCall } from "../store"
-import { active, past, traceOf, working, type Call } from "../trace"
+import { active, past, type Call, type Row } from "../trace"
+import { placesOf, treeOf } from "../tree"
 
 const call = (id: string, name: string, args = "{}"): ToolCall => ({ id, type: "function", function: { name, arguments: args } })
 const job = (id: string) => ({ tool: "internal_bash", args: '{"command":"make"}', ok: true, result: JSON.stringify({ job: id, status: "running", note: "later" }).replace(/":/g, '": ') })
-const say = (r: ReturnType<typeof traceOf>) => r.map((x) => ("told" in x ? x.told : `${x.name} ${x.doing}`))
+/** As they stand in the panel when nothing is put together. */
+const traceOf = (now: Row[], before: Row[]): Row[] => { const t = treeOf([...now, ...before], placesOf([])); return [...t.now, ...t.nodes.flatMap((n) => (n.kind === "row" ? [n.row] : []))] }
+const say = (r: Row[]) => r.map((x) => ("told" in x ? x.told : `${x.name} ${x.doing}`))
 
 const messages: Message[] = [
   { role: "user", content: "go" },
@@ -31,7 +34,7 @@ test("what is at work comes first: a yes that is waited for, a running one, a jo
   const jobs = [{ id: "aaaaaa", tool: "internal_bash", state: "running" as const, seconds: 4 }]
   const now = active({ ...live, tool: call("a", "get_stats"), began: 5, cards: [{ id: "c" } as never] }, jobs), all = traceOf(now, past(live.messages, jobs))
   expect(say(all).slice(0, 5)).toEqual(["delete_alias approval", "get_stats running", "bash background", "list_adapters queued", "bash failed"])
-  expect([working(all), (all[1] as Call).since]).toEqual([4, 5])
+  expect((all[1] as Call).since).toBe(5)
   expect(active({ ...live, busy: false, cards: [] }, jobs)).toEqual([])
 })
 

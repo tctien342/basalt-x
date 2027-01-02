@@ -1,4 +1,4 @@
-// The tool calls of a chat as one list for the panel beside it: those of the page (tool_calls) and those that the engine ran itself (meta.steps), what is at work first. No React.
+// The tool calls of a chat for the panel beside it: those of the page (tool_calls) and those that the engine ran itself (meta.steps), the newest first. `tree.ts` makes the timeline of them. No React.
 import type { PrivateCall, PrivateStep } from "@/api/types"
 import { argsOf, toolName } from "@/features/requests/trace"
 import type { Job } from "./folder"
@@ -12,15 +12,27 @@ export const DOING: Record<Doing, string> = { approval: "Needs your yes", answer
 const ACTIVE: Doing[] = ["approval", "answer", "running", "background", "queued"]
 
 /** A call. `line`: in words, for one of the page; an `own` one of the engine is put in words where it is drawn. */
-export interface Call { key: string; name: string; args: string; own: boolean; line?: string; doing: Doing; /** It took so long. */ seconds?: number; /** It began then, by this page's clock in ms, and is not over. */ since?: number; result?: string; cut?: number; /** A command ended with this code, which is not always a failure. */ exit?: number }
+export interface Call { key: string; name: string; args: string; own: boolean; line?: string; doing: Doing; /** It took so long. */ seconds?: number; /** So long took the round of several calls that it was in. */ round?: number; /** It began then, by this page's clock in ms, and is not over. */ since?: number; result?: string; cut?: number; /** A command ended with this code, which is not always a failure. */ exit?: number }
 /** `told`: here the page or the engine said something to the model (todo.ts). */
 export type Row = Call | { key: string; told: "remind" | "repeat" }
+/** What may still change, in this order. */
+export const isActive = (r: Row): r is Call => "doing" in r && ACTIVE.includes(r.doing)
+export const urgent = (a: Call, b: Call): number => ACTIVE.indexOf(a.doing) - ACTIVE.indexOf(b.doing)
 
 const EXIT = /"exit":\s*(-?[1-9]\d*)/
+/** The time of one call of a round stands first or last in its result; the text of a file in it has its quotes escaped. */
+const MS = /^\{"ms":(\d+)[,}]|,"ms":(\d+)\}$/
 const JOB = /"job":\s*"([0-9a-f]{6})"/
 /** They only ask for, or bring, what another call gave. */
 const QUIET = new Set(["internal_job", "internal_thinking"])
-const isActive = (r: Row): r is Call => "doing" in r && ACTIVE.includes(r.doing)
+
+/** Of several calls in a round each has its own time, or none that is known. */
+function took(s: PrivateStep, c: PrivateCall): Pick<Call, "seconds" | "round"> {
+  if (s.ms === null) return {}
+  if (s.calls.length < 2) return { seconds: s.ms / 1000 }
+  const m = c.result?.match(MS)
+  return { round: s.ms / 1000, seconds: m ? Number(m[1] ?? m[2]) / 1000 : undefined }
+}
 
 /** How a job ended that the engine does not know any more: a later step brought its result. */
 function ended(steps: PrivateStep[]): Map<string, PrivateCall> {
@@ -47,7 +59,7 @@ function ownRows(key: string, steps: PrivateStep[], jobs: readonly Job[], over: 
         return [{ ...row, doing: now ? now.state : !end ? "ended" : end.ok === false ? "failed" : end.result === undefined ? "stopped" : "done", seconds: now?.seconds, result: end?.result, cut: end?.cut }]
       }
       if (s.ms === null && began !== undefined) return [{ ...row, doing: "running", since: began + s.at_s * 1000 }]
-      return [{ ...row, doing: c.ok === false ? "failed" : s.ms === null && c.result === undefined ? "stopped" : "done", seconds: s.ms === null ? undefined : s.ms / 1000 }]
+      return [{ ...row, doing: c.ok === false ? "failed" : s.ms === null && c.result === undefined ? "stopped" : "done", ...took(s, c) }]
     }),
     ...(s.reminded ? [{ key: `${key}s${i}r`, told: "remind" as const }] : []),
   ])
@@ -95,10 +107,3 @@ export function active({ messages, steps = [], tool, began, cards, questions, bu
   })
   return [...page, ...(tool ? [] : ownRows(`${messages.length}`, steps, jobs, ended(steps), began)).toReversed()]
 }
-
-/** All of it: what may still change first, then the newest. */
-export function traceOf(now: Row[], before: Row[]): Row[] {
-  const all = [...now, ...before], rank = (r: Row) => (isActive(r) ? ACTIVE.indexOf(r.doing) : ACTIVE.length)
-  return [...all.filter(isActive).sort((a, b) => rank(a) - rank(b)), ...all.filter((r) => !isActive(r))]
-}
-export const working = (rows: readonly Row[]): number => rows.filter(isActive).length
