@@ -604,6 +604,7 @@ function inlineDom(doc: MdDoc, nodes: InlineNode[], parent: HTMLElement): HTMLEl
       const fig = mk(doc, "span", "md-fig"), a = mk(doc, "a", "md-pic"), img = mk(doc, "img"), name = n.alt.split("/").at(-1) || "picture", get = small(doc, "md-get", "Download", null, name)
       a.setAttribute("download", name)
       a.setAttribute("title", name)
+      if (n.alt.startsWith("/tmp/")) a.setAttribute("data-path", n.alt)
       img.setAttribute("alt", name)
       const size = sidesOf(n.src)
       // the room it will take, so that nothing moves when it comes

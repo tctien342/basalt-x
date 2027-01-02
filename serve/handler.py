@@ -1073,7 +1073,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if variant is not None and variant.refused is not None:
                     return self._model_not_available(
                         path, f"The model '{requested}' is not available on this server yet: {variant.refused}")
-                if req.get("console") is True and (req.get("chat_template_source") is not None or req.get("bare") is not None) and not self._own_page("a draft of a template is tried"):
+                if req.get("console") is True and any(req.get(k) is not None for k in ("chat_template_source", "bare", "working_folder")) and not self._own_page("a draft of a template is tried and the working folder asked for"):
                     return                                   # without `console` takes_chat_template refuses them
                 self._whose(path in background.GENERATES)
                 if path in background.GENERATES:
@@ -1323,7 +1323,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.__dict__.pop("background", None)
                 self.svc.request_ctx.__dict__.pop("keep", None)
                 self.svc.request_ctx.__dict__.pop("knowledge", None)
-                for name in ("template_asked", "template_now", "bare"):
+                for name in ("template_asked", "template_now", "bare", "folder"):
                     self.svc.request_ctx.__dict__.pop(name, None)
                 self.svc.request_ctx.__dict__.pop("waiting", None)
             if self.turn is not None:

@@ -196,6 +196,28 @@ class Replies(Base):
         client.send()
         self.assertIn("doctype", client.svc.tok.decode(engine.requests[-1][0]))
 
+    def test_a_request_of_the_console_has_the_folder_that_its_alias_has_not(self):
+        path = "/tmp/upload/page-0a1b2c3d.html"
+        edit = "Change it.\n" + frame({"id": "e", "tool": workspace.EDIT, "path": path, "old": "hi", "new": "yo"}, {"id": "n", "tool": workspace.BASH, "command": "ls /sys/class/net | wc -l"}, {"id": "s", "tool": workspace.SEND, "path": path})
+        client, engine = self.client([edit, "</think>\n\nDone.", "</think>\n\nNo tools."])
+        svc = client.svc
+        svc.system_tools.save("workspace", {"default": False})
+        ask = {"type": "file", "file": {"filename": path, "file_data": "data:text/plain;base64," + base64.b64encode(PAGE.encode()).decode(), "in_prompt": False}}
+        client.messages = [{"role": "user", "content": [ask, {"type": "text", "text": "Say yo"}]}]
+        svc.takes_chat_template({"console": True, "working_folder": True})
+        self.assertEqual([svc.has_folder(svc.model), svc.has_folder(svc.model, asked=True)], [False, True])
+        client.send()
+        self.assertEqual(client.messages[-1]["content"], "Done.\n\n📄 `" + path + "`\n\n````html\n" + PAGE.replace("hi", "yo") + "````\n")
+        self.assertIn("without a network", svc.tok.decode(engine.requests[0][0]))
+        svc.takes_chat_template({"console": True})               # the next request says nothing: as the alias has it
+        client.messages = [{"role": "user", "content": "Hello"}]
+        client.send()
+        self.assertNotIn(workspace.EDIT, svc.tok.decode(engine.requests[-1][0]))
+        svc.system_tools.save("workspace", {"enabled": False})   # the owner has switched the tool off for everybody
+        svc.takes_chat_template({"console": True, "working_folder": True})
+        self.assertFalse(svc.has_folder(svc.model, asked=True))
+        self.assertNotIn(workspace.EDIT, [t["name"] for t in svc.system_tools.chosen(svc._alias_meta(), svc.mini_sandbox).own])
+
     def test_a_path_of_the_user_s_machine_is_answered_with_the_way_there(self):
         client, engine = self.client(["Go.\n" + frame({"id": "b", "tool": workspace.BASH, "command": "cat /home/me/shop/a.py"}, {"id": "r", "tool": workspace.READ, "path": "/home/me/shop/a.py"},
                                                          {"id": "c", "tool": workspace.BASH, "command": "cat none.py"}), "</think>\n\nDone."])

@@ -13,7 +13,7 @@ import { csvRows, SHOWN_ROWS } from "./csv"
 const MIB = 1 << 20, TEXT_MOST = 3 * MIB, PICTURE_MOST = 64 * MIB
 /** Characters that are drawn; a page runs whole. */
 const CHARS = 200_000
-const PICTURE = /^(?:png|jpe?g|webp|gif|avif|bmp)$/, OFFICE = /^(?:docx|xlsx|pptx)$/, PAGE = /^(?:html?|svg)$/
+const PICTURE = /^(?:png|jpe?g|webp|gif|avif|bmp)$/, VIDEO = /^(?:mp4|webm|mov)$/, SOUND = /^(?:mp3|wav|ogg|m4a|flac)$/, OFFICE = /^(?:docx|xlsx|pptx)$/, PAGE = /^(?:html?|svg)$/
 
 /** What `read` gives, or why it cannot; reading ends with the window. */
 function useRead<T>(read: (signal: AbortSignal) => Promise<T>): { got?: T; why?: string } {
@@ -35,15 +35,19 @@ async function bytes(url: string, most: number, signal: AbortSignal): Promise<Ui
 const Said = ({ children, alert }: { children: ReactNode; alert?: boolean }) => <p role={alert ? "alert" : "status"} className="grid min-h-40 place-items-center text-center text-base text-pretty text-fg-3">{children}</p>
 const scroll = "h-[65dvh] overflow-auto rounded-md bg-raised"
 
-function Picture({ url, name }: { url: string; name: string }) {
+/** A picture, a video or a sound. */
+function Media({ url, name }: { url: string; name: string }) {
+  const ext = extOf(name)
   const { got, why } = useRead((signal) => bytes(url, PICTURE_MOST, signal)), [src, setSrc] = useState("")
   useEffect(() => {
     if (!got) return
-    const made = URL.createObjectURL(new Blob([got], { type: `image/${extOf(name).replace("jpg", "jpeg")}` }))
+    const made = URL.createObjectURL(new Blob([got], { type: VIDEO.test(ext) ? `video/${ext.replace("mov", "mp4")}` : SOUND.test(ext) ? `audio/${ext.replace("mp3", "mpeg").replace("m4a", "mp4")}` : `image/${ext.replace("jpg", "jpeg")}` }))
     setSrc(made)
     return () => URL.revokeObjectURL(made)
-  }, [got, name])
-  return why ? <Said alert>{why}</Said> : src ? <img src={src} alt={name} className="mx-auto max-h-[65dvh] max-w-full rounded-md object-contain" /> : <Said>Reading the file…</Said>
+  }, [got, ext])
+  return why ? <Said alert>{why}</Said> : !src ? <Said>Reading the file…</Said>
+    : VIDEO.test(ext) ? <video src={src} controls className="mx-auto max-h-[65dvh] max-w-full rounded-md" /> : SOUND.test(ext) ? <audio src={src} controls aria-label={name} className="w-full" />
+    : <img src={src} alt={name} className="mx-auto max-h-[65dvh] max-w-full rounded-md object-contain" />
 }
 
 /** A page is drawn by the server once it is in sight and stays there: whoever scrolls past asks for nothing. */
@@ -118,6 +122,11 @@ function Table({ text, ext }: { text: string; ext: string }) {
   )
 }
 
+/** A Markdown text or a table as it reads, also in the reply itself (block.tsx). */
+export function Written({ text, ext }: { text: string; ext: string }) {
+  return <div className="max-h-[65dvh] overflow-y-auto px-3.5 py-2.5">{ext === "csv" ? <Table text={text} ext={ext} /> : <Markdown text={text} mend={false} />}</div>
+}
+
 function Text({ url, ext, path, onAsked }: { url: string; ext: string; path?: string; onAsked?(): void }) {
   const { got, why } = useRead((signal) => bytes(url, TEXT_MOST, signal)), whole = got && decode(got)
   if (why) return <Said alert>{why}</Said>
@@ -137,5 +146,5 @@ function Text({ url, ext, path, onAsked }: { url: string; ext: string; path?: st
 
 export default function FileView({ url, name, path, onAsked }: { url: string; name: string; path?: string; onAsked?(): void }) {
   const ext = extOf(name)
-  return ext === "pdf" ? <Pdf url={url} /> : PICTURE.test(ext) ? <Picture url={url} name={name} /> : OFFICE.test(ext) ? <Office url={url} /> : <Text url={url} ext={ext} path={path} onAsked={onAsked} />
+  return ext === "pdf" ? <Pdf url={url} /> : PICTURE.test(ext) || VIDEO.test(ext) || SOUND.test(ext) ? <Media url={url} name={name} /> : OFFICE.test(ext) ? <Office url={url} /> : <Text url={url} ext={ext} path={path} onAsked={onAsked} />
 }

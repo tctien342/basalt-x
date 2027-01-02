@@ -201,6 +201,7 @@ def _schemas() -> dict:
             "chat_template": {"type": "string", "description": "Basalt's own, in `/v1/responses` and `/v1/messages` too: the id of a chat template of the Chat templates page (`/v1/chat-templates`) that writes this prompt, or `original`; the alias's when absent"},
             "chat_template_source": {"type": "string", "maxLength": 131072, "description": "Basalt's own: the text of a chat template that is not saved. Only with `console: true`, from the server's own page"},
             "bare": {"type": "boolean", "description": "Basalt's own: a reply without notes, knowledge and the server's tools; the alias's instructions stay. Only with `console: true`, from the server's own page"},
+            "working_folder": {"type": "boolean", "description": "Basalt's own: this reply has the tools of the working folder, also when its alias has not (`working_folder_on_request` in `/v1/models`); the alias stays as it is. Only with `console: true`, from the server's own page"},
             "knowledge": {"type": "array", "items": {"type": "string"}, "description": "Basalt's own, in `/v1/responses` and `/v1/messages` too: the knowledge sources (`/v1/knowledge`) that the model may look things up in while it thinks, instead of the alias's; `[]` for none"},
             "reasoning_budget_tokens": {"type": "integer", "description": "Thinking token limit. Omit to use the server settings. An explicit value of zero or less removes the thinking limit and opts out of the answer reserve."},
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
@@ -345,6 +346,7 @@ def _schemas() -> dict:
             "id": {"type": "string"}, "object": {"const": "model"}, "created": {"type": "integer"},
             "owned_by": {"type": "string"}, "context_length": {"type": "integer", "description": "how long a conversation with this alias may get; `meta.n_ctx` is what one request may hold, prompt and answer"},
             "working_folder": {"type": "boolean", "description": "the model edits files in a folder of the conversation and gives them to the user, in replies that think"},
+            "working_folder_on_request": {"type": "boolean", "description": "it does so for a request that asks for it with `working_folder`"},
             "parent": {"type": "string", "description": "an adapter entry: the id of the model whose engine it runs on"},
             "reasoning": {"type": "object", "properties": {
                 "supported_efforts": {"type": "array", "items": {"type": "string"}},

@@ -11,6 +11,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { Tip } from "@/components/ui/tooltip"
+import { FIELD } from "./edit"
 import { Attach, Files } from "./files"
 import { PERMITS, PERMIT_WORDS } from "./permit"
 import { baseOf, effortFor, effortsOf, MODE_ABOUT, MODES, modelLooks } from "./store"
@@ -22,7 +23,7 @@ import { chat, useChat } from "./threads"
 /** `bare`: inside the quick chat, which is its own frame. */
 export function Composer({ bare = false }: { bare?: boolean }) {
   const [text, setText] = useState(chat().draft), busy = useChat((s) => s.busy)
-  const work = useChat((s) => s.work), files = useChat((s) => s.files), reading = useChat((s) => s.reading), empty = !text.trim() && !files.length
+  const work = useChat((s) => s.work), files = useChat((s) => s.files), reading = useChat((s) => s.reading), empty = !text.trim() && !files.some((f) => !f.edit)        // a file to edit says nothing without words
   const box = useRef<HTMLTextAreaElement>(null)
   // a question that was sent before all of the chat is here waits in the field
   const part = useChat((s) => s.before !== null), [due, setDue] = useState(false)
@@ -88,7 +89,7 @@ export function Composer({ bare = false }: { bare?: boolean }) {
     <form onSubmit={submit} onMouseDown={press} className={cn("cursor-text", !bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
       <Stacks onEdit={edit} className={cn("px-3.5 py-2.5", bare && "px-2 pt-0 pb-2")} />
       <Files files={files} reading={reading} onRemove={(i) => chat().detach(i)} className={cn("px-3.5 pt-3.5", bare && "px-2 pt-2")} />
-      <textarea ref={box} aria-label="Message" placeholder={busy ? "Send while it works" : work ? "Ask about the engine" : "Message the model"}
+      <textarea ref={box} {...{ [FIELD]: "" }} aria-label="Message" placeholder={busy ? "Send while it works" : work ? "Ask about the engine" : "Message the model"}
         onPaste={(e) => { const got = [...e.clipboardData.files]; if (got.length && !e.clipboardData.types.includes("text/plain")) { e.preventDefault(); void chat().attach(got) } }} rows={bare ? 1 : 2} value={text} onChange={(e) => write(e.target.value)}
         onKeyDown={keys}
         className={cn("block max-h-[30dvh] w-full resize-none overflow-hidden bg-transparent px-3.5 [overflow-wrap:anywhere] pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />

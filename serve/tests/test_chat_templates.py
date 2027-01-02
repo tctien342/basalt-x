@@ -225,7 +225,7 @@ class InARequest(Base):
     def test_a_draft_only_from_the_console_and_its_fault_is_told(self):
         svc, _ = self.service()
         self.assertIn("Think long.", self.prompt(svc, console=True, chat_template_source=WORDED))
-        for bad in ({"chat_template_source": WORDED}, {"bare": True}, {"console": True, "bare": 1}, {"console": True, "chat_template_source": 5}):
+        for bad in ({"chat_template_source": WORDED}, {"bare": True}, {"console": True, "bare": 1}, {"working_folder": True}, {"console": True, "working_folder": "yes"}, {"console": True, "chat_template_source": 5}):
             with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
                 svc.takes_chat_template(bad)
         with self.assertRaises(template_box.Fault):

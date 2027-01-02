@@ -264,7 +264,7 @@ const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: 
           <Fragment key={i}>
             {p.steps.length ? <Worked reasoning={p.reasoning} steps={p.steps} from={p.from} to={p.to} running={running} open={!message} thinks={(t) => <Thinking {...t} />} /> : p.reasoning.trim() ? <Thinking text={p.reasoning} seconds={seconds} running={running} /> : null}
             {closed.has(i) ? <p className="text-sm text-pretty text-fg-3">The loop guard closed the thinking here: it repeated itself.</p> : null}
-            {p.content.trim() ? <Markdown text={p.content} writing={now} /> : null}
+            {p.content.trim() ? <Markdown text={p.content} writing={now} edits /> : null}
           </Fragment>
         )
       })}

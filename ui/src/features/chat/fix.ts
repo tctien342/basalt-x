@@ -1,8 +1,8 @@
 // "Ask for a fix": a page, diagram or chart of a reply that fails. Its text goes as a file into the chat's /tmp on the server, by the way of the files that a question brings
 // (serve/uploads.py), so the model changes what is wrong there and sends the file, and does not write all of it again.
 import { hash } from "@/lib/avatar"
-import { address, CHAT_MAX, type Attachment } from "./attach"
-import { effortFor, type State } from "./store"
+import { address, CHAT_MAX, heldBy, type Attachment } from "./attach"
+import { effortFor, lent, type State } from "./store"
 
 export type Kind = "diagram" | "chart" | "page"
 export interface Broken { kind: Kind; lang: string; text: string; why: string; /** The file it was sent as, when that is known. */ path?: string }
@@ -14,7 +14,7 @@ export const pathOf = ({ kind, lang, text, path }: Broken): string =>
 /** The model that is asked can change files and send them. It does so only while it thinks. */
 export function patches(s: State): boolean {
   const model = s.models.find((m) => m.id === s.model)
-  return !!model?.folder && effortFor(model, s.effort) !== "none"
+  return (!!model?.folder || lent(s)) && effortFor(model, s.effort) !== "none"
 }
 
 /** What the user says, and the file that goes with it. */
@@ -22,7 +22,7 @@ export async function fixOf(s: State, b: Broken): Promise<{ text: string; files:
   const again = { text: `The ${b.kind} in your reply ${b.kind === "page" ? "reports an error when it runs" : "cannot be drawn"}. Send it again, corrected.\n\n${b.why}`, files: [] }
   if (!patches(s)) return again
   const path = pathOf(b), data = new Blob([b.text], { type: "text/plain" }), url = await address(data)
-  const held = [...s.messages, ...s.waiting].flatMap((m) => m.files ?? []).reduce((n, x) => n + x.url.length, 0), room = held + url.length <= CHAT_MAX
+  const room = heldBy([...s.messages, ...s.waiting]) + url.length <= CHAT_MAX
   if (!room && !b.path) return again
   return { text: `Fix this ${b.kind}.`, files: [{ name: path.split("/").at(-1)!, type: "text/plain", size: data.size, url: room ? url : "", fix: { path, kind: b.kind, why: b.why } }] }
 }

@@ -278,11 +278,12 @@ class ServicePrompt:
 
     def takes_chat_template(self, req: dict) -> None:
         """The request's own `chat_template` (an id, or "original"), or `chat_template_source`, a draft that is not saved: instead of its alias's. ValueError for one that
-        cannot be used. `bare`: this reply has no notes, no knowledge and none of the server's tools. The last two only with `console` (Handler._console_only)."""
-        ctx, (source, asked, bare) = self.request_ctx, (req.get(k) for k in ("chat_template_source", "chat_template", "bare"))
+        cannot be used. `bare`: this reply has no notes, no knowledge and none of the server's tools. `working_folder`: it has the tools of the working folder, also when its
+        alias has not, for a file that the user of the chat page asks to edit; the network there stays as the alias has it. The last three only with `console` (Handler._console_only)."""
+        ctx, (source, asked, bare, folder) = self.request_ctx, (req.get(k) for k in ("chat_template_source", "chat_template", "bare", "working_folder"))
         ctx.template_asked = ctx.template_now = None
-        ctx.bare = bare is True
-        for name, value, kind in (("chat_template_source", source, str), ("bare", bare, bool)):
+        ctx.bare, ctx.folder = bare is True, folder is True
+        for name, value, kind in (("chat_template_source", source, str), ("bare", bare, bool), ("working_folder", folder, bool)):
             if value is not None and (req.get("console") is not True or not isinstance(value, kind)):
                 raise ValueError(f"{name}: only the server's own console sends it" if req.get("console") is not True else f"{name}: {'a text' if kind is str else 'true or false'}")
         if source is None and asked is None:
@@ -1007,9 +1008,10 @@ class ServicePrompt:
         spec = self._context_of(self._asking()) if self.folds is not None and not getattr(self.request_ctx, "bare", False) else None
         return spec is not None and spec["size"] == context_size.INFINITY
 
-    def has_folder(self, name: str) -> bool:
-        """Whether this alias changes files in a chat's working folder and gives them to the user (serve/workspace.py)."""
-        return self.mini_tools_helper and {workspace.EDIT, workspace.SEND} <= {t["name"] for t in self.system_tools.chosen(self._alias_meta(name), self.mini_sandbox).own}
+    def has_folder(self, name: str, asked: bool = False) -> bool:
+        """Whether this alias changes files in a chat's working folder and gives them to the user (serve/workspace.py). `asked`: when a request asks for it (`takes_chat_template`)."""
+        meta = self._alias_meta(name)
+        return self.mini_tools_helper and {workspace.EDIT, workspace.SEND} <= {t["name"] for t in self.system_tools.chosen(self._with_folder(meta) if asked else meta, self.mini_sandbox).own}
 
     def _runs_in_tmp(self, python: bool) -> bool:
         """Whether this request's alias has something that reaches the files in the conversation's /tmp."""
@@ -1054,8 +1056,15 @@ class ServicePrompt:
         meta = meta if isinstance(meta, dict) else {"instructions": "", "skills": [], "notes": True}
         if (call := getattr(self.request_ctx, "background", None)) is not None:     # the server's own: what acts or remembers is the owner's
             meta = self.system_tools.only(meta, call.tools)
+        if name is None and getattr(self.request_ctx, "folder", False):
+            meta = self._with_folder(meta)
         asked = getattr(self.request_ctx, "knowledge", None)
         return meta if asked is None else {**meta, "knowledge": asked}
+
+    @staticmethod
+    def _with_folder(meta: dict) -> dict:
+        """An alias's `meta` with the working folder for one request; what the registry holds stays."""
+        return {**meta, "tools": {**(meta.get("tools") or {}), workspace.SWITCH: True}}
 
     def takes_knowledge(self, req: dict) -> None:
         """The request's own `knowledge`, the sources it looks things up in: instead of its alias's, [] for none. ValueError for a bad list."""

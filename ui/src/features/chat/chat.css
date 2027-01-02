@@ -77,8 +77,8 @@
   content: ""; position: absolute; width: 0.42em; height: 1.05em; margin: 0.12em 0 0 0.2em; border-radius: 1px; background: var(--ember);
 }
 /* lists of a drawn block are its own, not the text's */
-.md .md-own ul { list-style: none; padding-left: 0; }
-.md .md-own li + li { margin-top: 0; }
+.md .md-own ul:not(.md .md ul) { list-style: none; padding-left: 0; }
+.md .md-own li + li:not(.md .md li) { margin-top: 0; }
 /* the whole screen for one block */
 .md-code:fullscreen { display: flex; flex-direction: column; overflow: auto; border: 0; background: var(--bg); }
 .md-code:fullscreen > pre { flex: 1; }

@@ -5,6 +5,7 @@ import { cn } from "cn"
 
 import { Button, IconButton } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/segmented"
+import { AskToEdit } from "./ask-to-edit"
 import { copy, download } from "./copy"
 import { fixOf, isAsked, patches, pathOf, type Broken, type Kind } from "./fix"
 import { createCode, inTurn, languages } from "./highlight"
@@ -16,6 +17,7 @@ import { chat, useChat } from "./threads"
 const Diagram = lazy(() => import("./diagram"))
 const PlotView = lazy(() => import("./plot-view"))
 const PageView = lazy(() => import("./page-view"))
+const Written = lazy(() => import("./file-view").then((m) => ({ default: m.Written })))
 
 type View = "shown" | "table" | "code"
 
@@ -27,12 +29,15 @@ const NAMES: Record<string, [string, string]> = {
   json: ["JSON", "json"], yaml: ["YAML", "yaml"], yml: ["YAML", "yaml"], toml: ["TOML", "toml"], xml: ["XML", "xml"], css: ["CSS", "css"], scss: ["SCSS", "scss"], md: ["Markdown", "md"], markdown: ["Markdown", "md"], diff: ["Diff", "diff"], dockerfile: ["Dockerfile", "dockerfile"],
   html: ["HTML", "html"], htm: ["HTML", "html"], svg: ["SVG", "svg"], mermaid: ["Mermaid", "mmd"], mmd: ["Mermaid", "mmd"], chart: ["Chart", "json"], chartjs: ["Chart", "json"], "chart.js": ["Chart", "json"], text: ["Text", "txt"], txt: ["Text", "txt"], "": ["Text", "txt"],
 }
+const nameOf = (path: string) => path.split("/").at(-1)!
 function kindOf(lang: string, text: string): Kind | null {
   if (lang === "mermaid" || lang === "mmd") return "diagram"
   if (lang === "chart" || lang === "chartjs" || lang === "chart.js") return "chart"
   return lang === "html" || lang === "htm" || lang === "svg" || (lang === "xml" && /^\s*<svg\b/i.test(text)) ? "page" : null
 }
-const SHOWN: Record<Kind, string> = { diagram: "Diagram", chart: "Chart", page: "Preview" }
+const SHOWN: Record<Kind | "file", string> = { diagram: "Diagram", chart: "Chart", page: "Preview", file: "Preview" }
+/** Shown as what they are when the model sent them as a file; in a reply's own words they are an example to copy. */
+const FILES: Record<string, string> = { md: "md", markdown: "md", csv: "csv" }
 /** Read as this language. */
 const READ: Record<string, string> = { chart: "json", chartjs: "json", "chart.js": "json", svg: "xml", htm: "xml" }
 
@@ -83,27 +88,30 @@ function Problem({ of, file, mend, onAsked }: { of: Broken; file: boolean; mend:
 
 const Wait = ({ children }: { children: ReactNode }) => <p className="grid min-h-40 place-items-center text-sm text-fg-3">{children}</p>
 
-/** `settled`: nothing more comes. Until then a block is code, whatever it becomes. `file`: it is a file in its own window, which has the download, and not a part of the reply. `path`: where the model has it, when it sent it as a file. `onAsked`: the user asked for a fix. `mend`: a fix can be asked for in the open chat. */
-export const Block = memo(function Block({ lang: called, text, settled, drawn, file = false, path, mend = true, onAsked }: { lang: string; text: string; settled: boolean; drawn: boolean; file?: boolean; path?: string; mend?: boolean; onAsked?(): void }) {
-  const lang = called.toLowerCase().replace(/^\{?\.?|\}$/g, ""), kind = drawn && settled && text.trim() ? kindOf(lang, text) : null
+/** `settled`: nothing more comes. Until then a block is code, whatever it becomes. `file`: it is a file in its own window, which has the download, and not a part of the reply. `path`: where the model has it, when it sent it as a file. `onAsked`: the user asked for a fix. `mend`: a fix can be asked for in the open chat. `edits`: so can a change (edit.ts). */
+export const Block = memo(function Block({ lang: called, text, settled, drawn, file = false, path, mend = true, edits = false, onAsked }: { lang: string; text: string; settled: boolean; drawn: boolean; file?: boolean; path?: string; mend?: boolean; edits?: boolean; onAsked?(): void }) {
+  const lang = called.toLowerCase().replace(/^\{?\.?|\}$/g, ""), whole = drawn && settled && !!text.trim(), kind = whole ? kindOf(lang, text) : null
+  const written = whole && path && !file ? FILES[lang] : undefined, seen = kind ?? (written ? "file" : null)
   const [choice, setChoice] = useState<View | null>(null), [failed, setFailed] = useState<{ of: string; why: string } | null>(null)
   const [narrow, setNarrow] = useState(false), [runs, setRuns] = useState(0), { box, full, can, turn } = useFull()
   const why = failed?.of === text ? failed.why : "", broken = !!why && kind !== "page"
-  const view: View = !kind || broken ? "code" : choice ?? (kind === "page" && !isPage(text) ? "code" : "shown")
+  const view: View = !seen || broken ? "code" : choice ?? (kind === "page" && !isPage(text) ? "code" : "shown")
   const fail = (reason: string) => setFailed({ of: text, why: reason })
   const [name, ending] = NAMES[lang] ?? [called, /^[a-z0-9]{1,8}$/.test(lang) ? lang : "txt"]
+  const at = edits && whole ? path ?? (kind ? pathOf({ kind, lang, text, why: "" }) : undefined) : undefined
   const save = () => {
     const svg = kind === "diagram" && view === "shown" ? box.current?.querySelector("svg.mermaid") : null
     if (svg) void import("./diagram").then((m) => download("diagram.svg", m.standalone(svg as SVGSVGElement), "image/svg+xml"))
-    else download(`${kind === "page" ? "page" : kind ?? "code"}.${ending}`, text, "text/plain")
+    else download(written ? nameOf(path!) : `${kind === "page" ? "page" : kind ?? "code"}.${ending}`, text, "text/plain")
   }
   return (
     <div ref={box} className="md-code" data-view={view}>
-      <div className="md-code-hd">
-        {kind && !broken ? (
-          <Segmented<View> label="Show as" value={view} onChange={setChoice} className="-ml-2" options={[{ value: "shown", label: SHOWN[kind] }, ...(kind === "chart" ? [{ value: "table" as const, label: "Table" }] : []), { value: "code", label: "Code" }]} />
+      <div className="md-code-hd @container">
+        {seen && !broken ? (
+          <Segmented<View> label="Show as" value={view} onChange={setChoice} className="-ml-2" options={[{ value: "shown", label: SHOWN[seen] }, ...(kind === "chart" ? [{ value: "table" as const, label: "Table" }] : []), { value: "code", label: "Code" }]} />
         ) : <span className="md-lang">{name}</span>}
         <span className="ml-auto flex">
+          {at ? <AskToEdit slim shown={{ name: nameOf(at), text, path: at }} /> : null}
           {kind === "page" && view === "shown" ? (
             <>
               <IconButton label={narrow ? "Full width" : "Width of a phone"} size="sm" aria-pressed={narrow} className={cn("max-sm:hidden", narrow && "bg-raised text-fg")} onClick={() => setNarrow(!narrow)}><IconDeviceMobile /></IconButton>
@@ -118,7 +126,7 @@ export const Block = memo(function Block({ lang: called, text, settled, drawn, f
       {view === "code" ? <Code lang={lang} text={text} settled={settled} /> : (
         <Suspense fallback={<Wait>Loading…</Wait>}>
           {kind === "diagram" ? <Diagram source={text} full={full} onFail={fail} /> : kind === "chart" ? <PlotView source={text} table={view === "table"} full={full} onFail={fail} />
-            : <PageView key={runs} source={text} narrow={narrow} full={full} onFail={fail} />}
+            : written ? <Written text={text} ext={written} /> : <PageView key={runs} source={text} narrow={narrow} full={full} onFail={fail} />}
         </Suspense>
       )}
       {kind && (broken || (why && view === "shown")) ? <Problem of={{ kind, lang, text, why, path }} file={file} mend={mend} onAsked={onAsked} /> : null}

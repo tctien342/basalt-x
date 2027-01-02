@@ -236,6 +236,8 @@ export interface ModelEntry {
   avatar?: string
   /** It edits files in the chat's /tmp on the server and sends them, while it thinks. */
   working_folder?: boolean
+  /** It does so for a request with `working_folder: true`, whatever the alias says. */
+  working_folder_on_request?: boolean
   [key: string]: unknown
 }
 
