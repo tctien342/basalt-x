@@ -13,14 +13,15 @@ import { sizeWords } from "./attach"
 import { download } from "./copy"
 import { field } from "./edit"
 import { DropHere } from "./files"
-import { ATTACHED, linkTo, ROOT, type Entry, type Folder, type Listing } from "./folder"
+import { ATTACHED, linkTo, ROOT, type Entry, type Folder, type Listing, type Newest } from "./folder"
 import { chat as open } from "./threads"
 
 const FileView = lazy(() => import("./file-view"))
 const ROOM = 12 << 20
 
-export default function FolderFiles({ chat, folder, onChanged, onClose }: { chat: string; folder: Folder; onChanged(): void; onClose(): void }) {
-  const [path, setPath] = useState(ROOT), [got, setGot] = useState<Listing | null>(null), [why, setWhy] = useState(""), [file, setFile] = useState<Entry | null>(null)
+/** `start`: the file that is shown first. */
+export default function FolderFiles({ chat, folder, start, onChanged, onClose }: { chat: string; folder: Folder; start?: Newest; onChanged(): void; onClose(): void }) {
+  const cut = start?.path.lastIndexOf("/") ?? 0, [path, setPath] = useState(start ? start.path.slice(0, cut) : ROOT), [got, setGot] = useState<Listing | null>(null), [why, setWhy] = useState(""), [file, setFile] = useState<Entry | null>(start ? { name: start.path.slice(cut + 1), dir: false, size: start.size, at: start.at } : null)
   const [sending, setSending] = useState(""), [said, setSaid] = useState<{ text: string; failed: boolean }[]>([]), [fetching, setFetching] = useState("")
   const pick = useRef<HTMLInputElement>(null), asked = useRef(false), wanted = useRef(path), top = useRef<HTMLDivElement>(null), exists = folder.exists
   const go = useCallback((to: string) => { wanted.current = to; setPath(to); setGot(null); setWhy(""); setFile(null); setSaid([]) }, [])

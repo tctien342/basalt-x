@@ -1,25 +1,20 @@
-// The panels beside the conversation that are about this chat: its list of steps, the calls of its tools, and its sandbox. Each is there only when it has something to show.
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react"
-import { IconAlertTriangle, IconBan, IconCheck, IconChevronRight, IconCircle, IconCircleDot, IconClock, IconFolder, IconMinus, IconPlayerStop, IconQuestionMark, IconRotateClockwise2 } from "@tabler/icons-react"
+// The panels beside the conversation that are about this chat: its list of steps and the calls of its tools (its sandbox: sandbox.tsx). Each is there only when it has something to show.
+import { useMemo, useState, type ReactNode } from "react"
+import { IconAlertTriangle, IconBan, IconCheck, IconChevronRight, IconCircle, IconCircleDot, IconClock, IconMinus, IconPlayerStop, IconQuestionMark, IconRotateClockwise2 } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { Given, Output } from "@/features/requests/Content"
 import { gist } from "@/features/requests/trace"
-import { ago, duration, int } from "@/lib/format"
+import { duration, int } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
-import { sizeWords } from "./attach"
-import { canEdit } from "./edit"
 import { wordsFor } from "./engine-tools"
-import type { Folder, Job } from "./folder"
-import { useChat, useThreads } from "./threads"
+import type { Job } from "./folder"
+import { useChat } from "./threads"
 import { openOf, progress, todosOf, type Todo } from "./todo"
 import { active, DOING, past, traceOf, working, type Call, type Doing, type Row } from "./trace"
-
-const FolderFiles = lazy(() => import("./folder-files"))
 
 const STEP: Record<Todo["state"], { icon: ReactNode; said: string; text: string }> = {
   pending: { icon: <IconCircle className="text-fg-3" />, said: "Open", text: "text-fg-2" },
@@ -107,26 +102,6 @@ export function Trace({ jobs }: { jobs: readonly Job[] }) {
         {all && rows.length > MANY ? <li className="py-1 pl-6 text-sm text-fg-3">{int(rows.length - MANY)} older ones are in the conversation.</li> : null}
       </ul>
       <CallWindow call={rows.find((r): r is Call => r.key === open && "doing" in r)} onClose={() => setOpen("")} />
-    </Panel>
-  )
-}
-
-const left = (s: number) => (s <= 0 ? "soon" : s < 3600 ? `in ${Math.max(1, Math.round(s / 60))} min` : `in ${Math.round(s / 3600)} h`)
-
-/** The folder and the programs of this chat on the server. */
-export function Sandbox({ folder: f, refresh }: { folder: Folder | undefined; refresh(): void }) {
-  const can = useChat(canEdit), chat = useThreads((t) => t.current), now = useNow(10), [open, setOpen] = useState(false)
-  if (!f || !(f.exists || can)) return null
-  const runs = f.jobs.filter((j) => j.state === "running").length, lines: [string, string][] = [
-    ...(f.exists ? [["Files", f.files ? `${f.more ? "more than " : ""}${int(f.files)}, ${sizeWords(f.bytes ?? 0)}` : "none"] as [string, string]] : []),
-    ...(typeof f.network === "boolean" ? [["Network", f.network ? "on" : "off"] as [string, string]] : []),
-    ...(f.exists ? [["Last used", f.running ? "now" : ago(f.at, now)], ["Cleared", f.running ? "not while it runs" : left((f.until ?? now) - now)]] as [string, string][] : []),
-  ]
-  return (
-    <Panel title="Sandbox" className="shrink-0 animate-none!" actions={<Status tone={f.running ? "ember" : f.exists ? "ok" : "neutral"} live={f.running} className="text-sm">{f.running ? (runs > 1 ? `${runs} running` : "Running") : f.exists ? "Idle" : "Not started"}</Status>}>
-      {lines.length ? <dl className="grid grid-cols-2 gap-x-4 gap-y-2">{lines.map(([k, v]) => <div key={k} className="min-w-0"><dt className="text-sm text-fg-3">{k}</dt><dd className="num truncate text-sm" title={v}>{v}</dd></div>)}</dl> : null}
-      <Button size="sm" className="mt-3 w-full" onClick={() => setOpen(true)}><IconFolder />Files</Button>
-      <Suspense fallback={null}>{open ? <FolderFiles key={chat} chat={chat} folder={f} onChanged={refresh} onClose={() => setOpen(false)} /> : null}</Suspense>
     </Panel>
   )
 }
