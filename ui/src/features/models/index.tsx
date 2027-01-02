@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react"
-import { useNavigate, useParams } from "react-router"
+import { useNavigate, useParams, useSearchParams } from "react-router"
 import { IconPlus } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
@@ -17,7 +17,7 @@ import { errorText, isMissing, isRunning, type AdaptersData, type AliasesData, t
 import { Waiting } from "./Waiting"
 
 export default function ModelsPage() {
-  const { section, name } = useParams(), navigate = useNavigate()
+  const { section, name } = useParams(), [params] = useSearchParams(), navigate = useNavigate()
   const view = section === "adapters" || section === "training" ? section : "aliases"
   const running = useRef(false), [adding, setAdding] = useState(false), [retry, setRetry] = useState<string | null>(null)
   const aliases = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as AliasesData, { intervalMs: 10_000 })
@@ -44,7 +44,7 @@ export default function ModelsPage() {
   if (section === "training" && name) return <TrainingRoute name={name} />
   if (section === "aliases" && name) {
     if (!aliases.data) return <Page title={name === "new" ? "New alias" : name}><Waiting feed={aliases} /></Page>
-    return <AliasEditor key={name} name={name} data={aliases.data} adapters={adapters.data?.adapters} skills={skills.data?.skills} tools={catalog} onSaved={refresh} canGenerate={auto.data !== undefined} />
+    return <AliasEditor key={`${name} ${params.get("model") ?? ""}`} name={name} data={aliases.data} adapters={adapters.data?.adapters} skills={skills.data?.skills} tools={catalog} onSaved={refresh} canGenerate={auto.data !== undefined} />
   }
 
   const feed: UsePollResult<unknown> = view === "adapters" ? adapters : aliases
@@ -54,7 +54,7 @@ export default function ModelsPage() {
   let body: ReactNode = view === "training" ? <TrainingList /> : <Waiting feed={feed} />
   if (view === "aliases" && aliases.data) body = <div className="flex flex-col gap-3">
     {auto.data ? <AutoStrip key={auto.data.id} job={auto.data} aliases={aliases.data} adapters={adapters.data?.adapters} onChange={refresh} onRetry={setRetry} /> : null}
-    <AliasList data={aliases.data} />
+    <AliasList data={aliases.data} onChange={refresh} />
   </div>
   if (view === "adapters" && adapters.data) body = <AdaptersView data={adapters.data} aliases={aliases.data} onChange={refresh} adding={adding} setAdding={setAdding} />
 

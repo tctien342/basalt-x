@@ -2,8 +2,13 @@
 Service and return (status, JSON); the handler authorizes, checks the origin (the admin routes of the console: own page and JSON
 only) and reads the body.
 
+Of several models that one is chosen from (serve/model_choice.py) each has its own aliases. `"model"` in the body of the alias routes below names the
+model an alias belongs to, its home, as `model.id` and `others[].id` of GET /v1/lora/aliases do: what is changed is then the alias of that model, whichever is in
+use when the request comes. Without it: the model in use.
+
     GET  /v1/lora                         the library: each adapter's id, source, pinned revision, status, engine state (loaded,
                                           unloaded, retired, absent), VRAM, last used, aliases, update, and the running operation
+    GET  /v1/lora?model=ID                the same of another model, from its registry alone
     POST /v1/lora/check                   ask the HF API for each adapter's repo head (background; 202 and the operation)
     POST /v1/lora/<id>/update             update to the checked latest commit (background, 202)
     POST /v1/lora/add                     {repo, id, revision?, subfolder?, file?, alias?, strength?, about?, bits?}: fetch, audit, add
@@ -27,11 +32,16 @@ only) and reads the body.
                                           (Service.prompt_blocks)
     GET  /v1/lora/aliases                 the registry's aliases with their stacks, weights, metadata, protected flag, served state, r_cap and arena;
                                           `looped` as stored (false, true, 2 or 3), `loop_runs` on a row whose number the engine does not run,
-                                          and with a loop file `loop`: {min, most, runs, default} (Service.loop_choices)
+                                          and with a loop file `loop`: {min, most, runs, default} (Service.loop_choices); with other models `model`:
+                                          {id, title} and `others`: [{id, title, base, aliases}], without those that are active here. An alias
+                                          of several models has `home`, `models` (ids), `kept` {adapters, weights, packs, order}: what the model in use does
+                                          not have, in the order of all its adapters, and `lacks`: the keys of `defaults` that its engine does not have
     POST /v1/lora/aliases/validate        {name, adapters, weights?, display?, purpose?, about?, trigger?, status?, looped?: false|true|2|3} -> {ok, errors, warnings, packed_rank, ...}
     POST /v1/lora/aliases                 create an alias (same body; 200 and {alias})
     POST /v1/lora/aliases/<name>          update an alias (same body; 200 and {alias})
-    POST /v1/lora/aliases/<name>/delete   delete an alias (200 and {name, deleted: true})
+    POST /v1/lora/aliases/<name>/delete   delete an alias (200 and {name, deleted: true}), for all its models
+    POST /v1/lora/aliases/<name>/activate | /deactivate     {model}: the alias of another model is served by the one in use too, or no longer
+                                          (200 and {name, active})
     POST /v1/lora/aliases/test-prompts    {name} or {name?, adapters, about?, purpose?, trigger?, display?, n?} -> {alias, base, prompts}
 
 404: the model has no library (its entry has no "lora_registry") or no such adapter; 400: bad input; 409: another operation is running,
@@ -50,7 +60,7 @@ PREFIX = "/v1/lora"
 OWN_WHAT = "the LoRA adapters and model aliases can be changed"
 NO_WRITER = "this server writes no descriptions or aliases"
 ADAPTER = re.compile(r"/v1/lora/([A-Za-z0-9_-]+)/(update|load|unload|set|remove)")
-ALIAS = re.compile(r"/v1/lora/aliases/([A-Za-z0-9._-]+)(?:/(delete))?")
+ALIAS = re.compile(r"/v1/lora/aliases/([A-Za-z0-9._-]+)(?:/(delete|activate|deactivate))?")
 
 
 def owns(path: str) -> bool:
@@ -85,7 +95,9 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
             return 200, {"blocks": svc.prompt_blocks(unquote(alias))}
         if path == PREFIX + "/aliases":
             return 200, lib.aliases()
-        return 200, _op_free(lib.describe())
+        return 200, _op_free(lib.of((query.get("model") or [None])[0]).describe())
+    except Refused as exc:
+        return _error(404, str(exc))
     except (OSError, ValueError) as exc:
         return _error(503, f"the registry cannot be read: {exc}")
 
@@ -115,7 +127,13 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
     if lib is None:
         return _error(404, 'this model has no LoRA library (its entry needs "lora_registry")')
     try:
-        if path != PREFIX + "/check" and not path.endswith("/validate") and getattr(getattr(svc, "engine", None), "asleep", False) is True:
+        whose = lib
+        if path.startswith(PREFIX + "/aliases") and "model" in req:
+            m, model, req = ALIAS.fullmatch(path), req["model"], {k: v for k, v in req.items() if k != "model"}
+            if m is not None and m[2] in ("activate", "deactivate"):
+                return 200, lib.activate(model, m[1], m[2] == "activate")
+            whose = lib.of(model, req.get("name") if m is None or path.endswith("/validate") else m[1])
+        if whose is lib and path != PREFIX + "/check" and not path.endswith("/validate") and getattr(getattr(svc, "engine", None), "asleep", False) is True:
             svc.load()                        # the change is a command to the engine (a training job pauses)
         if path == PREFIX + "/check":
             return 202, {"operation": _op(lib.start("check", "*", lambda step: (step("asking the HF API"), lib.check())))}
@@ -126,11 +144,13 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if path in (PREFIX + "/describe", PREFIX + "/auto", PREFIX + "/auto/dismiss"):
             return _writer_post(lib.writer, path, req)
         if path == PREFIX + "/aliases":
+            if whose is not lib:
+                raise Conflict(f"{whose.title} is not in use now, {lib.title} is: a new alias is made for the model in use")
             return 200, {"alias": lib.create_alias(req)}
         if path == PREFIX + "/aliases/validate":
             creating = req.get("creating") if isinstance(req.get("creating"), bool) else None
             spec = {k: v for k, v in req.items() if k != "creating"}
-            return 200, lib.validate_alias(spec, creating=creating)
+            return 200, whose.validate_alias(spec, creating=creating)
         if path == PREFIX + "/aliases/test-prompts":
             n = req.get("n", 5)
             spec = {k: v for k, v in req.items() if k != "n"}
@@ -138,11 +158,13 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         m = ALIAS.fullmatch(path)
         if m is not None:
             name, action = m.groups()
-            if name not in lib.registry()["aliases"]:
+            if name not in whose.registry()["aliases"]:
                 return _error(404, f"no alias {name!r}")
+            if action in ("activate", "deactivate"):
+                raise Refused("model: the one that the alias belongs to")
             if action == "delete":
-                return 200, lib.delete_alias(name)
-            return 200, {"alias": lib.update_alias(name, req)}
+                return 200, whose.delete_alias(name)
+            return 200, {"alias": whose.update_alias(name, req)}
         m = ADAPTER.fullmatch(path)
         if m is None:
             return _error(404, "not found")

@@ -18,10 +18,10 @@ import { Strength } from "./Strength"
 
 interface Row { key: string; name: string; source?: Source; /** It is in the alias, and there is no such source. */ gone?: boolean; pack?: [string, Pack] }
 
-export function AliasKnowledge({ alias, look, setLook, edits, setEdits, children }: {
-  /** "" for one that is not saved yet. */ alias: string; look: string[]; setLook(ids: string[]): void; edits: PackEdits; setEdits(e: PackEdits): void; children?: ReactNode
+export function AliasKnowledge({ alias, look, setLook, edits, setEdits, noPacks, children }: {
+  /** "" for one that is not saved yet. */ alias: string; look: string[]; setLook(ids: string[]): void; edits: PackEdits; setEdits(e: PackEdits): void; /** Why the packs cannot be changed now. */ noPacks?: string; children?: ReactNode
 }) {
-  const feed = useOverview(), packs = usePacks(), data = packs.data, sources = feed.data?.sources ?? []
+  const feed = useOverview(), packs = usePacks(), data = noPacks ? undefined : packs.data, sources = feed.data?.sources ?? []
   const places = data ? Object.fromEntries(rowsOf(data, alias).map((p) => [p.id, { ...p, ...edits[p.id] }])) : {}
   const rows: Row[] = [...sources.map((s) => ({ key: s.id, name: s.name, source: s, pack: packFrom(data?.packs, s.id) }))]
   for (const id of look) if (feed.data && !sources.some((s) => s.id === id)) rows.push({ key: id, name: id, gone: true })
@@ -29,7 +29,7 @@ export function AliasKnowledge({ alias, look, setLook, edits, setEdits, children
   const find = useFind("alias knowledge", false), many = rows.length > 10, shown = many ? rows.filter((r) => find.hit([r.name, r.key, r.source?.about, r.source?.link, r.pack?.[1].about])) : rows
   const toggle = (id: string, on: boolean) => setLook(on ? [...look, id] : look.filter((x) => x !== id))
   const packsOn = Object.values(places).some((p) => p.on && p.strength > 0)
-  const unread = !!packs.error && !data && !isMissing(packs.error)
+  const unread = !noPacks && !!packs.error && !data && !isMissing(packs.error)
   return (
     <Panel title="Knowledge" note="Sources it can use, each in one way or both">
       <div className="mb-4"><Explained art={<KnowledgeArt lookUp={look.length > 0} pack={packsOn} />}>
@@ -40,17 +40,18 @@ export function AliasKnowledge({ alias, look, setLook, edits, setEdits, children
       {!feed.data ? feed.error && !isMissing(feed.error) ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the sources: {errorText(feed.error)}</ErrorNote> : <div aria-busy="true" className="grid gap-2"><Skeleton className="h-14" /><Skeleton className="h-14" /></div>
         : rows.length && !shown.length ? <NothingFound find={find} what="source" /> : rows.length ? (
           <ul aria-label="Knowledge sources" className="divide-y divide-line border-y border-line">
-            {shown.map((r) => <SetRow key={r.key} r={r} on={look.includes(r.key)} setOn={(on) => toggle(r.key, on)} place={r.pack && places[r.pack[0]]} setPack={(to) => data && r.pack && setEdits(edited(data, alias, edits, r.pack[0], to))} />)}
+            {shown.map((r) => <SetRow key={r.key} r={r} on={look.includes(r.key)} noPack={!!noPacks} setOn={(on) => toggle(r.key, on)} place={r.pack && places[r.pack[0]]} setPack={(to) => data && r.pack && setEdits(edited(data, alias, edits, r.pack[0], to))} />)}
           </ul>
         ) : <p className="text-sm text-fg-3">There are no sources yet.</p>}
       {unread ? <p className="mt-2 text-sm text-warn">The packs did not load: {errorText(packs.error)}</p> : null}
+      {noPacks ? <p className="mt-2 text-sm text-fg-3">{noPacks}</p> : null}
       {children}
       <p className="mt-3 text-sm text-fg-3">Sources are added, and searches tried, on the <Link to="/knowledge" className="rounded-sm underline underline-offset-3 hover:text-fg">Sources page</Link>.</p>
     </Panel>
   )
 }
 
-function SetRow({ r, on, setOn, place, setPack }: { r: Row; on: boolean; setOn(on: boolean): void; place?: Required<AliasPack>; setPack(to: { on?: boolean; strength?: number }): void }) {
+function SetRow({ r, on, noPack: shut, setOn, place, setPack }: { r: Row; on: boolean; /** Nothing is said of packs. */ noPack: boolean; setOn(on: boolean): void; place?: Required<AliasPack>; setPack(to: { on?: boolean; strength?: number }): void }) {
   const { source: s, pack } = r, state = s?.index && indexText({ index: s.index, state: s.state })
   return (
     <li className="py-3">
@@ -63,7 +64,7 @@ function SetRow({ r, on, setOn, place, setPack }: { r: Row; on: boolean; setOn(o
         <div className="grid shrink-0 grid-cols-[7rem_8rem] items-center gap-x-3 text-sm">
           {s || r.gone ? <label className="flex min-h-7 items-center gap-2"><Switch label={`Look up in ${r.name}`} checked={on} onCheckedChange={setOn} />Look up</label> : <span className="text-fg-3">No text</span>}
           {pack && place ? <label className="flex min-h-7 items-center gap-2"><Switch label={`Pack of ${r.name}`} checked={place.on} disabled={pack[1].state === "failed"} onCheckedChange={(v) => setPack({ on: v })} />Pack</label>
-            : <span className="text-fg-3">{s && onlyLookUp(s) ? "Not for a pack" : r.gone ? "" : s && noPack(s) ? "No pack" : "No pack yet"}</span>}
+            : <span className="text-fg-3">{shut ? "" : s && onlyLookUp(s) ? "Not for a pack" : r.gone ? "" : s && noPack(s) ? "No pack" : "No pack yet"}</span>}
         </div>
       </div>
       {pack && place?.on ? <Strength id={`the pack of ${r.name}`} value={place.strength} usual={usual(pack[1])} max={MAX_STRENGTH} onChange={(strength) => setPack({ strength })} className="mt-2" /> : null}

@@ -201,7 +201,7 @@ class Edits:
             raise ll.Conflict(f"{ident}: the ucen adapter cannot be removed")
         if e.get("load") == "pinned":
             raise ll.Conflict(f"{ident}: a pinned adapter cannot be removed")
-        users = [n for n, a in reg["aliases"].items() if ident in a.get("adapters", [])]
+        users = [n for n, a in reg["aliases"].items() if ident in a.get("adapters", []) and "home" not in a]      # (one of another model goes on without it)
         if set(named) != set(users):
             raise ll.Conflict(f"{ident}: aliases use it; name exactly them in \"aliases\" to delete them with it: {', '.join(users)}"
                            if users else f"{ident}: no alias uses it; send no \"aliases\"", users)

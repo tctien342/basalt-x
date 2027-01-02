@@ -7,6 +7,8 @@ export interface Auto { by: By; /** What it begins with, or falls back to. */ st
 type Defaults = Record<string, unknown>
 
 export const AUTO = "auto"
+/** Every mode there is, as serve/thinking_modes.py names them. */
+export const ALL_MODES = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 export const BY: Record<By, { title: string; about: string }> = {
   decision: { title: "Chosen before the reply", about: "The decision model reads each message first and picks a mode. The reply waits for it, a few seconds at most." },
   model: { title: "The model changes it itself", about: "It begins in one mode and moves up or down when a message needs it. The mode then stays for the conversation." },

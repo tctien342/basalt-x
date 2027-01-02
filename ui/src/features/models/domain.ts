@@ -6,7 +6,7 @@ import { finder, type Texts } from "@/lib/find"
 import { familyStem, isNum } from "@/lib/format"
 import type { Auto } from "@/features/thinking/modes"
 import type { AliasTools } from "@/features/tools/domain"
-import type { Context, ContextChoices } from "./context"
+import { contextWords, type Context, type ContextChoices } from "./context"
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 export const isMissing = (e: unknown): boolean => e instanceof ApiError && e.status === 404
@@ -49,8 +49,20 @@ export interface AliasRow {
   protected: string | null
   /** Why its chat template is not used now and the original is, when that is so. */
   chat_template_problem?: string | null
+  /* only on an alias that is, or was, active for more than one model */
+  /** The model it was made for. */
+  home?: string
+  /** The models it is active for, its home first. */
+  models?: string[]
+  /** The engine settings among `defaults` that the engine in use does not have. */
+  lacks?: string[]
+  /** What else the model does not have: it stays in the alias and is not served. `order` names all its adapters. */
+  kept?: { order: string[]; adapters: string[]; weights: Record<string, number>; packs?: string[] }
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** how many times the model's file holds its repeated layers, a model that has some */ layer_runs?: number; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[]; /** What the engine can do for an alias's context size; absent on an older server. */ context_choices?: ContextChoices; /** The engine's loop guard now; absent on an older server. */ loop_guard?: LoopGuardMode; /** The passes an alias can name (`min` to `most`), those the engine runs with and those of the setting; absent without a loop file. */ loop?: { min: number; most: number; runs: number; default: number } }
+export interface Model { id: string; title: string }
+/** A model that is not in use, with its aliases, except those that are active for the one in use. */
+export interface OtherModel extends Model { base: string | null; aliases: AliasRow[]; /** Its registry could not be read. */ error?: string }
+export interface AliasesData { /** The model in use, and the others; absent on a server that has one. */ model?: Model; others?: OtherModel[]; aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[]; /** The engine has quality modes. */ modes?: boolean; /** The engine has 2-bit copies of the experts (`missed_q2`, `prompt_mode`). */ missed_q2?: boolean; /** how many times the model's file holds its repeated layers, a model that has some */ layer_runs?: number; /** A chat can change its thinking level without being read again (an alias's `thinking_switch`). */ thinking_switch?: boolean; /** The parts of the model an alias can be held to (serve/expert_modes.py). */ expert_modes?: ExpertModeRow[]; /** What the engine can do for an alias's context size; absent on an older server. */ context_choices?: ContextChoices; /** The engine's loop guard now; absent on an older server. */ loop_guard?: LoopGuardMode; /** The passes an alias can name (`min` to `most`), those the engine runs with and those of the setting; absent without a loop file. */ loop?: { min: number; most: number; runs: number; default: number } }
 /** The bounds of `auto-<least>-<most>`, whose number of experts follows the reply (serve/expert_modes.py); null for any other mode. */
 export function keepBounds(mode: string): [number, number] | null {
   const m = /^auto-(\d{3})-(\d{3})$/.exec(mode)
@@ -200,6 +212,42 @@ export function protectedSentence(reason: string): string {
   return `This is ${reason.startsWith("the ") || reason.startsWith("a ") ? reason : `a ${reason}`}, so it cannot be changed or deleted.`
 }
 
+/* ---- aliases of several models ---- */
+
+/** Two models may have an alias of one name, so the address of another model's names the model. */
+export const aliasPath = (name: string, model?: string): string => `/models/aliases/${encodeURIComponent(name)}${model ? `?model=${encodeURIComponent(model)}` : ""}`
+/** Alias `name` of model `home` (of any, without it), and under `away` its model when that one is not in use and the alias is not active for the one that is. */
+export function findAlias(data: AliasesData, name: string, home?: string): { row?: AliasRow; away?: OtherModel } {
+  const own = data.aliases.find((a) => a.name === name && (!home || !data.model || (a.home ?? data.model.id) === home))
+  if (own) return { row: own }
+  const away = data.others?.find((o) => (!home || o.id === home) && o.aliases.some((a) => a.name === name))
+  return { row: away?.aliases.find((a) => a.name === name), away }
+}
+/** What the form reads for an alias of a model that is not in use: that model's aliases, and nothing of what only its engine could say. */
+export const awayData = (data: AliasesData, other: OtherModel): AliasesData =>
+  ({ model: data.model, others: data.others, aliases: other.aliases, base: other.base, r_cap: data.r_cap, thinking_switch: true, loop_guard: data.loop_guard ?? "full" })
+export const modelTitle = (data: AliasesData, id: string | undefined): string => [data.model, ...(data.others ?? [])].find((m) => m?.id === id)?.title ?? id ?? ""
+export const inWords = (names: readonly string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "")
+
+/** The settings that depend on the engine in use, as the form calls them. */
+const ENGINE_SETTINGS: Record<string, [string, (v: never) => string]> = {
+  context: ["Context size", (v: Context) => contextWords(v)],
+  expert_mode: ["Experts", (v: string) => { const b = keepBounds(v); return b ? `${b[0]} to ${b[1]}, chosen for each message` : v }],
+  expert_reads: ["Read the prompt with all experts", () => "On"],
+  adaptive_k: ["Experts for each word", (v: string | number) => (typeof v === "string" ? v.charAt(0).toUpperCase() + v.slice(1) : `As needed, at most ${v}`)],
+  quality_mode: ["Quality mode", (v: string) => v.charAt(0).toUpperCase() + v.slice(1)],
+  expert_prior: ["Prefer experts on the cards", (v: string) => v.charAt(0).toUpperCase() + v.slice(1)],
+  missed_q2: ["2-bit copies while writing", (v: string) => (v === "all" ? "All tokens" : v === "drafts" ? "Drafted tokens only" : "Off")],
+  prompt_mode: ["2-bit copies while reading a prompt", (v: string) => (v === "performance" ? "On" : "Off")],
+  layer_runs: ["Passes of the model's loop", (v: number) => String(v)],
+}
+export interface Setting { label: string; value: string }
+/** Those of them that an alias names, in words; with `only`, of these. */
+export const engineSettings = (defaults: Defaults, looped: boolean | number, only?: readonly string[]): Setting[] => [
+  ...Object.entries(ENGINE_SETTINGS).flatMap(([key, [label, say]]) => (defaults[key] === undefined || (only && !only.includes(key)) ? [] : [{ label, value: say(defaults[key] as never) }])),
+  ...(looped ? [{ label: "Also serve a looped form", value: typeof looped === "number" ? `${looped} passes` : "On" }] : []),
+]
+
 /* ---- the alias form ---- */
 
 export const MAX_INSTRUCTIONS = 8000
@@ -239,7 +287,7 @@ export function draftOf(a?: AliasRow): Draft {
   return {
     name: a?.name ?? "", display: a?.display ?? "", purpose: a?.purpose ?? "", about: a?.about ?? "", instructions: a?.instructions ?? "",
     status: a?.status === "testing" ? "testing" : "live", looped: a?.looped || false, notes: a?.notes !== false,
-    adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) }, defaults: { ...(a?.defaults ?? {}) },
+    adapters: [...(a?.kept?.order ?? a?.adapters ?? [])], weights: { ...a?.kept?.weights, ...a?.weights }, defaults: { ...(a?.defaults ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
     ...(a?.tools ? { tools: a.tools } : {}), ...(a?.note_space !== undefined ? { note_space: a.note_space } : {}), ...(a?.avatar !== undefined ? { avatar: a.avatar } : {}), ...(a?.knowledge ? { knowledge: [...a.knowledge] } : {}),
   }
@@ -249,8 +297,8 @@ export function draftOf(a?: AliasRow): Draft {
 function free(name: string, taken: readonly string[]): string {
   for (let i = 2, one = name; ; one = `${name}${i++}`) if (!taken.includes(one)) return one
 }
-/** A new alias starting from another one. */
-export const copyOf = (a: AliasRow, taken: readonly string[]): Draft => ({ ...draftOf(a), name: free(`${a.name}-copy`, taken), display: "", status: "live", ...(a.avatar !== undefined ? { avatar: "" } : {}) })
+/** A new alias starting from another one, without what the model in use does not have. */
+export const copyOf = (a: AliasRow, taken: readonly string[]): Draft => ({ ...draftOf({ ...a, kept: undefined, defaults: Object.fromEntries(Object.entries(a.defaults ?? {}).filter(([k]) => !a.lacks?.includes(k))) }), name: free(`${a.name}-copy`, taken), display: "", status: "live", ...(a.avatar !== undefined ? { avatar: "" } : {}) })
 /** The page of a new alias that starts with one adapter in it. */
 export const newAliasWith = (adapter: string): string => `/models/aliases/new?adapter=${encodeURIComponent(adapter)}`
 /** That start: named after the adapter, and in testing as long as the adapter is. */

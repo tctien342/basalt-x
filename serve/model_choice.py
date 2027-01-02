@@ -97,7 +97,7 @@ class ModelChoice:
         self.path = beside + ".model.json"
         self.entries = [{"name": name_of(s), "alias": s[0].alias or Path(s[0].model).name, "file": s[0].model, "source": s[0].source,
                          "about": getattr(s[0], "about", ""),
-                         "keep": flag_value([*s[2], *s[3]], "--resident-keep"), "options": s[0]} for s in settings]
+                         "keep": flag_value([*s[2], *s[3]], "--resident-keep"), "options": s[0], "args": [*s[2], *s[3]]} for s in settings]
         plans = [getattr(s[0].lora_plan, "aliases", None) or {} for s in settings]
         self.names = [{e["alias"], e["name"], Path(e["file"]).name, *plan} for e, plan in zip(self.entries, plans)]      # what a request may call each by
         self.fetch = Fetch(beside + ".fetch.json", {e["name"]: (e["file"], e["source"]) for e in self.entries}, self._fetched)
@@ -179,8 +179,35 @@ class ModelChoice:
         return "before" in self.state
 
     def pick(self, settings: list[tuple]) -> list[tuple]:
-        """The chosen entry's settings, alone."""
+        """The chosen entry's settings, alone; in its aliases those of the other models that are active for it (serve/engine/lora_shared.py)."""
+        a = settings[self.index][0]
+        if getattr(a, "lora_registry", None) and (others := self._registries(a.lora_registry)):
+            from serve.engine.lora_shared import add_to_plan
+            add_to_plan(a.lora_plan, a.lora_registry, self.alias, {alias: e["options"].lora_registry for alias, e in others.items()})
         return [settings[self.index]]
+
+    def _registries(self, own: str) -> dict[str, dict]:
+        """{alias: entry} of the other models that have a registry of aliases, each registry once. `own`: the one in use."""
+        out, seen = {}, {os.path.abspath(own)}
+        for e in self.entries:
+            path = getattr(e["options"], "lora_registry", None)
+            if path and e["alias"] != self.alias and os.path.abspath(path) not in seen:
+                seen.add(os.path.abspath(path))
+                out[e["alias"]] = e
+        return out
+
+    def title(self, alias: str) -> str:
+        """What people call the model: its entry's name, of several packs the words that their names begin with alike."""
+        return " ".join(os.path.commonprefix([e["name"].split() for e in self.entries if e["alias"] == alias])) or alias
+
+    def share(self, lib) -> None:
+        """Give the library of the model in use those of the other models: their aliases can be edited, and be active here."""
+        from serve.engine.lora_library import LoraLibrary
+        others = {}
+        for alias, e in self._registries(lib.path).items():
+            other = others[alias] = LoraLibrary(e["options"].lora_registry, None, engine_args=e["args"], skills=lib.skills)
+            other.model, other.title, other.away, other.system_tools = alias, self.title(alias), True, lib.system_tools
+        lib.model, lib.title, lib.others = self.alias, self.title(self.alias), others
 
     def look(self, registry) -> bool:
         """About once a second: whether the server is to stop for a change. Ends the trial once the model has loaded."""

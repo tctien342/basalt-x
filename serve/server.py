@@ -1372,6 +1372,8 @@ def main() -> int:
             if s.lora_library is not None:
                 s.lora_library.folds = folds is not None
                 s.lora_library.chat_templates = s.chat_templates
+                if choice is not None:
+                    choice.share(s.lora_library)
             for replica in replicas:
                 replica.engine_settings = s.engine_settings
                 replica.warm = s.warm

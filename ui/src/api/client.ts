@@ -147,8 +147,8 @@ export interface Api {
   notes: NotesApi & { in(space: string): NotesApi }
 
   lora: {
-    /** GET /v1/lora — adapters + any running operation. */
-    list(): Promise<LoraListResponse>
+    /** GET /v1/lora — adapters + any running operation; of another model (`others` of the aliases) with its id. */
+    list(model?: string): Promise<LoraListResponse>
     /** POST /v1/lora/check — 202 with the check operation. */
     check(): Promise<LoraOperationResponse>
     /** POST /v1/lora/add — 202 with the add operation (repo+id required by the
@@ -160,14 +160,16 @@ export interface Api {
     prompt(name: string): Promise<{ blocks: { name: string; text: string; tokens: number }[] }>
     /** GET /v1/lora/aliases. */
     aliases(): Promise<LoraAliasesResponse>
-    /** POST /v1/lora/aliases/validate — `creating` checks a new name as a create. */
+    /** POST /v1/lora/aliases/validate — `creating` checks a new name as a create. Here and in the writes below `model` is the one the alias belongs to; without it, the one in use. */
     validate(body: Record<string, unknown> & { creating?: boolean }): Promise<AliasValidation>
     /** POST /v1/lora/aliases — create. */
     createAlias(body: Record<string, unknown>): Promise<{ alias?: LoraAliasRow }>
     /** POST /v1/lora/aliases/<name> — update. */
     updateAlias(name: string, body: Record<string, unknown>): Promise<{ alias?: LoraAliasRow }>
     /** POST /v1/lora/aliases/<name>/delete. */
-    deleteAlias(name: string): Promise<NotesBatchResult>
+    deleteAlias(name: string, model?: string): Promise<NotesBatchResult>
+    /** POST /v1/lora/aliases/<name>/(activate|deactivate) — whether the model in use serves an alias of `model` too. */
+    setActive(name: string, model: string, on: boolean): Promise<unknown>
     /** POST /v1/lora/aliases/test-prompts. */
     testPrompts(body: Record<string, unknown> & { n?: number }): Promise<unknown>
     /** POST /v1/lora/describe — 202 with the queued ids. */
@@ -652,7 +654,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
     context: (id) => get<ContextView>(url.context(id)),
 
     lora: {
-      list: () => get<LoraListResponse>(url.lora.list()),
+      list: (model) => get<LoraListResponse>(url.lora.list(model)),
       check: () => post<LoraOperationResponse>(url.lora.check()),
       add: (body) => post<LoraOperationResponse>(url.lora.add(), body),
       adapter: (id, verb, body) => post<LoraOperationResponse>(url.lora.adapter(id, verb), body),
@@ -661,7 +663,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
       validate: (body) => post<AliasValidation>(url.lora.aliasValidate(), body),
       createAlias: (body) => post<{ alias?: LoraAliasRow }>(url.lora.alias(), body),
       updateAlias: (name, body) => post<{ alias?: LoraAliasRow }>(url.lora.alias(name), body),
-      deleteAlias: (name) => post<NotesBatchResult>(url.lora.aliasDelete(name)),
+      deleteAlias: (name, model) => post<NotesBatchResult>(url.lora.aliasDelete(name), model === undefined ? undefined : { model }),
+      setActive: (name, model, on) => post(url.lora.aliasActive(name, on), { model }),
       testPrompts: (body) => post(url.lora.aliasTestPrompts(), body),
       describe: (body) => post(url.lora.describe(), body),
       auto: () => get(url.lora.auto()),

@@ -5,17 +5,18 @@ import { WhoDoes } from "@/features/engine/helper-panel"
 import { Confirm } from "@/components/ui/overlay"
 import { Field } from "@/components/ui/fields"
 import { Select, SelectMany } from "@/components/ui/select"
-import { ABOUT, AUTO, BY, settingsOf, titleOf, withSettings, type By } from "@/features/thinking/modes"
+import { ABOUT, AUTO, ALL_MODES, BY, settingsOf, titleOf, withSettings, type By } from "@/features/thinking/modes"
 import { usePoll } from "@/lib/usePoll"
 import { Explained, ModesArt } from "./Art"
 import type { Defaults } from "./domain"
 
 /** Which thinking modes an alias has, which one a request that names none gets, and who chooses in Auto. Nothing on a server that does not say what its model can do. */
-export function ThinkingModes({ defaults, base, switchable, onChange }: { defaults: Defaults; base: string | null; /** A chat can change its level without being read again. */ switchable: boolean; onChange(defaults: Defaults): void }) {
+export function ThinkingModes({ defaults, base, away = false, switchable, onChange }: { defaults: Defaults; base: string | null; /** Of a model that is not in use. */ away?: boolean; /** A chat can change its level without being read again. */ switchable: boolean; onChange(defaults: Defaults): void }) {
   const { data } = usePoll("thinking-models", async () => (await api.models()).data ?? [], { intervalMs: 60_000 }), [ask, setAsk] = useState<By | null>(null)
-  const can = (data?.find((m) => m.id === base) ?? data?.[0])?.reasoning, levels = can?.levels ?? []
+  // a model that is not in use is not in the list: then the levels of the one that is, or all there are
+  const listed = data?.find((m) => m.id === base), can = (listed ?? data?.[0])?.reasoning, known = can?.levels ?? [], levels = data && away && known.length < 2 ? ALL_MODES : known
   if (levels.length < 2) return null
-  const server = can?.own_modes ? "" : can?.default_effort ?? "", { modes, auto, usual } = settingsOf(defaults, levels), offered = modes.length ? modes : levels
+  const server = can?.own_modes || away ? "" : can?.default_effort ?? "", { modes, auto, usual } = settingsOf(defaults, levels), offered = modes.length ? modes : levels
   const set = (change: Parameters<typeof withSettings>[3], from = defaults) => onChange(withSettings(from, levels, server || levels.at(-1)!, change))
   const option = (value: string) => ({ value, title: titleOf(value), about: ABOUT[value] })
   return (
