@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 
 import { modelLooks } from "@/features/chat/store"
 import { aliasLooks, inListOrder, withDraft, type AliasRow } from "@/features/models/domain"
-import { anotherLook, COLOURS, lookOf, looksOf, partsOf, SHAPES } from "../avatar"
+import { anotherLook, COLOURS, lookOf, looksOf, looksWith, partsOf, SHAPES } from "../avatar"
 
 const names = Array.from({ length: 40 }, (_, i) => ({ name: `fam-${["code", "assistant", "writer", "vi"][i % 4]}-${i}` }))
 const look = (rows: Parameters<typeof looksOf>[0], name: string) => lookOf(looksOf(rows), name)
@@ -67,4 +67,14 @@ test("a draft stands in its alias's place, a new one at the end", () => {
   const data = { aliases: [row("a"), row("b")], base: "a" }
   expect(withDraft(data, { name: "b", avatar: "mug/teal" })).toEqual([row("a"), { name: "b", avatar: "mug/teal" }])
   expect(withDraft(data, { name: " c " }).at(-1)).toEqual({ name: "c", avatar: undefined })
+})
+
+test("the aliases of a model that does not run have a look beside those of the one that does", () => {
+  const now = looksOf([{ name: "agnes" }, { name: "agnes-b", avatar: "mug/teal" }]), all = looksWith(now, ["code-lead", "agnes", "agnes-b", "code-worker:looped"])
+  expect([all.get("agnes"), all.get("agnes-b")]).toEqual([now.get("agnes"), "mug/teal"])
+  expect([lookOf(all, "code-lead"), lookOf(all, "code-worker:looped")]).toEqual([look([{ name: "code-lead" }], "code-lead"), look([{ name: "code-worker" }], "code-worker")])
+  expect(now.size).toBe(2)
+  const many = Array.from({ length: 40 }, (_, i) => `gone-${i}`)
+  expect(new Set(looksWith(now, many).values()).size).toBeGreaterThanOrEqual(40)
+  expect(new Set(many.map((n) => lookOf(looksWith(now, many), n))).size).toBe(40)
 })

@@ -10,7 +10,7 @@ import { Button, IconButton } from "@/components/ui/button"
 import { copy, download } from "@/features/chat/copy"
 import type { Width } from "@/features/chat/live-page"
 import { baseOf, modelLooks, type Model } from "@/features/chat/store"
-import { lookOf } from "@/lib/avatar"
+import { lookOf, looksWith } from "@/lib/avatar"
 import { aliasName, int } from "@/lib/format"
 import { apartBy, atTry, codeOf, fileOf, interruptedSaid, isOver, letter, levelName, placesSaid, rateSaid, spread, tallyOf, verdictOf, withFile, writerOf, type Kind, type Run, type Side, type Speeds, type State } from "./domain"
 import { Grip } from "./arrange"
@@ -27,7 +27,7 @@ export interface Who { name: string; look?: string; level: string; /** The names
 
 /** Who the columns are, from left to right. `from`: the letters begin behind so many others, where several comparisons stand together. */
 export function whosOf(run: Run, models: readonly Model[], from = 0): Who[] {
-  const looks = modelLooks(models), base = baseOf(models), on = apartBy(run.columns.map((_, i) => writerOf(run, i)))
+  const looks = looksWith(modelLooks(models), run.columns.map((c) => c.model)), base = baseOf(models), on = apartBy(run.columns.map((_, i) => writerOf(run, i)))
   return run.order.map((at, place) => { const c = run.columns[at]; return run.hidden ? { name: letter(from + place), level: "", hidden: true, place } : { name: aliasName(c.model, base), look: c.avatar || lookOf(looks, c.model), level: c.effort ? levelName(c.effort) : "", hidden: false, place, on: on[at] || undefined } })
 }
 
