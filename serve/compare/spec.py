@@ -17,8 +17,8 @@ SETTING = {"when_busy": "share", "limit": None}
 ALIASES, REPEATS, RETRIES, RETRIES_DEFAULT = (2, 6), 3, 5, 2
 PROMPT_MAX, INSTRUCTION_MAX, TITLE_MAX, FILES_MAX = 200_000, 8_000, 120, 8
 BODY_MAX = 32 << 20
-GONE = "when_busy"               # each comparison had its own: taken from older pages, without effect
-FIELDS = {"prompt", "kind", "instruction", "title", "aliases", "repeats", "order", GONE, "temperature", "seed", "retries", "files", "by"}
+GONE = {"when_busy", "seed"}     # what a comparison had once: taken from older pages, without effect
+FIELDS = {"prompt", "kind", "instruction", "title", "aliases", "repeats", "order", "temperature", "retries", "files", "by", *GONE}
 _DATA = re.compile(r"data:([^;,]*)((?:;[^,;]*)*),", re.I)
 
 
@@ -60,10 +60,9 @@ def checked(spec, served) -> dict:
         wrong["repeats"] = f"a whole number from 1 to {REPEATS}"
     if whole("retries", 0, RETRIES, 0):
         wrong["retries"] = f"a whole number from 0 to {RETRIES}"
-    for k in ("temperature", "seed"):
-        _, ok, expected = SAMPLING_KEYS[k]
-        if spec.get(k) is not None and not ok(spec[k]):
-            wrong[k] = expected
+    _, ok, expected = SAMPLING_KEYS["temperature"]
+    if spec.get("temperature") is not None and not ok(spec["temperature"]):
+        wrong["temperature"] = expected
     aliases = spec.get("aliases")
     if not isinstance(aliases, list) or not ALIASES[0] <= len(aliases) <= ALIASES[1]:
         wrong["aliases"] = f"{ALIASES[0]} to {ALIASES[1]} aliases"
@@ -82,7 +81,7 @@ def checked(spec, served) -> dict:
     prompt = spec["prompt"].strip()
     return {"prompt": prompt, "kind": kind, "instruction": spec.get("instruction", "").strip(), "title": spec.get("title", "").strip() or title_of(prompt),
             "aliases": [{"model": a["model"], "effort": a.get("effort")} for a in aliases], "repeats": spec.get("repeats", 1), "order": spec.get("order", "all"),
-            "temperature": spec.get("temperature"), "seed": spec.get("seed"),
+            "temperature": spec.get("temperature"),
             "retries": 0 if kind == "text" else spec.get("retries", RETRIES_DEFAULT), "files": files, "by": {"who": by["who"], "chat": by.get("chat")}}
 
 

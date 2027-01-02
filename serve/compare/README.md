@@ -61,12 +61,12 @@ A whole column: the page makes the call for each of its answers. "Run again" of 
      "aliases": [{"model": "assistant"}, {"model": "coder", "effort": "high"}],   // 2..6 in the order of the columns; the same one may be there twice; effort left out = what the alias has
      "repeats": 1,                                                          // 1..3
      "order": "all",                                                        // all (at once) | one (after another)
-     "temperature": 0.7, "seed": 42,                                        // both optional; repeat r is asked with seed + r - 1
+     "temperature": 0.7,                                                    // optional
      "retries": 2,                                                          // 0..5, html and svg only (text: always 0); 0 = checked, not mended
      "files": [PART, …],                                                    // optional, at most 8
      "by": {"who": "agent", "chat": "<chat id>"}}                           // optional; default {"who": "hand", "chat": null}
 
-Only prompt and aliases are needed; the others default to text, no instruction, 1, all, 2 retries. (`when_busy` of older pages is taken and has no effect, here and in `/set`.) An alias that is not served is a 400 with `fields.aliases`.
+Only prompt and aliases are needed; the others default to text, no instruction, 1, all, 2 retries. (`when_busy` and `seed` of older pages are taken and have no effect.) An alias that is not served is a 400 with `fields.aliases`.
 In a list the field names carry the place of the faulty SPEC, from 0: `{"2.aliases": "…"}`; nothing is taken in then.
 At most 100 may wait; more is a 409. A new one is `queued` at the end with its `place`; when nothing runs it starts at once.
 
@@ -93,6 +93,7 @@ In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 4821
      "by": {"who": "hand", "chat": null},
      "seq": 57,                     // number of the last change that is in here
      "base": "qwen38-flash-next", "pack": "….gguf",      // the served model when it was added. A column of an alias that came later has a "base" or "pack" of its own where that was another
+     "keywords": [["…", "…", "…", "…", "…"], …],         // five for each repeat, found by the served model before the first answer is asked (null until then; words.py). No keyword comes twice. The prompt of repeat r ends with "Test keywords: " and its five, for all aliases the same
      "asked": {…the SPEC with every default filled in, without "by"; "files" as above…},
      "columns": [{"model": "coder", "effort": "high",     // effort null = the alias's own
                   "was": {"display": "Coder", "about": "…", "purpose": "…", "avatar": "mug/teal", "adapters": [{"id": "coder-lora", "strength": 1.0}],
@@ -103,12 +104,12 @@ In `asked.files` stands `[{"name": "shop.png", "type": "image/png", "size": 4821
 
 ### An answer
 
-    {"n": 0, "column": 0, "repeat": 1, "seed": 42,
+    {"n": 0, "column": 0, "repeat": 1,
      "state": "writing",            // waiting | reading | writing | checking | paused | done | stopped | failed
      "why": null,                   // of paused: "hand" | "request"; of failed: "faulty" (it was checked and is not sound) | "engine" (it could not be asked); else null
      "try": 1,                      // 1 = the first, 2 = the first retry, …; retries used = try - 1. `try` > 1 with waiting, reading or writing is "Mending, <try - 1> of <retries, or asked.retries when that is null>"
      "check": null,                 // CHECK of this try, once it was checked; always null for text
-     "earlier": [],                 // the tries before this one, the oldest first: [{"try", "seed", "by", "patch", "places", "thinking", "text", "finish", "figures", "check"}]
+     "earlier": [],                 // the tries before this one, the oldest first: [{"try", "by", "patch", "places", "thinking", "text", "finish", "figures", "check"}]
      "said": null,                  // what a reader said was wrong, when this try was asked for by hand; the rows of `earlier` have it too
      "retries": null,               // once it was mended by hand: how many retries this answer may have, in the place of asked.retries
      "by": null, "patch": "", "places": null,      // how it was mended: see "Mending by a patch"
@@ -174,7 +175,7 @@ The form of a patch, any number of these:
 
 ### One alias more
 
-`POST …/aliases` adds an alias to a comparison, whether it runs, waits or is over, also after a restart. It gets a column behind the others and as many answers as they have, asked the same: prompt, instruction, files, temperature, seeds, retries and order. They come after all that is not asked yet.
+`POST …/aliases` adds an alias to a comparison, whether it runs, waits or is over, also after a restart. It gets a column behind the others and as many answers as they have, asked the same: prompt, instruction, files, temperature, keywords, retries and order. They come after all that is not asked yet.
 
 - What is there is not touched. `columns`, `asked.aliases` and `answers` grow at their ends, so every `n` stays what it was; `answers` is then no longer round after round: go by `column` and `repeat`. Whoever watches gets a new `snapshot`.
 - `was` is the alias as it is now. One that was over is queued again, next in line, as with `again`.
@@ -226,7 +227,7 @@ Until then the answers have `why` "limit" with their state as it is, and the com
 - The queue has no stream: read `GET /v1/comparisons/queue` or `?ids=` every few seconds; they carry no texts.
 
 ### What the server does
-- **Mending** (html, svg): a try is written, then checked; a faulty one goes back to the same alias with the first prompt, its last answer and the errors, for a patch or the whole file, until it is sound or `retries` are used up. Same settings, seed + 1000 for each retry. A retry goes before answers that have not begun. A stop, a pause, a give-way or an engine error is no try; asked anew, the answer keeps its earlier tries.
+- **Mending** (html, svg): a try is written, then checked; a faulty one goes back to the same alias with the first prompt, its last answer and the errors, for a patch or the whole file, until it is sound or `retries` are used up. Same settings. A retry goes before answers that have not begun. A stop, a pause, a give-way or an engine error is no try; asked anew, the answer keeps its earlier tries.
 - **One comparison at a time, in the order of the queue.** One whose answers failed is `done` with `error` in its row; the next one starts. The queue survives a restart and needs no page.
 - **share**: answers run beside requests. When a request would have to wait for a slot, the newest answer gives its slot up (`paused`, why `request`), keeps its text and goes on after its last token when a slot is free. Nothing is lost or doubled, and with a seed the draws count on. The engine reads the text again for that, which rounds a little differently from writing it, so what follows may be worded otherwise than in an undisturbed run, also with a seed. An answer that only stood still in its slot (**pause**) goes on exactly.
 - **pause**: all answers stand still while a request runs and one second after it.

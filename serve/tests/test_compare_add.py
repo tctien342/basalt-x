@@ -26,7 +26,7 @@ class Adding(Posting):
 
     def test_over_it_is_queued_again_and_only_the_new_one_is_asked(self):
         picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}, "filename": "a.png"}
-        ident = self.add("a", "b", repeats=3, seed=5, temperature=0.2, instruction="Short.", files=[picture])
+        ident = self.add("a", "b", repeats=3, temperature=0.2, instruction="Short.", files=[picture])
         before = self.over(ident)
         asked = len(self.httpd.asked)
         self.center.pause(True)
@@ -37,13 +37,15 @@ class Adding(Posting):
         self.center.pause(False)
         got = self.over(ident)
         self.assertEqual(self.rest(got, 6), before["answers"])
-        self.assertEqual([(a["n"], a["column"], a["repeat"], a["seed"], a["state"], a["text"]) for a in got["answers"][6:]], [(6, 2, 1, 5, "done", "answer of c"), (7, 2, 2, 6, "done", "answer of c"), (8, 2, 3, 7, "done", "answer of c")])
+        self.assertEqual([(a["n"], a["column"], a["repeat"], a["state"], a["text"]) for a in got["answers"][6:]], [(6, 2, 1, "done", "answer of c"), (7, 2, 2, "done", "answer of c"), (8, 2, 3, "done", "answer of c")])
         self.assertEqual((got["columns"][:2], got["columns"][2]["effort"], got["columns"][2]["was"]["defaults"]["temperature"], got["asked"]["aliases"]),
                          (before["columns"], "high", 0.6, [{"model": "a", "effort": None}, {"model": "b", "effort": None}, {"model": "c", "effort": "high"}]))
-        first, new = self.httpd.asked[0], [b for b in self.httpd.asked[asked:] if b["model"] == "c"]
+        said = lambda b: b["messages"][0]["content"][-1]["text"]        # noqa: E731
+        first, new = (sorted((b for b in some if b["model"] == m), key=said) for some, m in ((self.httpd.asked[:asked], "a"), (self.httpd.asked[asked:], "c")))
         self.assertEqual(len(new), 3)
-        like = lambda b: {k: v for k, v in b.items() if k not in ("model", "reasoning_effort", "seed")}        # noqa: E731
-        self.assertEqual(([like(b) for b in new], {b["reasoning_effort"] for b in new}), ([like(first)] * 3, {"high"}))
+        like = lambda b: {k: v for k, v in b.items() if k not in ("model", "reasoning_effort")}        # noqa: E731
+        self.assertEqual(([like(b) for b in new], {b["reasoning_effort"] for b in new}), ([like(b) for b in first], {"high"}))
+        self.assertEqual(len({said(b) for b in new}), 3)
         row = self.center.rows([ident])["comparisons"][0]
         self.assertEqual((row["counts"]["all"], row["counts"]["done"], [c["model"] for c in row["columns"]]), (9, 9, ["a", "b", "c"]))
         self.assertEqual([r["id"] for r in self.center.rows()["comparisons"]], [waits, ident])            # where it was in the history

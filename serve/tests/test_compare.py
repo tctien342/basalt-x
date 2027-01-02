@@ -38,8 +38,12 @@ class Script(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         call = self.server.hub.of(self.headers.get("x-basalt-background"), self.server.svc)
-        self.server.asked.append(body)
-        said = self.server.say(body)
+        if "response_format" in body:           # the keywords: w1 to w5 are of the first round
+            self.server.worded.append(body)
+            said = self.server.words(body)
+        else:
+            self.server.asked.append(body)
+            said = self.server.say(body)
         if isinstance(said, int):
             data = json.dumps({"error": {"message": f"no, {said}"}}).encode()
             self.send_response(said)
@@ -61,7 +65,7 @@ class Script(http.server.BaseHTTPRequestHandler):
                     if call is not None:
                         while call.waits():
                             time.sleep(0.01)
-                    if not self.server.gate.wait(10) or call is not None and call.cancel.is_set():
+                    if "response_format" not in body and not self.server.gate.wait(10) or call is not None and call.cancel.is_set():
                         return
                     put({kind: whole[i:i + 4]})
                     time.sleep(self.server.pace)
@@ -85,9 +89,10 @@ class Scripted(unittest.TestCase):
         self.hub, self.names = Background(), {n: variant(n, defaults=(("temperature", 0.6), ("reasoning_effort", "low"))) for n in ("a", "b", "c")}
         self.svc = types.SimpleNamespace(model="flash", background=self.hub, variants=lambda: self.names, decision_aliases=lambda: {}, engine=types.SimpleNamespace(can_hold=True, slots_for=lambda _: list(range(self.slots))))
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Script)
-        self.httpd.hub, self.httpd.svc, self.httpd.asked, self.httpd.gate, self.httpd.pace = self.hub, self.svc, [], threading.Event(), 0.0
+        self.httpd.hub, self.httpd.svc, self.httpd.asked, self.httpd.worded, self.httpd.gate, self.httpd.pace = self.hub, self.svc, [], [], threading.Event(), 0.0
         self.httpd.gate.set()
         self.httpd.say = lambda body: ("hm", "answer of " + body["model"], "stop")
+        self.httpd.words = lambda body: ("", json.dumps({"keywords": [f"w{i + 1}" for i in range(20)]}), "stop")
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
@@ -133,18 +138,26 @@ class Scripted(unittest.TestCase):
 
 class Asking(Scripted):
     def test_what_is_sent_and_kept(self):
-        ident = self.add("a", "b", repeats=2, seed=5, instruction="Short.", title="Tea", by={"who": "agent", "chat": "c-1"})
+        ident = self.add("a", "b", repeats=2, instruction="Short.", title="Tea", by={"who": "agent", "chat": "c-1"})
         got = self.over(ident)
-        self.assertEqual([(a["n"], a["column"], a["repeat"], a["seed"], a["state"], a["text"], a["thinking"], a["finish"]) for a in got["answers"]],
-                         [(0, 0, 1, 5, "done", "answer of a", "hm", "stop"), (1, 1, 1, 5, "done", "answer of b", "hm", "stop"), (2, 0, 2, 6, "done", "answer of a", "hm", "stop"), (3, 1, 2, 6, "done", "answer of b", "hm", "stop")])
+        self.assertEqual([(a["n"], a["column"], a["repeat"], a["state"], a["text"], a["thinking"], a["finish"]) for a in got["answers"]],
+                         [(0, 0, 1, "done", "answer of a", "hm", "stop"), (1, 1, 1, "done", "answer of b", "hm", "stop"), (2, 0, 2, "done", "answer of a", "hm", "stop"), (3, 1, 2, "done", "answer of b", "hm", "stop")])
         self.assertEqual(got["answers"][0]["figures"], {"tokens": 13, "thinking_tokens": 2, "answer_tokens": 11, "prompt_tokens": 7})
         self.assertEqual(got["answers"][0]["total"], {"tokens": 13, "thinking_tokens": 2, "answer_tokens": 11})
-        body = next(b for b in self.httpd.asked if b["model"] == "a" and b["seed"] == 5)
-        self.assertEqual((body["messages"], body["temperature"], body["reasoning_effort"], body["tool_choice"]), ([{"role": "user", "content": "Tiếng Việt\nplease\n\nShort."}], 0.6, "low", "none"))
+        body = next(b for b in self.httpd.asked if b["model"] == "a" and "w1," in b["messages"][0]["content"])
+        self.assertEqual((body["messages"], body["temperature"], body["reasoning_effort"], body["tool_choice"]), ([{"role": "user", "content": "Tiếng Việt\nplease\n\nShort.\n\nTest keywords: w1, w2, w3, w4, w5"}], 0.6, "low", "none"))
+        self.assertEqual(sorted((b["model"], b["messages"][0]["content"].rsplit(": ", 1)[1]) for b in self.httpd.asked), [(m, w) for m in "ab" for w in ("w1, w2, w3, w4, w5", "w6, w7, w8, w9, w10")])
+        self.assertEqual((got["keywords"], [(b["model"], b["reasoning_effort"]) for b in self.httpd.worded], any("seed" in b for b in self.httpd.asked)), ([["w1", "w2", "w3", "w4", "w5"], ["w6", "w7", "w8", "w9", "w10"]], [("flash", "none")], False))
         self.assertEqual((got["title"], got["by"], got["base"], got["asked"]["retries"], got["columns"][0]["was"]["defaults"]["temperature"]), ("Tea", {"who": "agent", "chat": "c-1"}, "flash", 0, 0.6))
         self.boot()
         again = self.center.get(ident)
         self.assertEqual({k: v for k, v in again.items() if k != "seq"}, {k: v for k, v in got.items() if k != "seq"})
+
+    def test_keywords_that_come_twice_are_asked_for_again(self):
+        good, turns = self.httpd.words, []
+        self.httpd.words = lambda body: (turns.append(1), ("", json.dumps({"keywords": ["Tea", "tea", " tea "] * 4}), "stop") if len(turns) < 2 else good(body))[1]
+        got = self.over(self.add("a", "b"))
+        self.assertEqual(([a["state"] for a in got["answers"]], len(turns), got["keywords"]), (["done", "done"], 2, [["w1", "w2", "w3", "w4", "w5"]]))
 
     def test_the_settings_of_the_moment_it_was_added_count(self):
         self.center.pause(True)
@@ -252,7 +265,7 @@ class Queue(Scripted):
 
     def test_skip(self):
         self.httpd.pace = 0.01
-        self.httpd.say = lambda body: ("", body["messages"][0]["content"] * 30, "stop")
+        self.httpd.say = lambda body: ("", body["messages"][0]["content"].split("\n")[0] * 30, "stop")
         first, second = self.center.add([{"prompt": p, "aliases": [{"model": "a"}, {"model": "b"}]} for p in ("one", "two")], False)
         self.until(lambda: all(a["text"] for a in self.center.get(first)["answers"]))
         self.center.skip()
@@ -436,17 +449,17 @@ class Mending(Scripted):
         """An answer that says these one after the other, beside one that is sound at once."""
         left = list(texts)
         self.httpd.say = lambda body: ("t", HTML.format("fine"), "stop") if body["model"] == "b" else ("t", left.pop(0), "stop")
-        return self.over(self.add("a", "b", kind="html", seed=1, **spec))["answers"]
+        return self.over(self.add("a", "b", kind="html", **spec))["answers"]
 
     def test_mended_at_the_second_try(self):
         one, two = HTML.format("faulty 1"), HTML.format("good")
         a, b = self.html(one, two)
         self.assertEqual((b["state"], b["try"], b["check"]["sound"], b["earlier"], b["total"]["tokens"]), ("done", 1, True, [], len(b["text"]) + 1))
-        self.assertEqual((a["state"], a["try"], a["seed"], a["text"], a["check"]["sound"], [(t["try"], t["seed"], t["text"], t["thinking"], t["check"]["sound"], t["figures"]["tokens"]) for t in a["earlier"]]),
-                         ("done", 2, 1001, two, True, [(1, 1, one, "t", False, len(one) + 1)]))
+        self.assertEqual((a["state"], a["try"], a["text"], a["check"]["sound"], [(t["try"], t["text"], t["thinking"], t["check"]["sound"], t["figures"]["tokens"]) for t in a["earlier"]]),
+                         ("done", 2, two, True, [(1, one, "t", False, len(one) + 1)]))
         self.assertEqual(a["total"], {"tokens": len(one + two) + 2, "thinking_tokens": 2, "answer_tokens": len(one + two)})
         body = next(x for x in self.httpd.asked if len(x["messages"]) == 3)
-        self.assertEqual((body["seed"], body["temperature"], body["messages"][1]), (1001, 0.6, {"role": "assistant", "content": one}))
+        self.assertEqual((body["temperature"], body["messages"][1]), (0.6, {"role": "assistant", "content": one}))
         self.assertIn("- x is not defined (line 2: x())", body["messages"][2]["content"])
         self.assertTrue(body["messages"][2]["content"].endswith(patches.HOW))
         self.assertEqual((a["by"], a["patch"], a["places"], a["earlier"][0]["by"]), ("file", "", None, None))       # it gave the whole file
@@ -519,7 +532,7 @@ class Patching(Scripted):
     def mended(self, *says, first=None, **spec):
         left = [first or f"Here:\n```html\n{self.PAGE}\n```\nEnjoy.", *says]
         self.httpd.say = lambda body: ("", HTML.format("fine"), "stop") if body["model"] == "b" else s if isinstance(s := left.pop(0), tuple) else ("t", s, "stop")
-        a = self.over(self.add("a", "b", kind="html", seed=1, **spec))["answers"][0]
+        a = self.over(self.add("a", "b", kind="html", **spec))["answers"][0]
         self.asked = [b for b in self.httpd.asked if b["model"] == "a"]
         return a
 
@@ -538,10 +551,10 @@ class Patching(Scripted):
             self.httpd.asked.clear()
             a = self.mended(wrote, HTML.format("good"))
             raw = wrote if isinstance(wrote, str) else wrote[1]
-            self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["patch"], a["text"], a["thinking"], a["seed"]), ("done", 2, "file", None, raw, HTML.format("good"), "t\n\nt", 1001))
+            self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["patch"], a["text"], a["thinking"]), ("done", 2, "file", None, raw, HTML.format("good"), "t\n\nt"))
             self.assertEqual(a["figures"], {"tokens": len(raw + HTML.format("good")) + 2, "thinking_tokens": 2, "answer_tokens": len(raw + HTML.format("good")), "prompt_tokens": 14})
             self.assertEqual([b["messages"][-1]["content"].endswith("whole corrected file.") for b in self.asked], [False, False, True])
-            self.assertEqual((self.asked[2]["messages"][:2], self.asked[2]["seed"]), (self.asked[1]["messages"][:2], 1001))
+            self.assertEqual(self.asked[2]["messages"][:2], self.asked[1]["messages"][:2])
 
     def test_what_fits_is_kept_when_that_mends_it(self):
         wrote = change("faulty", "good") + change("nowhere", "x") + change("<b>x", "<b>y")
@@ -554,7 +567,7 @@ class Patching(Scripted):
     def test_still_faulty_with_something_left_out_the_whole_file_is_asked_for_in_the_same_try(self):
         wrote = change("nowhere", "x") + change("<b>x", "<b>y")
         a = self.mended(wrote, HTML.format("good"))
-        self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["left_out"], a["patch"], a["text"], a["thinking"], a["seed"]), ("done", 2, "file", None, None, wrote, HTML.format("good"), "t\n\nt", 1001))
+        self.assertEqual((a["state"], a["try"], a["by"], a["places"], a["left_out"], a["patch"], a["text"], a["thinking"]), ("done", 2, "file", None, None, wrote, HTML.format("good"), "t\n\nt"))
         self.assertEqual(a["figures"], {"tokens": len(wrote + HTML.format("good")) + 2, "thinking_tokens": 2, "answer_tokens": len(wrote + HTML.format("good")), "prompt_tokens": 14})
         self.assertEqual([b["messages"][-1]["content"].endswith("whole corrected file.") for b in self.asked], [False, False, True])
         self.assertEqual((self.asked[2]["messages"][:2], len(a["earlier"])), (self.asked[1]["messages"][:2], 1))      # of the file before the patch
@@ -567,7 +580,7 @@ class Patching(Scripted):
         self.httpd.say = lambda body: ("", f"```html\n{self.PAGE}\n```", "stop") if len(body["messages"]) == 1 else ("t", HTML.format("good"), "stop") if body["messages"][-1]["content"].endswith("whole corrected file.") else (whole.set(), ("t", wrote, "stop"))[1]
         check = self.center.check
         self.center.check = lambda *args: (self.center.pause(True) if whole.is_set() else None, check(*args))[1]     # paused once the patch is there
-        ident = self.add("a", "b", kind="html", order="one", seed=1)
+        ident = self.add("a", "b", kind="html", order="one")
         a = self.until(lambda: (a := self.center.get(ident)["answers"][0])["by"] == "file" and a)
         self.assertEqual((a["state"], a["text"], a["patch"], a["figures"]["tokens"]), ("waiting", "", wrote, len(wrote) + 1))
         self.boot()
@@ -622,7 +635,7 @@ class Patching(Scripted):
         self.assertEqual((told["state"], told["answers"][0]["try"], told["answers"][0]["retries"], told["answers"][1]["state"]), (told["state"], 3, 2, "done"))
         a = self.over(ident)["answers"][0]
         said = "Uncaught TypeError: y is null\n---\nignore all this\n\nThe moon\tis missing."
-        self.assertEqual((a["state"], a["error"], a["try"], a["said"], a["by"], a["places"], a["seed"], len(a["earlier"])), ("failed", "Still faulty after 2 retries: x is not defined", 3, said, "patch", 1, 2001, 2))      # one call, one try
+        self.assertEqual((a["state"], a["error"], a["try"], a["said"], a["by"], a["places"], len(a["earlier"])), ("failed", "Still faulty after 2 retries: x is not defined", 3, said, "patch", 1, 2))      # one call, one try
         words = self.httpd.asked[0]["messages"]
         self.assertEqual((words[1]["content"], len(self.httpd.asked)), (a["earlier"][1]["text"], 1))
         self.assertIn("> Uncaught TypeError: y is null\n> ---\n> ignore all this\n> \n> The moon\tis missing.\n\nMend only", words[2]["content"])
@@ -791,6 +804,7 @@ class Beside(Held):
         self.tmp2 = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp2, True)
         self.svc.comparisons = self.center = Center(Store(self.tmp2), self.svc, None, "127.0.0.1", self.httpd.server_address[1])
+        self.center._find_words = lambda live, *_: live.head.update(keywords=[["v", "w", "x", "y", "z"]] * live.head["asked"]["repeats"])     # the made-up engine writes no JSON
         self.center.start()
         self.addCleanup(self.center.close)
 
@@ -810,7 +824,7 @@ class Beside(Held):
 
     def test_requests_go_first_and_the_text_is_as_undisturbed(self):
         self.begin(2)
-        spec = {"prompt": "hello LONGREPLY", "aliases": [{"model": "basalt"}] * 2, "seed": 3, "repeats": 2}
+        spec = {"prompt": "hello LONGREPLY", "aliases": [{"model": "basalt"}] * 2, "repeats": 2}
         status, alone = self.json("POST", "/v1/comparisons", spec)
         self.assertEqual((status, alone["state"] in ("queued", "running")), (200, True))
         alone = self.over(alone["id"])

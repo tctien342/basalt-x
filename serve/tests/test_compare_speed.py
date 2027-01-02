@@ -83,8 +83,8 @@ class Measured(Scripted):
 
     def test_alias_by_alias_one_at_a_time(self):
         self.rates = {"a": [2000.0, 2500.0, 1000.0], "b": [4000.0, 5000.0]}
-        c = self.over(self.measure(repeats=3, seed=5))
-        self.assertEqual([(a["n"], a["column"], a["repeat"], a["seed"]) for a in c["answers"]], [(0, 0, 1, 5), (1, 0, 2, 6), (2, 0, 3, 7), (3, 1, 1, 5), (4, 1, 2, 6), (5, 1, 3, 7)])
+        c = self.over(self.measure(repeats=3))
+        self.assertEqual([(a["n"], a["column"], a["repeat"]) for a in c["answers"]], [(0, 0, 1), (1, 0, 2), (2, 0, 3), (3, 1, 1), (4, 1, 2), (5, 1, 3)])
         self.assertEqual(([b["model"] for b in self.httpd.asked], self.most), (["a"] * 3 + ["b"] * 3, 1))
         self.assertEqual([a["speed"]["rate"] for a in c["answers"]], [50.0, 40.0, 100.0, 25.0, 20.0, None])
         self.assertEqual([a["speed"]["why"] for a in c["answers"]], [None] * 5 + ["The engine gave no time for it"])
@@ -146,9 +146,10 @@ class Measured(Scripted):
 
     def test_one_that_fails_does_not_count_and_keeps_its_turn(self):
         self.rates, said = {"a": [1000.0, 2000.0], "b": [4000.0]}, self.httpd.say
-        self.httpd.say = lambda body: 500 if body["model"] == "a" and body["seed"] == 2 else said(body)
-        c = self.over(self.measure(repeats=3, seed=1))
-        self.assertEqual(self.httpd.asked and [(b["model"], b["seed"]) for b in self.httpd.asked], [("a", 1), ("a", 2), ("a", 2), ("a", 2), ("a", 3), ("b", 1), ("b", 2), ("b", 3)])
+        turn = lambda body: next(r for r, w in ((1, "w1,"), (2, "w6,"), (3, "w11,")) if w in body["messages"][0]["content"])        # noqa: E731
+        self.httpd.say = lambda body: 500 if body["model"] == "a" and turn(body) == 2 else said(body)
+        c = self.over(self.measure(repeats=3))
+        self.assertEqual(self.httpd.asked and [(b["model"], turn(b)) for b in self.httpd.asked], [("a", 1), ("a", 2), ("a", 2), ("a", 2), ("a", 3), ("b", 1), ("b", 2), ("b", 3)])
         self.assertEqual((c["answers"][1]["state"], c["answers"][1]["speed"]), ("failed", None))
         self.assertEqual([x["speed"] for x in c["columns"]], [{"median": 75.0, "low": 50.0, "high": 100.0, "of": 2}, {"median": 25.0, "low": 25.0, "high": 25.0, "of": 1}])
 
@@ -222,7 +223,7 @@ class Alone(Beside):
         self.engine._send = noted
 
     def measure(self):
-        return self.json("POST", "/v1/comparisons", {"prompt": "hello LONGREPLY", "aliases": [{"model": "basalt"}] * 2, "seed": 3, "order": "measured"})[1]["id"]
+        return self.json("POST", "/v1/comparisons", {"prompt": "hello LONGREPLY", "aliases": [{"model": "basalt"}] * 2, "order": "measured"})[1]["id"]
 
     def disturbed(self, what):
         """The answers when `what` comes while the first one writes (each takes two passes: LONGREPLY ends while it thinks), and what the engine was told: every pass ends with a BSTOP, as in any reply."""

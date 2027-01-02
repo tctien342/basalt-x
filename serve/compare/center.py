@@ -15,6 +15,7 @@ from serve.compare import check as checks
 from serve.compare import mend as mends
 from serve.compare import patch as patches
 from serve.compare import spec as specs
+from serve.compare import words as keywords
 from serve.compare.ask import Refused, Trouble, stream
 from serve.engine.lora import ALIAS_SAMPLING
 from serve.service_core import GREEDY_DROPS
@@ -26,7 +27,6 @@ SAVE_S = 2.0                    # so much of a text a crash may lose
 LOOK_S = 0.25                   # how often the states that follow from the engine are looked at while something runs
 TELL_S = 0.05                   # the least time between two lots of changes to one watcher
 ALIVE_S = 10.0
-SEED_STEP = 1000                # of a retry
 ATTEMPTS, AGAIN_S = 3, 5.0      # an engine that fails to answer, not the answer's fault
 OVER = ("done", "stopped", "failed")
 WAS = ("display", "about", "purpose", "avatar", "instructions", "skills", "defaults")
@@ -49,6 +49,7 @@ class Live:
         self.head, self.answers, self.runs, self.gone = head, answers, {}, False
         self.at, self.shown, self.seqs, self.lives = 0, None, [0] * len(answers), [0] * len(answers)     # `lives`: how often the text of an answer began anew
         self.states, self.failed = [None] * len(answers), {}                                             # {answer: (how often, not before)}
+        self.words = threading.Lock()                                                                    # one answer has the keywords found, the others wait for them
         self.held = None                                                                                 # the answer that waits until the engine is free
 
 
@@ -229,7 +230,7 @@ class Center:
 
     def _whole(self, live: Live, answers: bool = True) -> dict:
         state, why, place = self._whole_state(live)
-        out = {**{k: v for k, v in live.head.items() if k != specs.GONE}, "columns": [{**c, "speed": self._speeds(live.head, live.answers, i)} for i, c in enumerate(live.head["columns"])],
+        out = {**{k: v for k, v in live.head.items() if k not in specs.GONE}, "columns": [{**c, "speed": self._speeds(live.head, live.answers, i)} for i, c in enumerate(live.head["columns"])],
                "state": state, "why": why, "waits_for": self._waits_for(live.head, live.answers, why), "place": place, "seq": max(live.at, *live.seqs)}
         return {**out, "answers": [self._answer(live, a, True) for a in live.answers]} if answers else out
 
@@ -300,11 +301,11 @@ class Center:
             ident, title, by = secrets.token_hex(6), spec.pop("title"), spec.pop("by")
             spec["files"] = [{"name": name, "type": media, "size": len(data), "file": k} for k, (name, media, data) in enumerate(parts)]
             head = {"id": ident, "title": title, "kind": spec["kind"], "state": "queued", "at": self.clock(), "started": None, "ended": None, "by": by,
-                    "base": self.svc.model, "pack": self._pack(), "measured_on": None, "asked": {**spec, "title": title}, "columns": [{**c, "was": self._was(c["model"])} for c in spec["aliases"]]}
-            seed, answers = spec["seed"], []
+                    "base": self.svc.model, "pack": self._pack(), "measured_on": None, "asked": {**spec, "title": title}, "keywords": None, "columns": [{**c, "was": self._was(c["model"])} for c in spec["aliases"]]}
+            answers = []
             every = [(column, repeat) for repeat in range(1, spec["repeats"] + 1) for column in range(len(spec["aliases"]))]
             for column, repeat in sorted(every) if spec["order"] == "measured" else every:
-                answers.append(self._blank(len(answers), column, repeat, seed))
+                answers.append(self._blank(len(answers), column, repeat))
             made.append((head, answers, parts))
         try:
             with self.cv:
@@ -327,9 +328,9 @@ class Center:
         return [head["id"] for head, _, _ in made]
 
     @staticmethod
-    def _blank(n: int, column: int, repeat: int, seed: int | None) -> dict:
-        """An answer that was not asked yet. `seed`: of the comparison."""
-        return {"n": n, "column": column, "repeat": repeat, "seed": None if seed is None else seed + repeat - 1, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
+    def _blank(n: int, column: int, repeat: int) -> dict:
+        """An answer that was not asked yet."""
+        return {"n": n, "column": column, "repeat": repeat, "state": "waiting", "why": None, "try": 1, "check": None, "earlier": [],
                 "by": None, "patch": "", "places": None, "left_out": None, "said": None, "retries": None, "total": None, "thinking": "", "text": "", "finish": None, "error": None, "anew": None, "changed": [], "started": None, "ended": None, "figures": dict(NO_FIGURES), "speed": None}
 
     def extend(self, ident: str, alias) -> None:
@@ -343,7 +344,7 @@ class Center:
                 raise Conflict(f"a comparison has at most {specs.ALIASES[1]} aliases")
             alias = {"model": alias["model"], "effort": alias.get("effort")}
             here = {k: v for k, v in (("base", self.svc.model), ("pack", self._pack())) if head.get(k) not in (None, v)}      # where it is not as with the others
-            new = [self._blank(len(live.answers) + r, len(head["columns"]), r + 1, asked["seed"]) for r in range(asked["repeats"])]
+            new = [self._blank(len(live.answers) + r, len(head["columns"]), r + 1) for r in range(asked["repeats"])]
             more = {"columns": [*head["columns"], {**alias, "was": self._was(alias["model"]), **here}], "asked": {**asked, "aliases": [*asked["aliases"], alias]}}
             if live not in line:
                 more.update(state="queued", ended=None)
@@ -446,7 +447,7 @@ class Center:
             self._order()
 
     def set(self, ident: str, change: dict) -> None:
-        wrong = {k: "unknown field" for k in set(change) - {"title", specs.GONE}}
+        wrong = {k: "unknown field" for k in set(change) - {"title", "when_busy"}}
         title = change.get("title")
         if "title" in change and (not isinstance(title, str) or not title.strip() or len(title) > specs.TITLE_MAX):
             wrong["title"] = f"a text of at most {specs.TITLE_MAX} characters, not empty"
@@ -526,8 +527,7 @@ class Center:
             a = self._one(live, n)
             if a["state"] not in OVER:
                 raise Conflict("it is not over")
-            first = live.head["asked"]["seed"]
-            a.update(earlier=[], anew=None, changed=[], started=None, said=None, retries=None, state="waiting", seed=None if first is None else first + a["repeat"] - 1)
+            a.update(earlier=[], anew=None, changed=[], started=None, said=None, retries=None, state="waiting")
             a["try"] = 1
             live.failed.pop(n, None)
             self._once_more(live, a)
@@ -665,9 +665,10 @@ class Center:
         wanted = lambda: live.runs.get(a["n"]) is run       # noqa: E731
         fail = None
         try:
-            if run.asks:
+            later = run.asks and self._find_words(live, run, wanted) and live.head["asked"]["order"] == "measured"     # measured once the engine is still again
+            if run.asks and not later:
                 self._ask(live, a, run, wanted)
-            if wanted() and live.head["kind"] != "text":
+            if not later and wanted() and live.head["kind"] != "text":
                 got = self.check(a["text"], live.head["kind"], a["finish"], run.cancel)
                 with self.cv:
                     if wanted():
@@ -695,9 +696,8 @@ class Center:
 
     @staticmethod
     def _next_try(a: dict) -> None:
-        a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "seed", "by", "patch", "places", "left_out", "said", "thinking", "text", "finish", "figures", "check")}]
+        a["earlier"] = [*a["earlier"], {k: a[k] for k in ("try", "by", "patch", "places", "left_out", "said", "thinking", "text", "finish", "figures", "check")}]
         a["try"] += 1
-        a["seed"] = None if a["seed"] is None else a["seed"] + SEED_STEP
         a["said"] = None
 
     def _judge(self, live: Live, a: dict, got: dict) -> None:
@@ -735,15 +735,14 @@ class Center:
             sampling["temperature"] = asked["temperature"]
         if sampling.get("temperature") == 0:
             sampling = {k: v for k, v in sampling.items() if k not in GREEDY_DROPS}
-        prompt = asked["prompt"] + ("\n\n" + asked["instruction"] if asked["instruction"] else "")
+        prompt = asked["prompt"] + ("\n\n" + asked["instruction"] if asked["instruction"] else "") + "\n\n" + keywords.line(live.head["keywords"][a["repeat"] - 1])
         parts = [specs.part_of(f["name"], f["type"], self.store.read(live.head["id"], f["file"])) for f in asked["files"]]
         messages = [{"role": "user", "content": [*parts, {"type": "text", "text": prompt}] if parts else prompt}]
         if a["earlier"]:
             last = a["earlier"][-1]
             messages += [{"role": "assistant", "content": last["text"]}, {"role": "user", "content": mends.told(a["said"], last["check"], patches.HOW if a["by"] == "patch" else checks.WHOLE)}]
         effort = column["effort"] or defaults.get("reasoning_effort")
-        return {"model": column["model"], "messages": messages, "stream": True, "stream_options": {"include_usage": True}, "tool_choice": "none", **sampling,
-                **({"seed": a["seed"]} if a["seed"] is not None else {}), **({"reasoning_effort": effort} if effort else {})}
+        return {"model": column["model"], "messages": messages, "stream": True, "stream_options": {"include_usage": True}, "tool_choice": "none", **sampling, **({"reasoning_effort": effort} if effort else {})}
 
     def _ask(self, live: Live, a: dict, run: Run, wanted) -> None:
         column = live.head["columns"][a["column"]]
@@ -752,6 +751,30 @@ class Center:
         changed, spent = self._changed(column), {k: n or 0 for k, n in a["figures"].items()}         # a patch that did not do counts too
         while not self._asked(live, a, run, wanted, changed, spent):
             pass
+
+    def _find_words(self, live: Live, run: Run, wanted) -> bool:
+        """Whether it had to ask for them. Before the first answer is asked; one of before there were keywords gets them when something of it is asked again."""
+        with live.words:
+            if live.head.get("keywords") or not wanted():
+                return False
+            said, rounds = [], live.head["asked"]["repeats"]
+            with self.svc.background.call(run.cancel, "Comparison", self.places) as call:
+                with self.cv:
+                    if not wanted():
+                        return False
+                    run.call, call.share, call.by_hand = call, self.setting["when_busy"] == "share", self.paused
+                stream(self.host, self.port, self.key(), keywords.request(self.svc.model, live.head["asked"]["prompt"], rounds), call.id, run.cancel, lambda thinking, text: said.append(text))
+            with self.cv:
+                if not wanted():
+                    return False
+                run.call = None
+                if run.cancel.is_set():
+                    raise Trouble("dropped")
+                if (found := keywords.sets("".join(said), rounds)) is None:
+                    raise Trouble("it gave too few test keywords")
+                live.head["keywords"] = found
+                self._save(live)
+        return True
 
     def _asked(self, live: Live, a: dict, run: Run, wanted, changed: list[str], spent: dict) -> bool:
         """One request of a try; False when its changes cannot be used and the whole file is to be asked for. `spent`: the tokens of the try so far."""
