@@ -29,20 +29,21 @@ const Bar = ({ part, className }: { part: number; className: string }) => (
 )
 
 /** In one bar two parts that stand side by side need colours of their own. */
-const SHARE: Partial<Record<Phase, string>> = { tool: "bg-fg-3" }
+const SHARE: Partial<Record<Phase, string>> = { thinking: "bg-ember", tool: "bg-fg-3", writing: "bg-fg" }
 
-/** The reply as one bar, each part as long as it took. It moves once a second and by itself, without a transition. */
+/** How long the reply took so far, as one bar, each part as long as it took, and a line for each. It moves once a second and by itself, without a transition. */
 export function WayBar() {
   const way = useChat((s) => s.way), at = way?.at, now = useNow(at ? 1 : 3600) * 1000
   if (!way) return null
   const parts = PARTS.map((p) => ({ ...p, on: at === p.phase, s: spent(way, p.phase, now), color: SHARE[p.phase] ?? p.bar })).filter((p) => p.s > 0 || p.on)
   return (
     <>
-      <div aria-hidden="true" className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-raised">{parts.map((p) => <i key={p.phase} data-part={p.phase} className={cn("min-w-1.5", p.color)} style={{ flex: `${Math.max(p.s, 0.01)} 1 0` }} />)}</div>
-      <ol aria-label="Way of the reply" className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+      <p className="num text-xl font-semibold tracking-tight">{duration(parts.reduce((sum, p) => sum + p.s, 0))}<span className="sr-only"> in all</span></p>
+      <div aria-hidden="true" className="mt-2 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-raised">{parts.map((p) => <i key={p.phase} data-part={p.phase} className={cn("min-w-1.5", p.color)} style={{ flex: `${Math.max(p.s, 0.01)} 1 0` }} />)}</div>
+      <ol aria-label="Way of the reply" className="mt-3 grid gap-1 text-sm">
         {parts.map((p) => (
-          <li key={p.phase} aria-current={p.on ? "step" : undefined} className="flex min-w-0 items-baseline gap-2">
-            <i aria-hidden="true" className={cn("size-2 shrink-0 self-center rounded-full", p.color)} /><span className={cn(p.on ? cn("font-medium", p.text) : "text-fg-2")}>{p.on ? p.now : p.name}</span><span className="num ml-auto whitespace-nowrap text-fg-3">{duration(p.s)}</span>
+          <li key={p.phase} aria-current={p.on ? "step" : undefined} className="flex items-center gap-2">
+            <i aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", p.color)} /><span className={cn(p.on ? "font-medium text-fg" : "text-fg-2")}>{p.on ? p.now : p.name}</span><span className={cn("num ml-auto whitespace-nowrap", p.on ? "text-fg" : "text-fg-3")}>{duration(p.s)}</span>
           </li>
         ))}
       </ol>
@@ -84,7 +85,11 @@ export function Side({ sandbox: { folder, line, jobs, refresh, onSeen } }: { san
   return (
     <aside aria-label="This chat and the engine" className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto">
       <Todos />
-      {way ? <Panel title={busy ? "This reply" : "Last reply"} className="shrink-0 animate-none!"><WayBar /></Panel> : null}
+      {way ? (
+        <Panel title={busy ? "This reply" : "Last reply"} className="shrink-0 animate-none!" actions={busy ? <Status tone={!way.at ? "neutral" : way.at === "reading" ? "read" : "ember"} live={!!way.at} className="text-sm">{PARTS.find((p) => p.phase === way.at)?.now ?? "Waiting"}</Status> : null}>
+          <WayBar />
+        </Panel>
+      ) : null}
       <Panel title="Engine" className="shrink-0" actions={<Status tone={d.tone} live={d.busy} className="text-sm">{d.word}</Status>}>
         <Sketch className="-mx-4 mb-1 block h-38 w-[calc(100%+2rem)]" />
         <p className="num mb-4 min-h-5 text-sm text-pretty text-fg-3">{d.detail}</p>
