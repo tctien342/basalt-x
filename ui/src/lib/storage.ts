@@ -37,6 +37,10 @@ export interface ChatV1 {
   temp?: number
   /** false: plain chat, without the engine's tools. */
   work?: boolean
+  /** The most tool calls of one reply, 0 for no limit; absent: as the alias is set. */
+  calls?: number
+  /** It goes on by itself when steps of its list are open (features/chat/unfinished.ts). */
+  goOn?: boolean
   /** Messages that were not sent yet (features/chat/steer.ts). */
   waiting?: unknown[]
   messages: ChatV1Message[]

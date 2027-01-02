@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import inspect
+import math
 import sys
 import threading
 import time
@@ -46,6 +47,11 @@ def guard_free(sampling) -> bool:
     spec = (sampling or {}).get(GRAMMAR_KEY)
     return not spec or (isinstance(spec, dict) and spec.get("kind") == "tools")
 
+# the same call of the server's own tools with the same result, in a row, in a reply of the console's chat: then the model is told, then the reply ends
+REPEAT_TOLD, REPEAT_END = 5, 8
+REPEATED = ("You have made the same call with the same arguments five times in a row, and its result was the same each time. Calling it again changes nothing: "
+            "do something else, or answer with what you have and say what is missing.")
+
 # the parser's states while no block, or message, of the reply is open yet: thinking may still come first
 UNOPENED = ("between", "header")
 
@@ -77,7 +83,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         (serve/api/logprobs.py). A reply that a thinking template leads also gets ("steer", mark) (ThinkingSteer.events), a mark with text
         ahead of the reasoning event that is that text. `page`: the console's chat asks; it also gets ("step", ...) (Monitor.told) when the server's own
         tools begin to run and when they are done, and once ("fold", ...) when the old part of the conversation is folded (serve/folds.py),
-        and ("guard", "thinking" or "answer") where the loop guard closed the thinking or ended the reply, ("guard", "call") when the last call, of which
+        and ("guard", "thinking" or "answer") where the loop guard closed the thinking or ended the reply, ("guard", "repeat") where one call of the server's own tools came REPEAT_END times
+        in a row with the same result, which ends the reply, ("guard", "call") when the last call, of which
         parts went out, is taken back. A message of the user that `live` took in meanwhile
         gives ("user", event) where it is read, or at the end if it was not (serve/steering.py). `on_taken` (a call, or None): run on the engine's first token, the moment it has
         the prompt and answers it. A progress line or a heartbeat is no evidence of that — the engine's PT line
@@ -99,7 +106,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 live.state = "finished"
             yield "done", {"finish": "stop", "completion_tokens": 0, "reused": 0, "timings": None, "reasoning_tokens": 0}
             return
-        most_calls = self.alias_defaults().get("max_tool_calls", mini_batch.MAX_BATCHES)     # of the server's own tools, in one reply
+        # of the server's own tools, in one reply. The console's chat has no limit unless the user set one there or at the alias: Stop, the loop guard, the context and `again` end it
+        most_calls = (getattr(self.request_ctx, "most_calls", None) if page else None) or self.alias_defaults().get("max_tool_calls") or ("none" if page else mini_batch.MAX_BATCHES)
+        most_calls = math.inf if most_calls == "none" else most_calls
+        remind = getattr(self.request_ctx, "remind", None) if page else None
+        last_call, again = None, 0                      # the last call with its result, and how often it came in a row
         ran, switcher = prepared.get("thinking_mode"), prepared.get("thinking_switcher")   # the alias's thinking mode, and what lets the model change it (serve/thinking_modes.py)
         if not thinking and self.grammar_engine and (self.dialect.thinks_in_blocks or (
                 (self.dialect.grammar_bans_thinking or (force and self.dialect.closes_message_for_call))
@@ -972,10 +983,18 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             # past the limit, or after the server closed the thinking: the reply answers now (a new
                             # thinking turn would think again with no budget left)
                             final = batches == most_calls + 1 or closed_by_server or not thinking
-                            left = max(most_calls - batches, 0)
+                            left = max(most_calls - batches, 0) if most_calls < math.inf else None
                             shown, emb_new = [], None
                             news = jobs.news() if jobs is not None else None
-                            plain, turns = turns, turns.system(self.dialect.system_turn.format(news[1])) if news else turns
+                            this_call = (mini_call.text, mini_batch.packed(results)) if page else None
+                            again = again + 1 if this_call and this_call == last_call else 1
+                            last_call = this_call
+                            say = [news[1]] if news else []
+                            if again == REPEAT_TOLD and not final:
+                                say.append(REPEATED)
+                            if remind and not final and batches >= remind["after"] and (batches - remind["after"]) % remind["every"] == 0:
+                                say.append(remind["text"])
+                            plain, turns = turns, turns.system(self.dialect.system_turn.format("\n\n".join(say))) if say else turns
                             if new := [p for row in results for p in row.get("images", ())]:
                                 try:
                                     emb_new, shown = self.more_pictures(pictures, new)
@@ -999,7 +1018,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if not fits:
                                 if news:
                                     jobs.back(news[0])
-                                news, turns, shown = None, plain, []
+                                news, say, turns, shown = None, [], plain, []
                                 results = [{"error": "the results do not fit in the room the context has left"}]
                                 extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, turns,
                                                           self.dialect.reasoning_close, most=most_calls)
@@ -1044,7 +1063,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 if told is not None and shown:
                                     told.pictures += new
                                 record = private_calls.keep(self.system_tools.calls, record, mini_call.text, results,
-                                                            told.take(prompt, reply_at, turns.answer if final else "") if told is not None else None, news[1] if news else "",
+                                                            told.take(prompt, reply_at, turns.answer if final else "") if told is not None else None, "\n\n".join(say) if self.dialect.system_turn else "",
                                                             **({"user": steering.joined(words)} if words else {}))
                                 yield "event", Event("reasoning", wait.over() + record)
                             self.monitor.stepped(step, rows[:len(rows) - len(news[0])] if news else rows, record)
@@ -1053,6 +1072,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             if words:
                                 print(f"[server] {len(words)} messages of the user behind a tool's result", flush=True)
                                 yield "user", steering.event(words, "tool", inserted=False, _mark=private_calls.ident_of(record))
+                            if again == REPEAT_END:
+                                print(f"[server] a private call with the same result {again} times in a row: the reply ends", flush=True)
+                                yield "guard", "repeat"
+                                finish = "stop"
+                                break
                             continue
                         long_call = call_long and not cancel.is_set()
                         if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
@@ -1301,8 +1325,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             parser_done, deferred_evs = True, []
                             if to_client:
                                 break
-                            calls = [{"tool": j.tool, **j.args} for j in jobs.open()]
+                            waited = jobs.open()
+                            calls = [{"tool": j.tool, **j.args} for j in waited]
                             with self.at_tool(st, calls, live), self.monitor.step(calls) as step:
+                                for c, j in zip(step["calls"], waited):
+                                    c["job"] = j.id      # no call of its own: the console's list of calls has that one already
                                 if page:
                                     yield "step", self.monitor.told(step)
                                 yield from tool_jobs.waiting(jobs, cancel)

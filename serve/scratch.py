@@ -3,7 +3,8 @@ script wrote is there at the next call. Each conversation has a folder of its ow
 
 Which conversation a request belongs to: the client's session id, or, where it sends none, what was said. After a reply that used the folder the server notes a
 digest of the conversation up to and with that reply (the texts, and the names of the tools it called: the ids of the calls do not come this far); a later request that begins with the same goes on
-with the folder. Two conversations under one digest have no folder there, also when one of them never used one: a new one is made. So a doubt costs a second download and never shows one chat's files to another.
+with the folder. The console's own chat also says its id (`chat`), which names the folder first: the page shows it and puts files into it (serve/api/folder.py), also
+before anything was said. Two conversations under one digest have no folder there, also when one of them never used one: a new one is made. So a doubt costs a second download and never shows one chat's files to another.
 
 A folder goes when nothing used it for IDLE_S, when all of them hold more than ALL (the oldest first), or when the server starts."""
 from __future__ import annotations
@@ -82,8 +83,9 @@ class Held:
 class Place:
     """The folder of the conversation of one request, looked up or made when a run needs it."""
 
-    def __init__(self, store: "Scratch", session: str | None, messages: list):
+    def __init__(self, store: "Scratch", session: str | None, messages: list, chat: str | None = None):
         self.store, self.session, self.messages, self.ident, self._now = store, session, messages, None, None
+        self.chat = [f"chat:{chat}"] if chat else []
         self.back: dict = {}                 # path -> bytes, or what reads them: files that earlier answers showed (workspace.seen) and the user attached (serve/uploads.py)
         self._brought = set()                # the folders that have them
         self.given: dict[str, str] = {}      # files for the user (serve/workspace.py `send`): path -> what the answer shows of it
@@ -96,7 +98,10 @@ class Place:
                 keys = [f"id:{self.session}"] if self.session else []
                 if not keys:
                     self._now, keys = _digests(self.messages)
-                self.ident = self.store.of(keys)
+                self.ident = self.store.of(self.chat + keys)
+                if self.chat:
+                    with self.store.lock:
+                        self.store.keys[self.chat[0]] = self.ident
                 if self.session:
                     self.store.note(keys[0], self.ident)
             return self.ident
@@ -104,7 +109,7 @@ class Place:
     def known(self) -> str | None:
         """The folder it has already; None: none yet."""
         with self.lock:
-            return self.ident or self.store.at([f"id:{self.session}"] if self.session else _digests(self.messages)[1])
+            return self.ident or self.store.at(self.chat + ([f"id:{self.session}"] if self.session else _digests(self.messages)[1]))
 
     @contextlib.contextmanager
     def using(self, user: str, stop=None):
@@ -195,8 +200,23 @@ class Scratch:
                 self.clean()
         threading.Thread(target=clean, daemon=True, name="scratch-clean").start()
 
-    def place(self, session: str | None, messages: list) -> Place:
-        return Place(self, session, messages)
+    def place(self, session: str | None, messages: list, chat: str | None = None) -> Place:
+        return Place(self, session, messages, chat)
+
+    def of_chat(self, chat: str, user: str) -> tuple[str, str, dict] | None:
+        """(its name, its path, {"at", "busy", "bytes"}) of the folder that a chat of the console has; None: none yet, or it is gone. To look is no use: it lives no longer for it."""
+        with self.lock:
+            ident = self.keys.get(f"chat:{chat}")
+            if ident is None or ident not in self.folders:
+                return None
+            return ident, os.path.join(self.root, f"{ident}-{user}"), dict(self.folders[ident])
+
+    def bind(self, chat: str, ident: str | None) -> str:
+        """The folder `ident` is this chat's from now on; None: the one it has, or a new one."""
+        with self.lock:
+            ident = ident if ident in self.folders else self.of([f"chat:{chat}"])
+            self.keys[f"chat:{chat}"] = ident
+            return ident
 
     def free(self) -> int:
         at = os.statvfs(self.root)

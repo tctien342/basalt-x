@@ -231,6 +231,14 @@ export const url = {
     remove: (id: string) => `/v1/chats/${encodeURIComponent(id)}/delete`,
   },
 
+  /** The sandbox folder of a conversation; `id` as in `chats`. */
+  folder: {
+    state: (id: string, model: string) => withQuery(`/v1/folder/${encodeURIComponent(id)}`, { model }),
+    list: (id: string, path: string) => withQuery(`/v1/folder/${encodeURIComponent(id)}/list`, { path }),
+    upload: (id: string, path: string, name: string) => withQuery(`/v1/folder/${encodeURIComponent(id)}/upload`, { path, name }),
+    of: (id: string, as: "file" | "page" | "text") => `/v1/folder/${encodeURIComponent(id)}/${as}`,
+  },
+
   /** What the model has of a conversation under context size Infinity; `id` as in `chats`. */
   context: (id: string) => `/v1/context/${encodeURIComponent(id)}`,
 

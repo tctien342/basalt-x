@@ -136,7 +136,7 @@ test("a page that was not read says so to the model, whoever refused it", async 
 })
 
 test("without a search address only pages are read, and an older server has neither", async () => {
-  for (const [reply, names] of [[json({ search: null }), ["search_skills", "web_fetch"]], [json({}, 404), ["add_skill", "search_skills"]]] as const) {
+  for (const [reply, names] of [[json({ search: null }), ["todo_write", "web_fetch"]], [json({}, 404), ["search_skills", "todo_write"]]] as const) {
     seen = []
     serve((r) => (r.url === "/v1/chat/completions" ? sse(d({ content: "Hi" }), d({}, "stop")) : r.url === "/v1/web" ? reply : json({}, 404)))
     await createChat().send("hello")

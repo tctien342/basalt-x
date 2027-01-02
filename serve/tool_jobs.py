@@ -10,6 +10,7 @@ That line is for the reader alone: `restored` puts the system turn in its place 
 Jobs belong to the conversation (the folder of serve/scratch.py). They end with a reply that was stopped, and LEFT_S after one that nobody went on with."""
 from __future__ import annotations
 
+import collections
 import re
 import secrets
 import sqlite3
@@ -24,13 +25,14 @@ from serve.uploads import AFTER
 GRACE_S, ASK_S = 5.0, 10.0          # seconds: a call that is over by then is no job; how long a question waits for the end
 LEFT_S = 900.0                      # what a job may go on without a request of its conversation
 MOST = 8                            # jobs of a conversation at a time
+SEEN, CHATS = 24, 64                # the last jobs of a conversation that the page can still see, and of how many conversations
 DOT_S, SAY_S = 2.0, 30.0
 _LINE = re.compile(r"\n*\[jobs? ([0-9a-f]{6})(?:, [0-9a-f]{6})* (?:is|are) running[^\]\n]*\]?\n*")
 
 
 class Job:
     def __init__(self, tool: str, args: dict, begin):
-        self.id, self.tool, self.args, self.stop, self.began = secrets.token_hex(3), tool, args, threading.Event(), time.monotonic()
+        self.id, self.tool, self.args, self.stop, self.began, self.ended = secrets.token_hex(3), tool, args, threading.Event(), time.monotonic(), False
         self.run = mini_batch._Job(*begin(self.stop))
 
     @property
@@ -40,6 +42,11 @@ class Job:
     @property
     def seconds(self) -> int:
         return round((time.monotonic() if self.run.is_alive() else self.run.ended) - self.began)
+
+    def state(self) -> dict:
+        """For the page: nothing is stopped or taken by it."""
+        now = "stopped" if self.ended else "running" if not self.over else "failed" if self.run.is_alive() or self.run.error or "error" in (self.run.row or {}) else "done"
+        return {"id": self.id, "tool": self.tool, "state": now, "seconds": self.seconds}
 
     def row(self) -> dict:
         """What a call that waited would have got."""
@@ -64,6 +71,12 @@ class Board:
 
     def __init__(self, runs):
         self.lock, self.chats, self.timers, self.runs = threading.RLock(), {}, {}, runs
+        self.seen: collections.OrderedDict[str, collections.deque] = collections.OrderedDict()
+
+    def states(self, ident: str) -> list[dict]:
+        """The last jobs of a conversation as the page shows them, the newest first."""
+        with self.lock:
+            return [job.state() for job in reversed(self.seen.get(ident, ()))]
 
     def told(self, place, messages: list) -> list:
         """The messages of a request with what ended since the last reply behind them, and what earlier requests were told in its place."""
@@ -95,6 +108,7 @@ class Board:
     def end(self, ident: str) -> None:
         with self.lock:
             for job in self.chats.pop(ident, ()):
+                job.ended = not job.over
                 job.stop.set()
             if timer := self.timers.pop(ident, None):
                 timer.cancel()
@@ -130,6 +144,10 @@ class Jobs:
         job = Job(tool, args, begin)
         with self.board.lock:
             self.board.chats.setdefault(ident, []).append(job)
+            self.board.seen.setdefault(ident, collections.deque(maxlen=SEEN)).append(job)
+            self.board.seen.move_to_end(ident)
+            while len(self.board.seen) > CHATS:
+                self.board.seen.popitem(last=False)
         return job
 
     def take(self, job: Job) -> bool:

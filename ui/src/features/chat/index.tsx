@@ -47,7 +47,7 @@ export default function ChatPage() {
         <div key={current} className="relative flex min-w-0 flex-1 flex-col">
           <Conversation />
           <div className="mx-auto w-full max-w-184">
-            {busy && !wide ? <div className="arrive px-1 pb-2.5"><Way strip /></div> : null}
+            {busy && !wide ? <div className="arrive px-1 pb-2.5"><Way /></div> : null}
             <Composer />
           </div>
           <DropHere />

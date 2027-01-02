@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import { decode, partOf, readFile, sizeWords, textOf } from "../attach"
 import { SHOWS } from "../store"
+import { TODO } from "../todo"
 import { createChat } from "./ready"
 
 const real = globalThis.fetch
@@ -33,7 +34,7 @@ test("a question with files, with engine work off: none of the page's tools, and
   expect("tool_choice" in bodies[0]).toBe(false)              // "none" switches the alias's own tools off too
   expect(bodies[0].messages[0]).toEqual({ role: "system", content: SHOWS })
   expect(bodies[0].messages.at(-1)).toMatchObject({ role: "user", content: [{ type: "file" }, { type: "text", text: "Sum?" }] })
-  expect(bodies[0].tools).toBeUndefined()
+  expect(bodies[0].tools).toEqual([TODO])
   chat.setWork(true); await chat.send("And now?")
   expect([bodies[1].tool_choice, bodies[1].tools.length > 20, bodies[1].messages.some((m: any) => Array.isArray(m.content) && m.content.length === 2)]).toEqual(["auto", true, true])   // the file stays in the conversation
 })

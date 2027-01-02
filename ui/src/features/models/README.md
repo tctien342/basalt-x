@@ -24,7 +24,7 @@ The server's rules are in `serve/engine/lora_library.py` and `serve/skills.py`.
 `PromptBlocks.tsx` shows what the model reads before a message of an alias, block by block with tokens, as one bar in the order it is read, beside the form, from `GET /v1/lora/aliases/<name>/prompt`;
 the size of an attached skill (`tokens` of `/v1/skills`) stands beside its "always in the prompt" switch.
 
-`AliasTools.tsx`: a switch for each of the server's own tools (`/v1/tools`), and how many calls of them one reply may make (`defaults.max_tool_calls`, not stored at the default of 16). The alias's field `tools` holds only what differs from the default; it is sent only when the server knows it, and the section is hidden on a server without tools.
+`AliasTools.tsx`: a switch for each of the server's own tools (`/v1/tools`), and how many calls of them one reply may make (`defaults.max_tool_calls`, not stored at the default of 16; the web chat has no limit then, `features/chat/limits.tsx`). The alias's field `tools` holds only what differs from the default; it is sent only when the server knows it, and the section is hidden on a server without tools.
 The tool "Notes" and "Uses the notes" are one switch to the server, so turning either turns both (`toolsOf`, `withTools`).
 
 `AliasKnowledge.tsx`: each set with two switches, "Look up" (`knowledge` of the alias) and "Pack" with its strength (`/v1/ple`, the engine's). One save does both: the alias first, then the packs, put onto what the alias has at that moment; when only the packs fail, their changes stay unsaved in the form. Hidden on a server whose aliases have no `knowledge`. Its tool `internal_search_knowledge` follows from the list, so it is not among the tools.

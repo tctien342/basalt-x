@@ -34,6 +34,7 @@ from serve.api import benchmarks as benchmarks_api
 from serve.api import comparisons as comparisons_api
 from serve.api import model_choice as model_choice_api
 from serve.api import chats as chats_api
+from serve.api import folder as folder_api
 from serve.api import knowledge as knowledge_api
 from serve.api import scripts as scripts_api
 from serve.api import web as web_api
@@ -153,13 +154,13 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/caches", "/v1/caches/reset", "/v1/engine/settings", "/v1/engine/guard", "/v1/engine/experts", "/v1/engine/profile",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, chat_templates_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, benchmarks_api.PREFIX, comparisons_api.PREFIX, grounds_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX, tools_api.PREFIX, thinking_api.PREFIX, chat_templates_api.PREFIX, web_api.PREFIX, chats_api.PREFIX, chats_api.CONTEXT, folder_api.PREFIX, benchmarks_api.PREFIX, comparisons_api.PREFIX, grounds_api.PREFIX, alias_check_api.PREFIX, model_choice_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
 def _upload_api(path: str):
     """The API that takes `path`'s body as a file, None for every other route."""
-    return next((api for api in (train_api, knowledge_api) if api.is_upload(path)), None)
+    return next((api for api in (train_api, knowledge_api, folder_api) if api.is_upload(path)), None)
 
 
 def _serves(path: str, surface) -> bool:
@@ -608,6 +609,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*chats_api.get(router.shown(), path), packed=True)
                 return
+            if folder_api.owns(path):                       # the sandbox folder of one of them: a key is needed
+                if self._authorized():
+                    self._json(*folder_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
+                return
             if benchmarks_api.owns(path):                   # the benchmark's past runs: a key is needed
                 if self._authorized():
                     self._json(*benchmarks_api.get(router.shown(), path))
@@ -767,6 +772,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         chat_templates_api.OWN_WHAT if chat_templates_api.owns(path) else
                         web_api.OWN_WHAT if web_api.owns(path) else
                         chats_api.OWN_WHAT if chats_api.owns(path) else
+                        folder_api.OWN_WHAT if folder_api.owns(path) else
                         benchmarks_api.OWN_WHAT if benchmarks_api.owns(path) else
                         comparisons_api.OWN_WHAT if comparisons_api.owns(path) else
                         grounds_api.OWN_WHAT if grounds_api.owns(path) else
@@ -847,7 +853,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if helper_api.owns(path):
                     return self._json(*helper_api.post(router.shown(), path, req))
                 if path == tools_api.FILE:
-                    return self._stored_file(req.get("link"))
+                    return self._file_bytes(lambda: router.shown().system_tools.files.opened(req.get("link"), file_store.MOST))
                 if tools_api.owns(path):
                     return self._json(*tools_api.change(router.shown(), self.command, path, req, self._client_cancel))
                 if thinking_api.owns(path):
@@ -856,6 +862,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*chat_templates_api.change(router.shown(), self.command, path, req))
                 if chats_api.owns(path):
                     return self._json(*chats_api.post(router.shown(), path, req))
+                if folder_api.owns(path):
+                    if (opened := folder_api.sent(router.shown(), path, req)) is not None:
+                        return self._file_bytes(opened)
+                    return self._json(*folder_api.post(router.shown(), path, req))
                 if benchmarks_api.owns(path):
                     return self._json(*benchmarks_api.post(router.shown(), path, req))
                 if comparisons_api.owns(path):
@@ -1073,7 +1083,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if variant is not None and variant.refused is not None:
                     return self._model_not_available(
                         path, f"The model '{requested}' is not available on this server yet: {variant.refused}")
-                if req.get("console") is True and any(req.get(k) is not None for k in ("chat_template_source", "bare", "working_folder")) and not self._own_page("a draft of a template is tried and the working folder asked for"):
+                if req.get("console") is True and any(req.get(k) is not None for k in ("chat_template_source", "bare", "working_folder", "chat", "max_tool_calls", "remind")) and not self._own_page("a draft of a template is tried, and the working folder, the limit of tool calls and a reminder asked for"):
                     return                                   # without `console` takes_chat_template refuses them
                 self._whose(path in background.GENERATES)
                 if path in background.GENERATES:
@@ -1211,10 +1221,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             except OSError:                                 # the page was left
                 pass
 
-        def _stored_file(self, link):
-            """POST /v1/tools/storage/file: a file of the owner's storage, passed on as it comes. Never as a page or a picture of this server: only what asked for it makes something of it."""
+        def _file_bytes(self, opened):
+            """POST /v1/tools/storage/file and /v1/folder/ID/file: a file of the owner's storage or of a conversation's folder, `opened()` -> (size, read), passed on as it comes. Never as a page or a picture of this server: only what asked for it makes something of it."""
             def send():
-                with router.shown().system_tools.files.opened(link, file_store.MOST) as (size, read):
+                with opened() as (size, read):
                     try:
                         self.send_response(200)
                         for k, v in (("Content-Type", "application/octet-stream"), ("Content-Disposition", "attachment"), ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"), ("Content-Length", str(size))):
@@ -1323,7 +1333,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.__dict__.pop("background", None)
                 self.svc.request_ctx.__dict__.pop("keep", None)
                 self.svc.request_ctx.__dict__.pop("knowledge", None)
-                for name in ("template_asked", "template_now", "bare", "folder"):
+                for name in ("template_asked", "template_now", "bare", "folder", "chat", "most_calls", "remind"):
                     self.svc.request_ctx.__dict__.pop(name, None)
                 self.svc.request_ctx.__dict__.pop("waiting", None)
             if self.turn is not None:

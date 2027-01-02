@@ -1,15 +1,18 @@
 // One conversation: its messages, the streaming and the tool loop (port of serve/web/chat.js turn/stream). Several run side by side, each a store of its own (threads.ts).
 // Messages are kept and saved in the engine's own wire shape, so basalt.chat.v1 stays what the earlier console wrote.
-import type { ContextFold, LoopGuarded, ModelEntry, PrivateStep } from "@/api/types"
+import type { ChatMessage, ContextFold, LoopGuarded, ModelEntry, PrivateStep } from "@/api/types"
 import { api, ApiError } from "@/api/client"
 import { url } from "@/api/endpoints"
 import { changed, openPage } from "@/features/script/open"
 import { getChat, setChat, type ChatV1 } from "@/lib/storage"
 import { looksOf } from "@/lib/avatar"
+import { int } from "@/lib/format"
 import { paced } from "@/lib/paced"
 import { toast } from "@/components/ui/toast"
 import { chatStatus, type Phase, type Status } from "./status"
 import { give, Given, HEAD, openSkill, skillText, SKILL_LINES } from "./skills"
+import { NUDGES, GO_ON, endOf, endState, nudge, QUESTION as END, WAIT_MS as END_WAIT_MS } from "./unfinished"
+import { named as openNamed, openOf, REMIND, reminder, REPEAT, REPEATED, TODO, TODO_TOOL, todosOf, writeTodos } from "./todo"
 import { errText, follow, http, INVERSE, isObj, keep as only, needsYes, openNote, runTool, SETTINGS, toolContent, webTools, WRITES, type Change, type Obj } from "./tools"
 import { STRANGERS } from "./web"
 import type { Answer, Question } from "./ask"
@@ -27,8 +30,9 @@ export const EFFORTS = ["auto", "max", "xhigh", "high", "medium", "low", "none"]
 export const MODES = ["quality", "performance"]
 export const MODE_ABOUT: Record<string, string> = { quality: "Waits for every expert that a word picks.", performance: "Faster: leaves out experts that weigh little." }
 export const DEFAULT_TEMP = 0.7
-export const MAX_ROUNDS = 12
 const MAX_MSGS = 200, RENDER_MS = 50
+/** As the server takes the id of a chat (serve/chats.py). */
+const SAVED = /^[a-z0-9][a-z0-9-]{7,39}$/
 /** What the models list says for context size Infinity (serve/context_size.py): the server folds the old part and knows the chat by its start, so none of it may be cut off here. */
 const ENDLESS = 10_000_000
 const LOST = "The connection to the engine was lost."
@@ -45,7 +49,7 @@ export const SHOWS =
 
 export const SYSTEM =
   "You are the assistant in the BASALT-X engine's web UI. get_stats reads the engine's state. Your other tools belong to skills. Before a task that needs one, call load_skill with its skill, or with all that the task needs at once: " +
-  "you get their instructions and the parameters of their tools, and from then on you call those tools by name. A tool whose skill is not loaded does not run. Load nothing twice, and nothing for a question that needs no skill; get_stats, ask_user and the web tools need none.\n" +
+  "you get their instructions and the parameters of their tools, and from then on you call those tools by name. A tool whose skill is not loaded does not run. Load nothing twice, and nothing for a question that needs no skill; get_stats, ask_user, todo_write and the web tools need none.\n" +
   `Your skills:\n${SKILL_LINES}\n` +
   "When something is open on the user's page, the end of their message says what, and its skill comes with it. " +
   "A change that needs the user's approval has not happened until its result says so. Changes that belong together: call their tools in one round, then the user approves them together. " +
@@ -56,17 +60,25 @@ export const SYSTEM =
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
 /** `meta` is for the console only and is not sent to the engine. */
-export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The user's next message broke this reply off. */ cut?: true; /** It waited while the reply before it ran (steer.ts), so the page does not jump to it. */ waited?: true; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Where the loop guard stepped in. */ guard?: Guarded[]; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[] }
+export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The user's next message broke this reply off. */ cut?: true; /** It waited while the reply before it ran (steer.ts), so the page does not jump to it. */ waited?: true; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Where the loop guard stepped in. */ guard?: Guarded[]; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[]; /** How long the call took, without the time it waited for a yes. */ ms?: number; /** What the page says to the model behind this message, which nobody in the chat wrote: a system turn of its own. `n`: so many steps are open. */ told?: Told; /** Files that the user put into the chat's folder before this question. */ placed?: string[] }
+export interface Told { why: "remind" | "repeat" | "open"; text: string; n?: number; /** Only the list was behind: what follows brings it up to date and is no new answer. */ quiet?: true }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** What the loop guard did to a reply, and how much of its text stood there then. */
 export type Guarded = { did: Exclude<LoopGuarded, "call">; text: number }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
-export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
-export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean; /** It does so when a request asks for it. */ lends?: boolean }
+export type Live = { /** When it was asked for, or the call began. */ began?: number; /** What the page does, when it waits for neither. */ note?: string; content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
+export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean; /** It does so when a request asks for it. */ lends?: boolean; /** The most tool calls in one reply that its alias allows. */ calls?: number }
 /** A row of the models list as the pickers need it. */
-export const modelOf = (m: ModelEntry): Model => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true, lends: m.working_folder_on_request === true })
-/** This chat asks for the working folder, which its alias has not by itself: a question in it names a file to change. From then on every request does, as the tools stand at the head of the prompt. */
-export const lent = (s: Pick<State, "messages" | "models" | "model">): boolean => { const m = s.models.find((x) => x.id === s.model); return !m?.folder && !!m?.lends && s.messages.some((x) => x.files?.some((f) => f.edit)) }
+export const modelOf = (m: ModelEntry): Model => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true, lends: m.working_folder_on_request === true, calls: m.max_tool_calls })
+/** This chat asks for the working folder, which its alias has not by itself: a question in it names a file to change, or came with files in the folder. From then on every request does, as the tools stand at the head of the prompt. */
+export const lent = (s: Pick<State, "messages" | "models" | "model">): boolean => { const m = s.models.find((x) => x.id === s.model); return !m?.folder && !!m?.lends && s.messages.some((x) => x.meta?.placed?.length || x.files?.some((f) => f.edit)) }
+/** The answer to the last question, null without one. When only its list was behind, that was set right after it. */
+export function answerOf(messages: readonly Message[]): Message | null {
+  const last = messages.at(-1), it = last?.role === "assistant" && last.content ? last : messages.slice(lastUser(messages) + 1).findLast((m) => m.meta?.told?.quiet)
+  return it ?? null
+}
+/** The most tool calls of a reply: the chat's own choice, else the alias's; 0: no limit. */
+export const limitOf = (s: Pick<State, "calls" | "models" | "model">): number => s.calls ?? s.models.find((x) => x.id === s.model)?.calls ?? 0
 /** The family's base: named "-base", or the model the others' names extend. Aliases go by what follows its name (`aliasName`). */
 export const baseOf = (models: readonly Model[]): string | undefined => (models.find((m) => m.id.endsWith("-base")) ?? models.find((m) => models.some((o) => o.id.startsWith(`${m.id}-`))))?.id
 /** The avatars of the model list: the served model, its aliases, then any other models, as on the Models page (`inListOrder`). */
@@ -75,7 +87,8 @@ export const modelLooks = (models: readonly Model[]) => looksOf([...models.slice
 export const effortsOf = (m: Model | undefined, now: string): string[] => EFFORTS.filter((e) => (m?.own ? m.efforts?.includes(e) : e !== "auto" && (!m?.efforts?.length || m.efforts.includes(e) || e === "max" || e === now)))
 /** The effort a question goes out with: the chosen one, or the alias's default when it does not have that. */
 export const effortFor = (m: Model | undefined, chosen: string): string => (effortsOf(m, chosen).includes(chosen) ? chosen : m?.usual ?? "max")
-export type Notice = { text: string; failed: boolean }
+/** `more`: there is more to do, and a word of the user is enough. */
+export type Notice = { text: string; failed: boolean; more?: true }
 
 /** A change on its way: `id` of its call; `doubt`: why Auto asks after all. */
 export interface Card { id: string; change: Change; doubt: string }
@@ -103,6 +116,12 @@ export interface State {
   temp: number
   /** The engine's tools go with every question; without them it is a plain chat with the model. */
   work: boolean
+  /** The most tool calls of one reply, 0 for no limit; undefined: as the alias is set (`limitOf`). */
+  calls?: number
+  /** A reply that ends with open steps in its list goes on, when it does not wait for the user (unfinished.ts). */
+  goOn?: boolean
+  /** What the user has put into the chat's folder since the last question; the next one says so. */
+  placed: string[]
   /** Chosen for the next question, and how many are still being read. */
   files: Attachment[]
   reading: number
@@ -117,7 +136,11 @@ const sent = ({ files, ...m }: Message) => {
   return { ...rest, content: parts.length ? [...parts, ...(content ? [{ type: "text", text: content }] : [])] : content }
 }
 const worded = ({ meta, ...m }: Omit<Message, "files">) =>
-  m.role === "user" && meta ? { ...m, content: [m.content, ...(meta.open ? [`[${meta.open}]`] : []), ...(meta.skills?.length ? [skillText(meta.skills)] : [])].join("\n\n") } : m
+  m.role === "user" && meta ? { ...m, content: [m.content, ...(meta.placed?.length ? [placedWords(meta.placed)] : []), ...(meta.open ? [`[${meta.open}]`] : []), ...(meta.skills?.length ? [skillText(meta.skills)] : [])].join("\n\n") } : m
+
+const placedWords = (paths: string[]) => `[The user has put ${paths.length === 1 ? "a file" : "files"} into your working folder: ${paths.join(", ")}. Only your internal_ tools reach ${paths.length === 1 ? "it" : "them"}.]`
+/** With the page's own words to the model behind it: a turn of the system, never in what the model or the user said. */
+const wired = (m: Message): ChatMessage[] => [sent(m) as ChatMessage, ...(m.meta?.told ? [{ role: "system" as const, content: m.meta.told.text }] : [])]
 
 /** A transcript starts at a user turn and answers every tool call, or the engine refuses it. */
 export function tidy(messages: Message[]): Message[] {
@@ -141,10 +164,10 @@ export function tidy(messages: Message[]): Message[] {
   return out
 }
 
-export const lastUser = (messages: Message[]): number => messages.findLastIndex((m) => m.role === "user")
+export const lastUser = (messages: readonly Message[]): number => messages.findLastIndex((m) => m.role === "user")
 
 /** What is kept of a conversation. */
-export type Kept = Pick<State, "messages" | "model" | "effort" | "mode" | "permit" | "temp" | "work"> & { waiting?: Waiting[] }
+export type Kept = Pick<State, "messages" | "model" | "effort" | "mode" | "permit" | "temp" | "work" | "calls" | "goOn"> & { waiting?: Waiting[] }
 /** `j`: as it was saved, by this console or an earlier one. */
 export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
   const messages = (j?.messages ?? []).filter((m) => m && ["user", "assistant", "tool"].includes(m.role) && !m.parts) as unknown as Message[]
@@ -156,6 +179,8 @@ export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
     permit: PERMITS.find((p) => p === j?.permit) ?? "ask",
     temp: Number.isFinite(j?.temp) ? j!.temp! : DEFAULT_TEMP,
     work: j?.work !== false,
+    ...(Number.isInteger(j?.calls) && j!.calls! >= 0 ? { calls: j!.calls } : {}),
+    ...(typeof j?.goOn === "boolean" ? { goOn: j.goOn } : {}),
     waiting: restored(j?.waiting),
   }
 }
@@ -164,7 +189,7 @@ export function kept(j: Partial<ChatV1> | null = getChat()): Kept {
 export interface Seat { start: Kept; /** `start` has only the end of the messages: so many come before them. */ before?: number | null; /** Its name on the server, which may change. */ id?(): string; save(kept: Kept): void; status: { set(patch: Partial<Status>): void } }
 
 export function createChat({ start = kept(), before = null, id, save: keep = setChat, status = chatStatus }: Partial<Seat> = {}) {
-  let state: State = { ...start, waiting: start.waiting ?? [], before, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [], files: [], reading: 0 }
+  let state: State = { ...start, waiting: start.waiting ?? [], before, live: null, way: null, busy: false, cards: [], questions: null, notice: null, models: [], files: [], placed: [], reading: 0 }
   let ctl: AbortController | null = null
   let answer: ((yes: ReadonlySet<string>) => void) | null = null, replied: ((answers: Answer[] | null) => void) | null = null
   let cards: Promise<unknown> = Promise.resolve()
@@ -179,7 +204,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     for (const f of subscribers) f()
   }
   const save = () => {
-    keep({ model: state.model, effort: state.effort, mode: state.mode, permit: state.permit, temp: state.temp, work: state.work, messages: state.messages, ...(state.waiting.length ? { waiting: saved(state.waiting) as Waiting[] } : {}) })
+    keep({ model: state.model, effort: state.effort, mode: state.mode, permit: state.permit, temp: state.temp, work: state.work, ...(state.calls !== undefined ? { calls: state.calls } : {}), ...(state.goOn !== undefined ? { goOn: state.goOn } : {}), messages: state.messages, ...(state.waiting.length ? { waiting: saved(state.waiting) as Waiting[] } : {}) })
   }
   /** What the reply is at now; null while it stands. */
   const at = (phase: Phase | null) => {
@@ -189,8 +214,11 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
   const push = (m: Message) => {
     const messages = [...state.messages, m], model = state.models.find((x) => x.id === state.model)
     // the list of models may not be here yet: a chat that is longer already has an alias without this limit
-    const cut = messages.length > MAX_MSGS && !model?.endless && (!!model || state.messages.length <= MAX_MSGS)
-    set({ messages: cut ? tidy(messages.slice(-MAX_MSGS)) : messages })
+    // at a question and never inside a reply, however many calls it makes: its own beginning would go, and the engine would read all that is left again with every call
+    const from = messages.length - MAX_MSGS + 1, cut = m.role === "user" && from > 0 && !model?.endless && (!!model || state.messages.length <= MAX_MSGS)
+    // the turn before this one stays, also when it alone is longer
+    const at = cut ? Math.min(messages.findIndex((x, i) => i >= from && x.role === "user"), lastUser(state.messages)) : 0
+    set({ messages: at > 0 ? tidy(messages.slice(at)) : messages })
     save()
   }
   const wait = (waiting: Waiting[]) => { set({ waiting }); save() }
@@ -229,9 +257,11 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     if (!now.length) return false
     const files = now.flatMap((w) => w.files ?? []), open = now.findLast((w) => w.open)?.open, skills = open && open === openNote() ? openSkill(state.messages) : []
     set({ waiting: state.waiting.filter((w) => !now.includes(w)) })
-    push({ role: "user", content: now.map((w) => w.text).filter((t) => t.trim()).join("\n\n"), ...(files.length ? { files } : {}), meta: { waited: true, ...(open ? { open } : {}), ...(skills.length ? { skills } : {}) } })
+    push({ role: "user", content: now.map((w) => w.text).filter((t) => t.trim()).join("\n\n"), ...(files.length ? { files } : {}), meta: { waited: true, ...placed(), ...(open ? { open } : {}), ...(skills.length ? { skills } : {}) } })
     return true
   }
+  /** For the question that goes now: what came into the folder since the last one. */
+  const placed = (): Pick<Meta, "placed"> => { const paths = state.placed; if (paths.length) set({ placed: [] }); return paths.length ? { placed: paths } : {} }
   /** A finished or broken-off reply: what the user said in it is kept with it from now on. */
   const pushReply = (m: Message) => { set({ waiting: state.waiting.filter((w) => w.state !== "in") }); push(m) }
   const patch = (at: number, meta: Meta) => { set({ messages: state.messages.map((m, i) => (i === at ? { ...m, meta: { ...m.meta, ...meta } } : m)) }); save() }
@@ -345,15 +375,16 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     }
   }
 
-  /** One request: streams into `live`, then returns what the reply was. */
-  async function round(signal: AbortSignal, draft: Live) {
-    const calls: ToolCall[] = []
+  /** One request: streams into `live`, then returns what the reply was. `left`: how many tool calls it may still make; `remind`: what the engine tells the model after so many rounds of its own
+   *  tools; `quiet`: its text is not shown, as the user has the answer already. */
+  async function round(signal: AbortSignal, draft: Live, { left, remind, quiet }: { left?: number; remind?: { after: number; every: number; text: string }; quiet?: boolean }) {
+    const calls: ToolCall[] = [], chat = id?.() ?? ""
     const started = Date.now(), since = () => (Date.now() - started) / 1000, name = `page-${newName()}`
     let order = noted(since), steps = new Map<number, number>(), before = 0        // places of the engine's steps in `draft`; so much thinking went to messages that this request has finished
     const insert: { step: PrivateStep | null } = { step: null }       // the next piece of thinking is what the engine wrote around the user's words
     let finish = "", tokens = 0, ms = 0, began = 0, now: Phase = "reading"
     const show = () => {
-      set({ live: { ...draft } })
+      set({ live: { ...draft, ...(quiet ? { content: "" } : {}) } })
       at(now)
       const write = calls.at(-1)
       if (write?.function.name === "tool_write") openPage()?.tool?.arriving?.(write.function.arguments)
@@ -394,8 +425,9 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     try {
       stream = await api.chat.stream({
       console: true,
-      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : {}), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}), ...(lent(state) ? { working_folder: true } : {}),
-      messages: [{ role: "system", content: state.work ? SYSTEM + PERMIT_NOTES[state.permit] : SHOWS }, ...state.messages.map(sent)],
+      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, TODO, ...web], tool_choice: "auto" } : { tools: [TODO] }), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}), ...(lent(state) ? { working_folder: true } : {}),
+      messages: [{ role: "system", content: state.work ? SYSTEM + PERMIT_NOTES[state.permit] : SHOWS }, ...state.messages.flatMap(wired)],
+      ...(SAVED.test(chat) ? { chat } : {}), max_tool_calls: left ?? "none", ...(remind ? { remind } : {}),
       }, signal, name)
       opened()
       for await (const event of stream.read()) {
@@ -413,10 +445,11 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
           drawn.ask()
         }
         if (j.private_step) {
-          const { index: nth, ...step } = j.private_step, fresh = !steps.has(nth), index = steps.get(nth) ?? draft.steps?.length ?? 0
+          const { index: nth, ...step } = j.private_step as PrivateStep & { index: number }, fresh = !steps.has(nth), index = steps.get(nth) ?? draft.steps?.length ?? 0
           steps.set(nth, index)
           if (step.from !== null) step.from -= before
           if (step.to !== null) step.to -= before
+          if (remind && step.ms !== null && nth + 1 >= remind.after && (nth + 1 - remind.after) % remind.every === 0) step.reminded = true
           if (fresh) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
           draft.order = order.all()
           draft.steps = [...(draft.steps ?? [])]
@@ -457,7 +490,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
       closed()
     }
     if (!finish && !signal.aborted) throw new Error("The connection closed before the reply was finished.")
-    return { calls: finish === "tool_calls" ? calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) : [], tokens, ms }
+    return { calls: finish === "tool_calls" ? calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) : [], tokens, ms, finish, own: steps.size }
   }
 
   const reply = (draft: Live, extra: Partial<Message> = {}): Message => ({
@@ -465,7 +498,18 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     ...(draft.reasoning || draft.steps || draft.fold || draft.guard ? { meta: { thought: draft.thought, ...(draft.steps ? { steps: draft.steps.filter(Boolean) } : {}), ...(draft.order ? { order: draft.order } : {}), ...(draft.fold ? { fold: draft.fold } : {}), ...(draft.guard ? { guard: draft.guard } : {}), ...extra.meta } } : extra.meta ? { meta: extra.meta } : {}),
   })
 
-  /** Answers the conversation as it stands: up to MAX_ROUNDS requests with their tool calls. */
+  /** What to do about a reply that ended by itself with open steps: null for nothing, which is also the answer to every doubt. */
+  async function unfinished(signal: AbortSignal): Promise<Told | null> {
+    const open = openOf(todosOf(state.messages)), said = state.messages.at(-1)?.content ?? ""
+    if (!open.length || !said.trim()) return null
+    set({ live: { content: "", reasoning: "", note: "Checking the open steps" } })
+    const late = AbortSignal.any([signal, AbortSignal.timeout(END_WAIT_MS)])
+    const end = await http("/v1/systemone", { state: endState(open, said), questions: END, decider: "built-in" }, late).then((r) => (r.ok ? endOf(r.data) : null), () => null)
+    return end === "forgot" || end === "unfinished" ? { why: "open", n: open.length, text: nudge(end, openNamed(open), TODO_TOOL), ...(end === "forgot" ? { quiet: true as const } : {}) } : null
+  }
+
+  /** Answers the conversation as it stands: as many requests with their tool calls as it takes. What ends a reply that does not end: the user, the loop guard, the context, a limit that the user set,
+   *  and one call that comes again and again with the same result. */
   async function run() {
     const mine = new AbortController()
     ctl = mine
@@ -474,15 +518,29 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     status.set({ working: true, failed: false, done: false, phase: "reading" })
     const tries = new Map<string, number>(), screened = new Map<string, Screened>()
     let draft: Live | null = null, notice: Notice | null = null, tokens = 0, ms = 0
+    // tool calls since the question; rounds of them since the list was written or spoken of; the last call with its result, and how often it came in a row
+    let used = 0, silent = 0, last = "", same = 0
+    let nudged = 0, moved = true, quiet = false       // how often it was told to go on, and whether that brought anything
+    const anew = () => { used = silent = same = nudged = 0; last = ""; moved = true; quiet = false; tries.clear() }
     try {
       if (!listed) await loadModels()
       if (state.work) await loadWeb()
-      for (let n = 1; current() && !mine.signal.aborted;) {
-        draft = { content: "", reasoning: "" }
+      while (current() && !mine.signal.aborted) {
+        draft = { content: "", reasoning: "", began: Date.now() }
         set({ live: { ...draft } })
         at("reading")
-        const got = await round(mine.signal, draft)
+        const open = openOf(todosOf(state.messages)), limit = limitOf(state), left = limit ? Math.max(1, limit - used) : undefined
+        const got = await round(mine.signal, draft, { left, quiet, ...(open.length ? { remind: { after: REMIND - silent, every: REMIND, text: reminder(open) } } : {}) })
         if (!current()) return
+        used += got.own
+        silent = open.length ? (silent + got.own) % REMIND : silent + got.own
+        if (got.own || got.calls.length) moved = true
+        if (quiet) {
+          draft.content = ""
+          // the list is all that was asked for; anything else is the answer once more
+          if (!got.calls.length && !got.own) { draft = null; break }
+          quiet = got.calls.length > 0 && got.calls.every((c) => c.function.name === TODO_TOOL)
+        }
         tokens += got.tokens
         ms += got.ms
         if (!draft.content && !draft.reasoning && !draft.steps && !got.calls.length) { notice = { text: "The engine sent an empty reply.", failed: true }; break }
@@ -490,17 +548,28 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
         draft = null
         if (!got.calls.length) {
           if (tokens) patch(state.messages.length - 1, { tokens, ...(ms > 0 ? { speed: tokens / (ms / 1000) } : {}) })
-          if (mine.signal.aborted || !put(true)) break
-          n = 1
-          tokens = ms = 0
-          tries.clear()
-          set({ way: { at: "reading", since: Date.now(), spent: {} } })
+          const next = () => { anew(); tokens = ms = 0; set({ way: { at: "reading", since: Date.now(), spent: {} } }) }
+          if (mine.signal.aborted) break
+          if (put(true)) { next(); continue }
+          if (left !== undefined && got.own > left) { notice = { text: `The limit of ${int(limit)} tool calls was reached, so it answered with what it had. Send a message to go on.`, failed: false, more: true }; break }
+          const ended = state.messages.at(-1)?.meta?.guard?.some((g) => g.did !== "thinking")
+          if (!(state.goOn ?? GO_ON) || got.finish !== "stop" || ended || nudged >= NUDGES || !moved) break
+          const told = await unfinished(mine.signal)
+          if (!current()) return
+          if (mine.signal.aborted) break
+          if (put(true)) { next(); continue }        // the user was faster
+          if (!told) break
+          patch(state.messages.length - 1, { told })
+          nudged++
+          moved = false
+          quiet = !!told.quiet
           continue
         }
         const said = state.messages, now = new Set<string>()
-        let fresh = 0, other = 0       // calls that brought a skill, and calls that did something else
+        let fresh = 0, other = 0, wrote = false       // calls that brought a skill, and calls that did something else; the list was written
         const run = async (call: ToolCall, yes: (c: Change) => Promise<boolean>) => {
           const { name, arguments: args } = call.function, trust = state.permit === "auto"
+          if (name === TODO_TOOL) return writeTodos(args)
           if (!state.work) return { error: "Engine work is off in this chat: the page's own tools are not there. Go on without them, or tell the user to switch it on." }      // it learnt the call from before
           const load = give(name, args, said, now)
           if (load) {
@@ -515,17 +584,26 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
           screened.set(call.id, held || found !== "held" ? found : "unsure")
           return held ? { error: HELD_BACK, ...(isObj(got) && typeof got.url === "string" ? { url: got.url } : {}), message: "Do not name it as read. Go on without it, and tell the user that it was held back." } : got
         }
-        const start = (call: ToolCall) => run(call, (c) => approve(c, call.id))
+        const clock = new Map<string, number>(), ticks = (call: ToolCall) => clock.set(call.id, Date.now())
+        /** The time until the user has said yes is the user's. */
+        const timed = (call: ToolCall, yes: (c: Change) => Promise<boolean>) => { ticks(call); return run(call, async (c) => { const ok = await yes(c); ticks(call); return ok }) }
+        const start = (call: ToolCall) => timed(call, (c) => approve(c, call.id))
         const early = got.calls.map((call) => (call.function.name.startsWith("web_") ? start(call) : null))       // searches and pages of one round run side by side
-        const begin = (call: ToolCall, i: number) => { set({ live: { content: "", reasoning: "", tool: call, nth: i + 1, of: got.calls.length } }); at("tool") }
+        const begin = (call: ToolCall, i: number) => { set({ live: { content: "", reasoning: "", began: clock.get(call.id) ?? Date.now(), tool: call, nth: i + 1, of: got.calls.length } }); at("tool") }
         const done = (call: ToolCall, result: unknown) => {
+          const content = result instanceof Given ? result.text : toolContent(result, call.function.name), what = `${call.function.name}\n${call.function.arguments}\n${content}`
+          same = what === last ? same + 1 : 1
+          last = what
           if (result instanceof Given) {
             if (result.names.length) fresh++
             push({ role: "tool", tool_call_id: call.id, content: result.text, meta: { skills: result.names } })
             return
           }
           other++
-          push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name), ...(passed.has(call.id) || screened.has(call.id) ? { meta: { ...(passed.has(call.id) ? { by: passed.get(call.id) } : {}), ...(screened.has(call.id) ? { screened: screened.get(call.id) } : {}) } } : {}) })
+          const began = clock.get(call.id)
+          if (call.function.name !== TODO_TOOL) used++
+          else if (!(isObj(result) && "error" in result)) wrote = true
+          push({ role: "tool", tool_call_id: call.id, content, ...(began || passed.has(call.id) || screened.has(call.id) ? { meta: { ...(began ? { ms: Date.now() - began } : {}), ...(passed.has(call.id) ? { by: passed.get(call.id) } : {}), ...(screened.has(call.id) ? { screened: screened.get(call.id) } : {}) } } : {}) })
           passed.delete(call.id)
           screened.delete(call.id)
         }
@@ -535,7 +613,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
           while (end < got.calls.length && needsYes(got.calls[end].function.name, said)) end++
           begin(call, i)
           if (end - i > 1) {
-            await together(got.calls.slice(i, end), run, (c, result, nth) => { done(c, result); if (i + nth + 1 < end) begin(got.calls[i + nth + 1], i + nth + 1) })
+            await together(got.calls.slice(i, end), timed, (c, result, nth) => { done(c, result); if (i + nth + 1 < end) begin(got.calls[i + nth + 1], i + nth + 1) })
             if (!current()) return
             i = end
             continue
@@ -546,9 +624,15 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
           i++
         }
         if (mine.signal.aborted) break
-        if (put(false)) { n = 1; tries.clear(); continue }        // the user goes on with it, so it may go on as long as after a question
+        if (put(false)) { anew(); continue }        // the user goes on with it: as after a question
+        if (quiet) break                    // the list is right now, and the answer is there
+        if (limit && used >= limit) { notice = { text: `Stopped at the limit of ${int(limit)} tool calls. Send a message to go on.`, failed: false, more: true }; break }
+        if (same >= REPEAT.end) { notice = { text: `Stopped: the same call came ${REPEAT.end} times in a row, each time with the same result.`, failed: false, more: true }; break }
         if (fresh && !other) continue       // a load is no round: each skill is new only once
-        if (n++ === MAX_ROUNDS) { notice = { text: `Stopped after ${MAX_ROUNDS} rounds of tool calls. Send a message to go on.`, failed: false }; break }
+        silent = wrote ? 0 : silent + 1
+        const still = openOf(todosOf(state.messages)), due = still.length > 0 && silent >= REMIND, say = [...(same === REPEAT.told ? [REPEATED] : []), ...(due ? [reminder(still)] : [])]
+        if (due) silent = 0
+        if (say.length) patch(state.messages.length - 1, { told: { why: due ? "remind" : "repeat", text: say.join("\n\n") } })
       }
       if (mine.signal.aborted) notice = { text: "Stopped.", failed: false }
     } catch (e) {
@@ -612,7 +696,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     if (state.busy || state.reading || (!text.trim() && !files.length)) return
     const open = state.work ? openNote() : "", skills = state.work ? openSkill(state.messages) : []
     if (files === state.files) set({ files: [] })
-    push({ role: "user", content: text, ...(files.length ? { files } : {}), ...(open ? { meta: { open, ...(skills.length ? { skills } : {}) } } : {}) })
+    push({ role: "user", content: text, ...(files.length ? { files } : {}), ...(open || state.placed.length ? { meta: { ...placed(), ...(open ? { open, ...(skills.length ? { skills } : {}) } : {}) } } : {}) })
     await run()
   }
 
@@ -721,6 +805,11 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     setEffort(effort: string) { if (EFFORTS.includes(effort)) { set({ effort }); save() } },
     setMode(mode: string) { if (!mode || MODES.includes(mode)) { set({ mode }); save() } },
     setWork(work: boolean) { set({ work }); save() },
+    /** 0: no limit, also where the alias has one; undefined: as the alias is set. */
+    setCalls(calls: number | undefined) { set({ calls: calls === undefined ? undefined : Math.max(0, Math.round(calls) || 0) }); save() },
+    setGoOn(goOn: boolean) { set({ goOn }); save() },
+    /** A file that the user put into the chat's folder: the next question tells the model of it. */
+    place(path: string) { set({ placed: [...state.placed.filter((p) => p !== path), path] }) },
     setPermit(permit: Permit) { set({ permit }); save() },
     setTemp(temp: number) { set({ temp: Number.isFinite(temp) ? Math.min(2, Math.max(0, temp)) : DEFAULT_TEMP }); save() },
     /** Takes back the change of one tool result: a note write, adapter or engine settings, or a setting with an inverse. Throws what went wrong. */

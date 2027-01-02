@@ -250,6 +250,8 @@ class ServiceCore:
                                 if self.vision is not None else ["text"],
                                 "output_modalities": ["text"]},
                "reasoning": self.reasoning_entry(), "working_folder": self.has_folder(self.model), "working_folder_on_request": self.has_folder(self.model, asked=True)}
+        if v is not None and (most := dict(v.defaults).get("max_tool_calls")):
+            row["max_tool_calls"] = most
         if self.kv_formats:
             row["kv"] = dict(self.kv_formats)
         if self.card:

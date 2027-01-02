@@ -27,7 +27,7 @@ import { Worked } from "./engine-tools"
 import { Files } from "./files"
 import { Markdown } from "./markdown"
 import { PERMIT_WORDS } from "./permit"
-import { lastUser, type Message, type ToolCall } from "./store"
+import { answerOf, lastUser, type Message, type ToolCall } from "./store"
 import { chat, threads, useChat, useThreads } from "./threads"
 import { Bubble } from "./stacks"
 import { closedIn, partsOf } from "./stretches"
@@ -269,6 +269,7 @@ const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: 
         )
       })}
       {meta?.guard?.some((g) => g.did === "answer") ? <p className="text-sm text-pretty text-fg-3">The loop guard ended this reply here: it repeated itself.</p> : null}
+      {meta?.guard?.some((g) => g.did === "repeat") ? <p className="text-sm text-pretty text-fg-3">The reply ended here: the same call came again and again, each time with the same result.</p> : null}
       {meta?.cut ? <p className="text-sm text-fg-3">You interrupted this reply.</p> : null}
       {meta?.partial ? <p className="text-sm text-fg-3">This reply was not finished.</p> : null}
       {message && content && !tool_calls ? (
@@ -280,6 +281,7 @@ const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: 
           {meta?.tokens ? <p className="num text-sm text-fg-3">{int(meta.tokens)} tokens{meta.speed ? ` at ${fixed(meta.speed, 0)} tok/s` : ""}</p> : null}
         </div>
       ) : null}
+      {message && meta?.told?.why === "open" ? <p className="text-sm text-fg-3">{meta.told.quiet ? "Brought its to-do list up to date." : `Continuing: ${meta.told.n} ${meta.told.n === 1 ? "step" : "steps"} open`}</p> : null}
     </div>
   )
 })
@@ -287,7 +289,7 @@ const Reply = memo(function Reply({ message, last, at = 0, again }: { message?: 
 /** Nothing has come yet: what the engine is at, and how far the prompt is read. */
 function Waiting() {
   const { frame } = useEngine(), model = useChat((s) => s.model), show = useShow()
-  const [before] = useState(() => running(frame)), { text, part } = waiting(frame, before, model), known = part !== null
+  const [before] = useState(() => running(frame)), { ...at } = waiting(frame, before, model), note = useChat((s) => s.live?.note), part = note ? null : at.part, text = note ?? at.text, known = part !== null
   return (
     <div className="fresh flex max-w-88 flex-col gap-2 py-1 text-base text-fg-2">
       <p role="status" className="flex min-h-7 items-center gap-2.5"><Orb state="reading" size={22} />{text}…{known ? <span className="num ml-auto text-sm text-fg-3" aria-hidden="true">{Math.round(part * 100)}%</span> : null}</p>
@@ -429,7 +431,7 @@ const ToolRow = memo(function ToolRow({ message, call: given, fresh }: { message
 /** How the last turn ended, when it did not end with a reply. */
 function Ending() {
   const notice = useChat((s) => s.notice), busy = useChat((s) => s.busy)
-  const open = useChat((s) => { const m = s.messages.at(-1); return !!m && (m.role !== "assistant" || !m.content) })
+  const open = useChat((s) => { return !!s.messages.length && !answerOf(s.messages) })
   if (busy) return null
   const retry = <Button size="sm" onClick={() => void chat().resume()}><IconRefresh />Retry</Button>
   if (notice?.failed) return <ErrorNote action={retry}>{notice.text}</ErrorNote>
@@ -437,7 +439,7 @@ function Ending() {
   return (
     <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-fg-3">
       <span>{notice?.text ?? "This question has no reply yet."}</span>
-      {open ? retry : null}
+      {notice?.more ? <Button size="sm" onClick={() => void chat().send("Go on.")}>Go on</Button> : open ? retry : null}
     </div>
   )
 }
