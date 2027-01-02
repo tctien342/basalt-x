@@ -1,7 +1,10 @@
 #include "loop_guard_policy.hpp"
 
 #include <cassert>
+#include <cctype>
 #include <iostream>
+#include <map>
+#include <vector>
 
 using Guard = basalt::serve::loop_guard::Policy;
 
@@ -120,6 +123,100 @@ void blocks_in_a_call() {
     assert(first(observe, 9000, lines(40)).at == -1 && observe.level == 0);
 }
 
+// One round of the answer of 2027-01-02 that wrote this 15 times, until max_tokens: some 1,100 tokens, no code block.
+constexpr std::string_view written_15_times = R"TEXT(=> S_u = (1/2) S_parent + 1/2 + (1/(2c)) Σ S_c.
+This relates S_u to parent and children. Not directly bottom-up.
+
+Maybe define T_u = expected time from u to hit parent? There may be recurrence using children U? Let's derive directly for U_v=H(v,p). Starting at v. If v internal: U_v =1+avg children H(c,p). For child c of v, H(c,p) can be decomposed? Since p is parent of v, LCA(c,p)=p? Actually p is ancestor of c. To hit p from c, must hit v? Not necessarily; leaf in subtree c can jump directly to p, bypassing v. So H(c,p) not H(c,v)+H(v,p). But maybe H(c,p) = U_c + something? Starting c to p: first hit v? Is v necessary? To hit p, leaf jumps can go to p directly without v. So no.
+
+But for leaf l in subtree c, jump to p with probability 1/d_l. So bypass possible.
+
+Let's attempt compute U_v via solving a linear equation on the path from p to leaves using prefix sums. Maybe there is closed form in terms of subtree "K" quantities.
+
+Recall stationary K_v recurrence: For non-root internal, K_v = S_v /? K_v = Σ K_child / (c_v - Σ K_child). This involved denominators. Maybe hitting times similarly have quantities satisfying recurrences.
+
+Let's search memory: There is concept of "expected time to parent" maybe denoted dp1[v], and "expected time from ancestor to node" dp2. Recurrences:
+Let sz[v] maybe. For y=1 scoring, solution uses dp[v] = something with children and depth. For x=1 scoring, uses another. Full solution maybe uses heavy-light and matrices.
+
+Let's derive Up transformation using linear algebra and subtree aggregation.
+
+For fixed target p, we want f_v for all v in subtree(v). The equations are linear. Let's write them for all nodes in subtree(v) with external B_p. Because leaf equations include prefix sums along path from p. This is like a linear system on a tree with nonlocal leaf-boundary. We can solve using two quantities per node: f_u as affine in f_parent? Let's try with prefix sums.
+
+For target p, define for each node u (descendant of p), let f_u=H(u,p). For leaf l:
+f_l = 1 + (1/d_l)[ f_v + Σ_{ancestors above v} H(a,v) + Σ_{ancestors between v and l, excluding v,l?} f_w ].
+Let B_p = sum_{a proper ancestor of p} H(a,p). (If p=root, B=0.) Note f_p=0.
+Thus leaf equation: f_l =1 + (1/d_l)( B_p + Σ_{a on path child(p)..parent(l)} f_a ).
+This is exactly same as target p. We want solve for f_v.
+
+Maybe we can express f_u for u in subtree(v) as linear function of f_parent(u) and B_p? Let's try with a parameterized recurrence top-down.
+
+For a node u (descendant of v), suppose we know for its parent a relation? Let's define for each node u a function F_u(z) = expected time to hit parent? Hmm.
+
+Consider target p fixed. Define for any node u in subtree(v), the equation at u if internal relates f_u to children. We can solve subtree u bottom-up expressing f_u as α_u f_parent(u) + β_u? But leaf equation includes all ancestors above parent, not just parent. However maybe the sum of ancestors can be represented by f_p and maybe a known prefix sum if we propagate a "potential". Let's introduce prefix sum S_u = sum of f along path root..u? Leaf equation uses prefix sum. Internal equation uses children. This resembles recurrences with prefix sums.
+
+Let's derive for target p, define S_u = f_u + S_parent(u), with S_p=0. For leaf l:
+f_l = 1 + (B_p + S_parent(l)) / d_l.
+Then S_l = S_parent(l) + 1 + (B_p + S_parent(l))/d_l = 1 + (1+1/d_l) S_parent(l) + B_p/d_l.
+This gives leaf S as affine in parent S.
+For internal u: f_u = 1 + (1/c_u) Σ f_child. In terms of S: S_u = S_parent + f_u. Children S_c = S_u + f_c. So f_c = S_c - S_u. Equation:
+S_u - S_parent = 1 + (1/c) Σ (S_c - S_u)
+=> S_u - S_parent = 1 + (1/c)Σ S_c - S_u
+=> 2 S_u = S_parent + 1 + (1/c)Σ S_c.
+)TEXT";
+
+// Words, numbers and single characters, which stand for the tokens: what counts is that the same text gives the same ids.
+std::vector<Token> tokens_of(std::string_view text) {
+    const auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    std::map<std::string_view, int> ids;
+    std::vector<Token> out;
+    for (size_t at = 0, end; at < text.size(); at = end) {
+        for (end = at + 1; end < text.size() && word(text[at]) && word(text[end]);) ++end;
+        const auto piece = text.substr(at, end - at);
+        out.push_back({ids.try_emplace(piece, 1000 + (int) ids.size()).first->second, piece});
+    }
+    return out;
+}
+
+// In an answer a passage longer than the detector's periods, outside code blocks.
+void passages_in_an_answer() {
+    const auto round = tokens_of(written_15_times);
+    const int period = static_cast<int>(round.size());
+    assert(period > Guard::answer_period);
+    const auto again = [&](int i) { return round[i % period]; };
+    const auto start = [](Guard& guard) { for (int i = 0; i < 700; ++i) assert(guard.committed(50000 + i, "start ", true) == Guard::None); };
+    {
+        Guard guard(2, false, 9, 10), twice(2, false, 9, 10), observe(1, false, 9, 10), closed_first(2, true, 9, 10);
+        start(guard);
+        const auto stop = first(guard, 15 * period, again);
+        assert(stop.action == Guard::Terminate && guard.period == period && guard.events == 1 && guard.level == 4);
+        assert(stop.at >= 3 * period && stop.at <= 3 * period + 16);
+        assert(first(twice, 3 * period - 1, again).at == -1);
+        assert(first(observe, 15 * period, again).action == Guard::Observed && first(observe, 15 * period, again).at == -1 && observe.level == 0);
+        // what the thinking wrote does not count in the answer
+        assert(first(closed_first, 2 * period, again).at == -1 && closed_first.committed(9, "", true) == Guard::None);
+        assert(first(closed_first, 3 * period - 1, again).at == -1);
+    }
+    {   // the same rounds as code: written as asked; and text that stands between code blocks counts from its own begin
+        Guard code(2, false, 9, 10), between(2, false, 9, 10);
+        code.committed(html.id, html.bytes, true);
+        assert(first(code, 15 * period, again).at == -1);
+        for (int i = 0; i < 6; ++i) {
+            assert(first(between, period, again).at == -1);
+            between.committed(html.id, html.bytes, true);
+            between.committed(closed.id, closed.bytes, true);
+        }
+    }
+    {   // up to the detector's longest period the answer keeps its own, longer limit
+        Guard guard(2, false, 9, 10);
+        const auto stop = first(guard, 9000, [](int i) { return Token{2000 + i % 512, "word "}; });
+        assert(stop.action == Guard::Terminate && stop.at >= Guard::answer_repeat);
+    }
+    {   // one word of each round is another: no repeat
+        Guard guard(2, false, 9, 10);
+        assert(first(guard, 20000, [](int i) { return Token{i % 800 == 400 ? 90000 + i : 2000 + i % 800, "word "}; }).at == -1);
+    }
+}
+
 // In the thinking a passage longer than the detector's periods, token for token the same.
 void passages_in_the_thinking() {
     const auto passage = [](int period) { return [period](int i) { return Token{2000 + i % period, "word "}; }; };
@@ -129,15 +226,14 @@ void passages_in_the_thinking() {
         const auto stop = first(guard, 20000, passage(period));
         assert(stop.action == Guard::Close && guard.period == period && guard.events == 1 && guard.level == 4);
         assert(stop.at >= 3 * period && stop.at <= 3 * period + 16 && guard.tokens >= 3 * period && guard.tokens <= stop.at);
-        Guard twice(2, true, 9, 10), answer(2, false, 9, 10), longer(2, true, 9, 10);
+        Guard twice(2, true, 9, 10), longer(2, true, 9, 10);
         assert(first(twice, 3 * period - 1, passage(period)).at == -1);
-        assert(first(answer, 20000, passage(period)).at == -1);     // people ask for repeats
         assert(first(longer, 30000, passage(4097)).at == -1);
     }
     {   // one with code in it, which the detector skips, and too short for its own limits
         Guard guard(2, true, 9, 10);
         const auto stop = first(guard, 9000, [](int i) { const int k = i % 300; return k == 100 ? html : k == 200 ? closed : Token{2000 + k, "x"}; });
-        assert(stop.action == Guard::Close && guard.period == 300 && stop.at <= Guard::think_repeat + 16);
+        assert(stop.action == Guard::Close && guard.period == 300 && stop.at <= Guard::passage_repeat + 16);
     }
     {   // the same passage with one other word in each round is no repeat
         Guard guard(2, true, 9, 10);
@@ -156,6 +252,7 @@ void passages_in_the_thinking() {
 int main() {
     code_blocks();
     passages_in_the_thinking();
+    passages_in_an_answer();
     wanted_repeats();
     blocks_in_a_call();
     Guard thinking(2, true, 9, 10);
@@ -258,5 +355,5 @@ int main() {
     }
     assert(nudged);
 
-    std::cout << "Loop guard policy: 13 fixture groups passed\n";
+    std::cout << "Loop guard policy: 14 fixture groups passed\n";
 }
