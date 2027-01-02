@@ -1,3 +1,5 @@
+import { EDGE } from "./frame-size"
+
 // The page a reply wrote, run in a frame of its own: no access to this console (an origin of its own) and none to the network until the user allows it.
 // The frame cannot go to another address either: index.html forbids this page frames from anywhere.
 const SHUT = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; form-action 'none'; base-uri 'none'"
@@ -5,23 +7,25 @@ const OPEN = "default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; form
 
 /** Gives pages that keep something a store that forgets, as the browser has none for them. */
 const STORES = `for(const k of ["localStorage","sessionStorage"])try{window[k].length}catch{const m=new Map();Object.defineProperty(window,k,{value:{getItem:n=>m.has(String(n))?m.get(String(n)):null,setItem:(n,v)=>{m.set(String(n),String(v))},removeItem:n=>{m.delete(String(n))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}})}`
-/** Runs first in the frame: tells its height and its errors. `lines`: where an error was thrown and from where that was called; our own script stands on line 1. */
+/** Runs first in the frame: tells its errors. `lines`: where an error was thrown and from where that was called; our own script stands on line 1. */
 const HELPER = `(()=>{const say=m=>parent.postMessage({basaltPreview:1,...m},"*");
 ${STORES}
 const lines=(x,n)=>[...new Set([n,...[...String(x&&x.stack||"").matchAll(/(?:about:srcdoc|data:text\\/javascript[^\\s:]*):(\\d+):\\d+/g)].map(m=>+m[1]).filter(l=>l>1)])].filter(Boolean).slice(0,5);
 addEventListener("error",e=>{if(e.message)say({error:e.message+(e.lineno?" (line "+e.lineno+")":""),lines:lines(e.error,e.lineno)})});
-addEventListener("unhandledrejection",e=>{const r=e.reason;say({error:String(r&&r.message||r),lines:lines(r)})});
-const size=()=>{const b=document.body;if(b)say({height:Math.ceil(Math.max(document.documentElement.offsetHeight,b.scrollHeight))})};
-addEventListener("DOMContentLoaded",()=>{size();new ResizeObserver(size).observe(document.documentElement);new ResizeObserver(size).observe(document.body)});addEventListener("load",size)})()`.replace(/\n/g, "")
+addEventListener("unhandledrejection",e=>{const r=e.reason;say({error:String(r&&r.message||r),lines:lines(r)})})})()`.replace(/\n/g, "")
+/** Tells how high the page is and in what height of the frame (frame-size.ts), once its pictures and fonts are there, and when one of the two is another. In another height a page sets itself anew, often a moment later: until that is over nothing is told. A frame out of sight hears of its new height only when it is seen, so it is asked (`basaltSize`), and answers in any case. */
+const SIZE = `(()=>{let was="",on=false,rest;const size=()=>{if(rest)return;const d=document.documentElement,view=innerHeight,height=Math.ceil(d.scrollHeight+view-d.clientHeight);if(on&&was!==(was=height+" "+view))parent.postMessage({basaltPreview:1,height,view},"*")},
+begin=()=>{if(on||!document.body)return;on=true;const seen=new ResizeObserver(size);seen.observe(document.documentElement);seen.observe(document.body);size()};
+const anew=()=>{clearTimeout(rest);rest=setTimeout(()=>{rest=0;size()},200)};addEventListener("resize",anew);addEventListener("message",e=>{if(e.source===parent&&e.data&&e.data.basaltSize){was="";anew()}});addEventListener("load",begin);addEventListener("DOMContentLoaded",()=>setTimeout(begin,1200))})()`.replace(/\n/g, "")
 
-const isSvg = (source: string) => /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(source)
+/** The tag of a drawing that is the whole source. */
+export const svgOf = (source: string): string | undefined => /^\s*(?:<\?xml[^>]*>\s*)?(?:<!doctype[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(<svg(?=[\s>])(?:"[^"]*"|'[^']*'|[^>"'])*>)/i.exec(source)?.[1]
 const headOf = (net: boolean, script = "", rules = net ? OPEN : SHUT) => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${rules}"><meta name="viewport" content="width=device-width">${script && `<script>${script}</script>`}`
 
 /** The document for the frame. All of ours stands on its first line, so that a line named in an error is the page's own. */
 export function frameDoc(source: string, net: boolean): string {
-  const svg = isSvg(source)
-  const head = headOf(net, HELPER)
-  return svg ? `${head}<style>body{margin:0;display:grid;place-items:center;padding:16px}svg{max-width:100%;height:auto}</style>${source.replace(/^\s*<\?xml[^>]*>/, "")}` : head + source.replace(/^\s*<!doctype[^>]*>/i, "")
+  const svg = svgOf(source), head = headOf(net, `${HELPER};${svg ? `${FIT}addEventListener("DOMContentLoaded",fit)` : SIZE}`)
+  return svg ? `${head}<style>body{margin:0;box-sizing:border-box;height:100vh;display:grid;place-items:center;padding:${EDGE}px}body>svg{max-width:100%;max-height:calc(100vh - ${2 * EDGE}px);height:auto}</style>${source.replace(/^\s*<\?xml[^>]*>/, "")}` : head + source.replace(/^\s*<!doctype[^>]*>/i, "")
 }
 
 /** A drawing on a ground that shows what is see-through, always as large as the frame. */
