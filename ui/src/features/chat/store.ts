@@ -14,7 +14,7 @@ import { errText, follow, http, INVERSE, isObj, keep as only, needsYes, openNote
 import { STRANGERS } from "./web"
 import type { Answer, Question } from "./ask"
 import { HELD_BACK, screen, type Screened } from "./screen"
-import { CHAT_MAX, FILES_MAX, fixWords, partOf, readFile, type Attachment } from "./attach"
+import { asideOf, CHAT_MAX, editWords, FILES_MAX, fixWords, heldBy, partOf, readFile, type Attachment } from "./attach"
 import { doubt, PERMIT_NOTES, PERMITS, type Permit } from "./permit"
 import { parse, toolLine } from "./words"
 import { noted, type Stretch } from "./stretches"
@@ -62,9 +62,11 @@ export type Message = { role: "user" | "assistant" | "tool"; content: string; re
 export type Guarded = { did: Exclude<LoopGuarded, "call">; text: number }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
-export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean }
+export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean; /** It does so when a request asks for it. */ lends?: boolean }
 /** A row of the models list as the pickers need it. */
-export const modelOf = (m: ModelEntry): Model => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true })
+export const modelOf = (m: ModelEntry): Model => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true, lends: m.working_folder_on_request === true })
+/** This chat asks for the working folder, which its alias has not by itself: a question in it names a file to change. From then on every request does, as the tools stand at the head of the prompt. */
+export const lent = (s: Pick<State, "messages" | "models" | "model">): boolean => { const m = s.models.find((x) => x.id === s.model); return !m?.folder && !!m?.lends && s.messages.some((x) => x.files?.some((f) => f.edit)) }
 /** The family's base: named "-base", or the model the others' names extend. Aliases go by what follows its name (`aliasName`). */
 export const baseOf = (models: readonly Model[]): string | undefined => (models.find((m) => m.id.endsWith("-base")) ?? models.find((m) => models.some((o) => o.id.startsWith(`${m.id}-`))))?.id
 /** The avatars of the model list: the served model, its aliases, then any other models, as on the Models page (`inListOrder`). */
@@ -110,8 +112,8 @@ export interface State {
 
 /** A message as the engine gets it. The text of a skill is put behind a question here, so that it is always this page's own. */
 const sent = ({ files, ...m }: Message) => {
-  const { content: said, ...rest } = worded(m), content = [said, ...(files ?? []).flatMap((a) => (a.fix ? [fixWords(a.fix)] : []))].filter(Boolean).join("\n\n")
-  const parts = (files ?? []).filter((a) => !a.fix || a.url).map(partOf)
+  const { content: said, ...rest } = worded(m), content = [said, ...(files ?? []).flatMap((a) => (a.fix ? [fixWords(a.fix)] : a.edit ? [editWords(a.edit.path)] : []))].filter(Boolean).join("\n\n")
+  const parts = (files ?? []).filter((a) => !asideOf(a) || a.url).map(partOf)
   return { ...rest, content: parts.length ? [...parts, ...(content ? [{ type: "text", text: content }] : [])] : content }
 }
 const worded = ({ meta, ...m }: Omit<Message, "files">) =>
@@ -392,7 +394,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     try {
       stream = await api.chat.stream({
       console: true,
-      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : {}), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}),
+      ...(state.model ? { model: state.model } : {}), ...(state.work ? { tools: [...HEAD, ...web], tool_choice: "auto" } : {}), temperature: state.temp, reasoning_effort: effortFor(state.models.find((m) => m.id === state.model), state.effort), ...(state.mode ? { quality_mode: state.mode } : {}), ...(lent(state) ? { working_folder: true } : {}),
       messages: [{ role: "system", content: state.work ? SYSTEM + PERMIT_NOTES[state.permit] : SHOWS }, ...state.messages.map(sent)],
       }, signal, name)
       opened()
@@ -596,8 +598,8 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     if (state.before !== null) await whole       // the files of the chat count too
     for (const file of take) {
       try {
-        const a = await readFile(file), held = [...state.files, ...[...state.messages, ...state.waiting].flatMap((m) => m.files ?? [])].reduce((n, x) => n + x.url.length, 0)
-        if (held + a.url.length > CHAT_MAX) throw new Error("the files of this chat would be too many to keep. Start a new chat for it")
+        const a = await readFile(file)
+        if (heldBy([state, ...state.messages, ...state.waiting]) + a.url.length > CHAT_MAX) throw new Error("the files of this chat would be too many to keep. Start a new chat for it")
         set({ files: [...state.files, a] })
       } catch (e) { toast(`${file.name || "The file"} was not attached: ${(e as Error).message}.`, { tone: "err" }) }
       set({ reading: state.reading - 1 })
@@ -679,6 +681,13 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     /** The rest of a chat that was opened with its end only. */
     fill(k: Partial<Kept>) { set({ ...k, waiting: k.waiting ?? [], before: null }); filled() },
     attach,
+    /** The next question is about this file of the chat's /tmp (edit.ts). Asked for again, it is there once. */
+    refer(a: Attachment): boolean {
+      const others = state.files.filter((f) => !f.edit || f.edit.path !== a.edit?.path)
+      if (others.length >= FILES_MAX) { toast(`One question takes ${FILES_MAX} files`, { tone: "err" }); return false }
+      set({ files: [...others, a] })
+      return true
+    },
     detach(i: number) { set({ files: state.files.filter((_, k) => k !== i) }) },
     stop,
     decide,

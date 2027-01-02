@@ -1,6 +1,6 @@
 // What a comparison of the agent is made from. The test goes to the aliases word for word: the model only says where it stands (a message of the
 // user's or a file, by its first and last words), and it is taken from there. Aliases are looked up and never guessed. No request is made here.
-import { isText, textOf, type Attachment } from "./attach"
+import { asideOf, isText, textOf, type Attachment } from "./attach"
 import { heard, type Said } from "./web"
 
 type Obj = Record<string, unknown>
@@ -60,7 +60,7 @@ function until(text: string, from: number, next: number): number {
 }
 
 /** What the user wrote and attached, the newest first. */
-const messages = (said: Said[]) => said.flatMap((m) => heard(m).map((text) => ({ text, files: m.role === "user" ? (m.files ?? []).filter((f) => !f.fix) : [] }))).reverse()
+const messages = (said: Said[]) => said.flatMap((m) => heard(m).map((text) => ({ text, files: m.role === "user" ? (m.files ?? []).filter((f) => !asideOf(f)) : [] }))).reverse()
 /** Files by the names the model is told; pasted pictures are all called alike. */
 const labelled = (files: Attachment[]) => files.map((file, i) => { const nth = files.slice(0, i).filter((f) => f.name === file.name).length; return { name: nth ? `${file.name} (${nth + 1})` : file.name, file } })
 

@@ -7,17 +7,20 @@ import { Button, IconButton } from "@/components/ui/button"
 import { Modal } from "@/components/ui/overlay"
 import { Sideways } from "@/components/ui/sideways"
 import { lazyPicture } from "@/lib/picture"
-import { extOf, isPicture, isText, sizeWords, textOf, type Attachment } from "./attach"
+import { asideOf, extOf, isPicture, isText, sizeWords, textOf, type Attachment } from "./attach"
 import { download } from "./copy"
+import { AskToEdit } from "./ask-to-edit"
+import { field } from "./edit"
 import { chat } from "./threads"
 
 const FileView = lazy(() => import("./file-view"))
 
 const icon = (a: Attachment) => { const e = extOf(a.name); return e === "pdf" ? <IconFileTypePdf /> : e === "xlsx" || e === "csv" ? <IconFileTypeXls /> : e === "pptx" ? <IconPresentation /> : <IconFileText /> }
 
-/** One file in a window over the page. `among`: the pictures it stands with, which the arrows go through. `stored`: it lies in the file storage and is read now (file-view.tsx). `path`: where the model has it. */
-export function Opened({ file, among = [], stored = false, path, onGo, onClose }: { file: Attachment | null; among?: Attachment[]; stored?: boolean; path?: string; onGo?(to: Attachment): void; onClose(): void }) {
+/** One file in a window over the page. `among`: the pictures it stands with, which the arrows go through. `stored`: it lies in the file storage and is read now (file-view.tsx). `path` of a file: where the model has it. `edits`: it stands in a reply of the open chat, which can be asked to change it. */
+export function Opened({ file, among = [], stored = false, edits = false, onGo, onClose }: { file: (Attachment & { path?: string }) | null; among?: Attachment[]; stored?: boolean; edits?: boolean; onGo?(to: Attachment): void; onClose(): void }) {
   const [kept, setKept] = useState(file), at = kept ? among.indexOf(kept) : -1, many = at >= 0 && among.length > 1
+  const asked = useRef(false)
   const go = (by: number) => onGo?.(among[(at + by + among.length) % among.length])
   useEffect(() => {
     if (!file || !many) return
@@ -25,12 +28,13 @@ export function Opened({ file, among = [], stored = false, path, onGo, onClose }
     window.addEventListener("keydown", key)
     return () => window.removeEventListener("keydown", key)
   })
+  useEffect(() => { if (file) asked.current = false }, [file])
   if (file && file !== kept) setKept(file)          // it stays while the window closes
   return (
-    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={[many ? `${at + 1} of ${among.length}` : "", kept?.size ? sizeWords(kept.size) : ""].filter(Boolean).join(", ")} size="large"
-      footer={kept ? <>{many ? <Button variant="ghost" onClick={() => among.forEach((a, i) => setTimeout(() => download(a.name, a.url), i * 300))}>Download all {among.length}</Button> : null}<Button onClick={() => download(kept.name, kept.url)}><IconDownload />Download</Button></> : null}>
+    <Modal open={!!file} onOpenChange={(o) => { if (!o) onClose() }} title={<span className="[overflow-wrap:anywhere]">{kept?.name}</span>} description={[many ? `${at + 1} of ${among.length}` : "", kept?.size ? sizeWords(kept.size) : ""].filter(Boolean).join(", ")} size="large" returnTo={() => (asked.current ? field() : null)}
+      footer={kept ? <>{edits && (stored || kept.path) ? <AskToEdit shown={{ name: kept.name, url: kept.url, path: kept.path }} onAsked={() => { asked.current = true; onClose() }} /> : null}{many ? <Button variant="ghost" onClick={() => among.forEach((a, i) => setTimeout(() => download(a.name, a.url), i * 300))}>Download all {among.length}</Button> : null}<Button onClick={() => download(kept.name, kept.url)}><IconDownload />Download</Button></> : null}>
       {!kept ? null : stored ? (
-        <Suspense fallback={<p role="status" className="grid min-h-40 place-items-center text-base text-fg-3">Reading the file…</p>}><FileView url={kept.url} name={kept.name} path={path} onAsked={onClose} /></Suspense>
+        <Suspense fallback={<p role="status" className="grid min-h-40 place-items-center text-base text-fg-3">Reading the file…</p>}><FileView url={kept.url} name={kept.name} path={kept.path} onAsked={onClose} /></Suspense>
       ) : isPicture(kept) ? (
         <div className="relative">
           <img src={kept.url} alt={kept.name} referrerPolicy="no-referrer" className={cn("mx-auto max-w-full rounded-md object-contain", many ? "h-[65dvh]" : "max-h-[65dvh]")} />
@@ -74,8 +78,8 @@ export function Files({ files, reading = 0, onRemove, className }: { files: Atta
             <div role="img" aria-label={`${a.name}, loading`} className="size-40 rounded-md border border-line-strong bg-raised" />
           ) : (
             <button type="button" disabled={!a.url} aria-label={`${isText(a) ? "Open" : "Download"} ${a.name}`} onClick={() => show(a)}
-              className={cn("flex min-w-0 items-center gap-2.5 rounded-md border border-line-strong bg-surface px-3 text-left transition-colors hover:border-fg-3 [&>svg]:size-5 [&>svg]:shrink-0 [&>svg]:text-fg-3", small ? "h-14 max-w-60 pr-8" : "min-h-12 max-w-72 py-1.5", !a.fix && "disabled:opacity-60")}>
-              {icon(a)}<span className="min-w-0"><span className="block truncate text-sm font-medium" title={a.fix?.path ?? a.name}>{a.fix?.path ?? a.name}</span><span className="num block truncate text-xs text-fg-3" title={a.fix?.why}>{a.fix ? a.fix.why : a.url || a.later ? sizeWords(a.size) : "Not kept"}</span></span>
+              className={cn("flex min-w-0 items-center gap-2.5 rounded-md border border-line-strong bg-surface px-3 text-left transition-colors hover:border-fg-3 [&>svg]:size-5 [&>svg]:shrink-0 [&>svg]:text-fg-3", small ? "h-14 max-w-60 pr-8" : "min-h-12 max-w-72 py-1.5", !asideOf(a) && "disabled:opacity-60")}>
+              {icon(a)}<span className="min-w-0"><span className="block truncate text-sm font-medium" title={asideOf(a) ?? a.name}>{a.edit ? `@${a.name}` : a.fix?.path ?? a.name}</span><span className="num block truncate text-xs text-fg-3" title={a.fix?.why}>{a.edit ? "File to edit" : a.fix ? a.fix.why : a.url || a.later ? sizeWords(a.size) : "Not kept"}</span></span>
             </button>
           )}
           {onRemove ? <IconButton label={`Remove ${a.name}`} size="sm" className="absolute -top-2 -right-2 size-6! rounded-full border border-line-strong bg-surface [&_svg]:size-3.5" onClick={() => onRemove(i)}><IconX /></IconButton> : null}

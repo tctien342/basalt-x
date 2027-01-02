@@ -73,13 +73,13 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
   )
 }
 
-export function Modal({ open, onOpenChange, title, description, children, footer, size = "small", tall = false, beside = false }: OverlayProps & { /** As high as the window, whatever is in it: for what fills the room it gets. */ tall?: boolean }) {
+export function Modal({ open, onOpenChange, title, description, children, footer, size = "small", tall = false, beside = false, returnTo }: OverlayProps & { /** Where the focus goes on closing, when that is not what opened it. */ returnTo?(): HTMLElement | null; /** As high as the window, whatever is in it: for what fills the room it gets. */ tall?: boolean }) {
   const opener = useRef<Element | null>(null)   // without a Trigger the focus would fall back to the page's top on closing
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
         <Scrim beside={beside} />
-        <Dialog.Content onEscapeKeyDown={keepForSearch} {...(beside ? besides : {})} onOpenAutoFocus={(e) => { opener.current = document.activeElement; focusInside(e) }} onCloseAutoFocus={beside ? undefined : (e) => { e.preventDefault(); (opener.current as HTMLElement | null)?.focus?.() }} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] -translate-1/2 flex-col hud hud-solid shadow-float", SIZES[size], tall ? "h-[92dvh]" : "max-h-[85dvh]")}>
+        <Dialog.Content onEscapeKeyDown={keepForSearch} {...(beside ? besides : {})} onOpenAutoFocus={(e) => { opener.current = document.activeElement; focusInside(e) }} onCloseAutoFocus={beside ? undefined : (e) => { e.preventDefault(); (returnTo?.() ?? opener.current as HTMLElement | null)?.focus?.() }} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] -translate-1/2 flex-col hud hud-solid shadow-float", SIZES[size], tall ? "h-[92dvh]" : "max-h-[85dvh]")}>
           <Comes kind="dialog" />
           <Head title={title} description={description} beside={beside} />
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}

@@ -262,7 +262,7 @@ class Router(RouterQueue, RouterStatus):
             avatars = library.avatars() if library is not None else {}
             for v in svc.variants().values():
                 if v.name != svc.model and not v.hidden and v.refused is None:
-                    rows.append({**by_name[svc.model], "id": v.name, **svc.context_entry(v), "adapters": list(v.adapters), "reasoning": svc.reasoning_entry(v.name), "working_folder": svc.has_folder(v.name),
+                    rows.append({**by_name[svc.model], "id": v.name, **svc.context_entry(v), "adapters": list(v.adapters), "reasoning": svc.reasoning_entry(v.name), "working_folder": svc.has_folder(v.name), "working_folder_on_request": svc.has_folder(v.name, asked=True),
                                  **({"loop": v.loop} if v.loop else {}), **({"avatar": a} if (a := avatars.get(v.name.removesuffix(LOOPED))) else {})})
         return rows
 

@@ -1,13 +1,16 @@
 // Files that go with a question. They are kept in the conversation itself as data: addresses, and the engine's server reads them (serve/api/documents.py: PDF, Word,
 // Excel, PowerPoint, text; pictures by the model). Pictures are made smaller here first: the model does not see more, and the conversation is saved whole each time.
-export interface Attachment { name: string; type: string; /** Bytes. */ size: number; /** data: address; "" when it is not kept any more. */ url: string; /** It is on its way: the chat was opened just now. */ later?: true; fix?: Fix }
+export interface Attachment { name: string; type: string; /** Bytes. */ size: number; /** data: address; "" when it is not kept any more. */ url: string; /** It is on its way: the chat was opened just now. */ later?: true; fix?: Fix; /** A file of the chat's /tmp that the user wants changed (edit.ts): the question names it as @file. */ edit?: { path: string } }
 /** A file of the chat's /tmp on the server that the model is asked to mend (fix.ts). */
 export interface Fix { path: string; kind: string; why: string }
 
 export const FILES_MAX = 20
-const DOC_MAX = 12 << 20, TEXT_MAX = 3 << 20, SIDE = 2048, PLAIN = 1_200_000
+export const DOC_MAX = 12 << 20
+const TEXT_MAX = 3 << 20, SIDE = 2048, PLAIN = 1_200_000
 /** Characters of all files in one conversation: the server keeps up to 32 MiB of it. */
 export const CHAT_MAX = 24_000_000
+/** Characters of the files that these messages hold. */
+export const heldBy = (all: { files?: Attachment[] }[]): number => all.flatMap((m) => m.files ?? []).reduce((n, x) => n + x.url.length, 0)
 
 const DOCS: Record<string, string> = {
   pdf: "application/pdf",
@@ -70,9 +73,12 @@ export async function readFile(file: File): Promise<Attachment> {
 /** The text of a kept text file. */
 export const textOf = (a: Attachment): string => new TextDecoder().decode(Uint8Array.from(atob(a.url.slice(a.url.indexOf(",") + 1)), (c) => c.charCodeAt(0)))
 
+/** Where in the chat's /tmp it lies, for a file that is not read with the question. */
+export const asideOf = (a: Attachment): string | undefined => a.fix?.path ?? a.edit?.path
+
 /** As the engine takes it. */
 export const partOf = (a: Attachment): object =>
-  a.fix ? { type: "file", file: { filename: a.fix.path, file_data: a.url, in_prompt: false } }        // its text stands in the reply already
+  asideOf(a) ? { type: "file", file: { filename: asideOf(a), file_data: a.url, in_prompt: false } }        // its text stands in the reply already, or the model opens it there
   : !a.url ? { type: "text", text: `[The file ${a.name} is not kept any more.]\n` }
   : isPicture(a) ? { type: "image_url", image_url: { url: a.url }, filename: a.name }
   : { type: "file", file: { filename: a.name, file_data: a.url } }
@@ -81,5 +87,11 @@ export const partOf = (a: Attachment): object =>
 export const fixWords = ({ path, kind, why }: Fix): string =>
   `[${path} holds the ${kind} you gave the user. ${kind === "page" ? "When it runs it reports an error" : "It cannot be drawn"}: ${why}\n` +
   "Change only what is wrong in that file with internal_edit, then give it to the user with internal_send_file. Do not write it out again. If you have no internal_ tools in this reply, send it again, corrected.]"
+
+/** What the model is told of a file that the user wants changed; the same in every request, too. */
+export const editWords = (path: string): string =>
+  `[@${path.split("/").at(-1)} is the file ${path} in your working folder; you gave it to the user, who wants it changed. Change only what they ask for, in that file: look at it with internal_read, then use internal_edit. ` +
+  "One that is no text (PDF, Word, Excel, PowerPoint, a picture) you change with internal_bash: what it was made from, if that is still in the folder, else the file itself. " +
+  "Then give it to the user with internal_send_file, under the same path. Do not write all of it out again. If you have no internal_ tools in this reply, send the whole file, changed, in a block of code.]"
 
 export const sizeWords = (n: number): string => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`)
