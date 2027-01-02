@@ -13,6 +13,7 @@ import { aliasName } from "@/lib/format"
 import { Tip } from "@/components/ui/tooltip"
 import { FIELD } from "./edit"
 import { Attach, Files } from "./files"
+import { Limits } from "./limits"
 import { PERMITS, PERMIT_WORDS } from "./permit"
 import { baseOf, effortFor, effortsOf, MODE_ABOUT, MODES, modelLooks } from "./store"
 import { Pop, SendWhile } from "./send-while"
@@ -204,6 +205,7 @@ function Settings({ short }: { short: boolean }) {
           </div>
         )}
       </Field>
+      <Limits />
     </Pop>
   )
 }

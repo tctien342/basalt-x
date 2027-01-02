@@ -19,6 +19,7 @@ from serve import chat_templates, context_size, facts, skills as skills_mod
 from serve.frontend import (AFTER, EFFORT_TIERS, VIDEO_SAMPLING, ToolsWithDeferred, effort_kwargs, forced_call, images_of,
                             mark_think_literals, media_of, unmark_think_literals)
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
+from serve.chats import CHAT_ID
 from serve.prompt_prefix_cache import PromptPrefixCache
 from serve.engine.image_source import POLICY, USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, AutoVision, _unlink_quietly
@@ -43,6 +44,7 @@ THINKING_TOLD = {
     "xhigh": "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, "
              "and prioritize correctness, consistency, and clarity in the final answer."}
 THINKING_LEVELS = tuple(THINKING_TOLD)
+REMIND_MAX = 4000             # characters of the page's own reminder (`takes_chat_template`)
 # ... and the tools that a reply without thinking may use all the same: that of an alias whose model changes the level, those of one that folds long conversations
 _TOLD_OFF_TOOL = f"{thinking_modes.TOOL}, which switches it on again"
 _TOLD_OFF_PAST = f"{' and '.join(tool_prompt.PAST)}, which look up the earlier part of the conversation"
@@ -279,10 +281,17 @@ class ServicePrompt:
     def takes_chat_template(self, req: dict) -> None:
         """The request's own `chat_template` (an id, or "original"), or `chat_template_source`, a draft that is not saved: instead of its alias's. ValueError for one that
         cannot be used. `bare`: this reply has no notes, no knowledge and none of the server's tools. `working_folder`: it has the tools of the working folder, also when its
-        alias has not, for a file that the user of the chat page asks to edit; the network there stays as the alias has it. The last three only with `console` (Handler._console_only)."""
+        alias has not, for a file that the user of the chat page asks to edit; the network there stays as the alias has it. The last three only with `console` (Handler._console_only).
+        Ignored without it: `chat`, the id of the page's conversation, which names its folder (serve/scratch.py); `max_tool_calls`, how often this reply may call the server's own tools, "none" for as often
+        as it likes (Service.run); `remind` {after, every, text}: words of the page, said in a system turn behind the results of that many batches, and again after every so many more."""
         ctx, (source, asked, bare, folder) = self.request_ctx, (req.get(k) for k in ("chat_template_source", "chat_template", "bare", "working_folder"))
         ctx.template_asked = ctx.template_now = None
         ctx.bare, ctx.folder = bare is True, folder is True
+        ctx.chat, ctx.most_calls, ctx.remind = (self._of_page(req, name, good, what) for name, good, what in (
+            ("chat", lambda v: isinstance(v, str) and CHAT_ID.fullmatch(v), "the id of a conversation"),
+            ("max_tool_calls", lambda v: v == "none" or type(v) is int and v >= 1, 'a whole number from 1, or "none"'),
+            ("remind", lambda v: isinstance(v, dict) and set(v) == {"after", "every", "text"} and all(type(v[k]) is int and v[k] >= 1 for k in ("after", "every")) and isinstance(v["text"], str)
+             and 0 < len(v["text"]) <= REMIND_MAX, f"{{after, every: whole numbers from 1, text: at most {REMIND_MAX:,} characters}}")))
         for name, value, kind in (("chat_template_source", source, str), ("bare", bare, bool), ("working_folder", folder, bool)):
             if value is not None and (req.get("console") is not True or not isinstance(value, kind)):
                 raise ValueError(f"{name}: only the server's own console sends it" if req.get("console") is not True else f"{name}: {'a text' if kind is str else 'true or false'}")
@@ -300,6 +309,14 @@ class ServicePrompt:
             if not isinstance(asked, str) or (why := self.chat_templates.refusal(asked)):
                 raise ValueError(f"chat_template: {why if isinstance(asked, str) else 'the id of a template, or original'}")
             ctx.template_asked = self.chat_templates.of(asked)
+
+    @staticmethod
+    def _of_page(req: dict, name: str, good, what: str):
+        """A field of the console's chat. Of another client it may mean something else (the Responses API has a `max_tool_calls`), so there it says nothing."""
+        value = req.get(name) if req.get("console") is True else None
+        if value is not None and not good(value):
+            raise ValueError(f"{name}: {what}")
+        return value
 
     def _asked_template(self):
         """What the request asks for, else its alias's, else the original, which the server's decisions and its closeness test always have."""
@@ -1150,7 +1167,7 @@ class ServicePrompt:
         self.request_ctx.__dict__.pop("prepared", None)
         self.request_ctx.template_now = self._asked_template()
         tmp = self.system_tools.scratch
-        place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages) if tmp is not None and mini and not warm and not look and getattr(self.request_ctx, "keep", True) else None
+        place = tmp.place(getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), messages, getattr(self.request_ctx, "chat", None)) if tmp is not None and mini and not warm and not look and getattr(self.request_ctx, "keep", True) else None
         said = messages                                    # as the client sent them
         if not warm and not look:
             self.monitor.talk(messages, getattr(self.request_ctx, "session", None) or getattr(self.request_ctx, "thread", None), place)

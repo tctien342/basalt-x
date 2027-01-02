@@ -111,6 +111,7 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "search_knowledge": return [`Searching the knowledge sources for “${query}”`, "search the knowledge sources", `Searched the knowledge sources for “${query}”, found ${count(r.passages, "passage")}`]
     case "set_alias_knowledge": return ["Waiting to change what an alias looks things up in", `change what ${String(a.alias ?? "")} looks things up in`, `Changed what ${String(a.alias ?? "")} looks things up in`]
     case "check_knowledge_source": return ["Asking for a check", `check ${id}`, `Asked to read ${String(r.name ?? id)} again`]
+    case "todo_write": return ["Writing the list of steps", "write the list of steps", `List of steps: ${String(r.list ?? "")}`]
     case "ask_user": return ["Asking you", "ask you", r.skipped ? "Asked you, no answer" : `Asked you ${count(a.questions, "question")}`]
     case "ask_advisor": return ["Asking the advisor", "ask the advisor", `The advisor says: ${r.verdict === "go" ? "start as it is" : r.verdict === "stop" ? "do not start this" : "change something first"}`]
     case "find_library": return ["Looking for a library", "look for the library", r.links ? `Found the documentation of ${String(r.name)}` : `Found ${count(r.libraries, "library", "libraries")} for “${String(a.name ?? "")}”`]

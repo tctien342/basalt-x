@@ -6,7 +6,7 @@ import { url } from "@/api/endpoints"
 import { toast } from "@/components/ui/toast"
 import { getChat, setChat, type ChatV1 } from "@/lib/storage"
 import { chatStatus, orbState, type OrbState, type Status } from "./status"
-import { createChat, kept, type Kept, type State } from "./store"
+import { answerOf, createChat, kept, type Kept, type State } from "./store"
 import { http, isObj, openNote } from "./tools"
 
 export type Chat = ReturnType<typeof createChat>
@@ -248,11 +248,11 @@ export function createThreads() {
     const mine = here()
     if (!mine.chat.get().work) mine.chat.setWork(true)       // it asks for work on the page
     await mine.chat.send(text, [])
-    const { messages, notice } = mine.chat.get(), last = messages.at(-1)
+    const { messages, notice } = mine.chat.get()
     seen(mine)
     report()
     list()
-    return { said: last?.role === "assistant" ? last.content : "", failed: notice?.text ?? "" }
+    return { said: answerOf(messages)?.content ?? "", failed: notice?.text ?? "" }
   }
   /** The question of the open chat that stands at `at` anew, with another text: it goes on as a chat of its own from there, and this one stays as it is. */
   async function fork(at: number, was: string, text: string) {

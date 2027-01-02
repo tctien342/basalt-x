@@ -66,7 +66,7 @@ export function ToolsSection({ tools, own, set, calls = TOOL_CALLS, setCalls, ch
         </ul>
       )}
       <div className="mt-4 max-w-sm">
-        <Field label="Most tool calls in one reply" hint="Then it has to answer. The count starts again after each tool the client runs.">
+        <Field label="Most tool calls in one reply" hint="Then it has to answer. The count starts again after each tool the client runs. In the web chat only another number than the default counts, and each chat can set its own.">
           {(c) => <Select {...c} className="w-full" value={String(calls)} onChange={(n) => setCalls(Number(n))} options={[...new Set([...CALLS, calls])].sort((a, b) => a - b).map((n) => ({ value: String(n), title: n === TOOL_CALLS ? `${n} (default)` : String(n) }))} />}
         </Field>
       </div>

@@ -136,6 +136,12 @@ class Chats:
             db.execute("INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?, ?, ?)", (ident, spec["title"].strip()[:TITLE_MAX], rev, row[1] if row else now, now, len(messages), doc))
         return {"id": ident, "rev": rev, "updated": now}
 
+    def main(self, ident: str) -> str | None:
+        """The conversation that this one is a fork of."""
+        with self.lock, self._db() as db:
+            row = db.execute("SELECT main FROM forks WHERE id = ?", (ident,)).fetchone()
+        return row[0] if row else None
+
     def forks(self, ident: str) -> tuple[list[str], list[str]]:
         """Its forks; and when it is a fork itself, the main conversation with the other ones."""
         with self.lock, self._db() as db:

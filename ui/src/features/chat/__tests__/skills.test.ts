@@ -6,8 +6,9 @@ import { cleanup, renderHook } from "@testing-library/react"
 import { useOpenPage } from "@/features/script/open"
 import { phase } from "@/features/thinking/domain"
 import { Given, give, HEAD, loaded, SKILLS, skillsOf, skillText } from "../skills"
+import { REPEAT } from "../todo"
 import { chatStatus } from "../status"
-import { createChat, MAX_ROUNDS, SYSTEM, type Message } from "../store"
+import { createChat, SYSTEM, type Message } from "../store"
 import { TOOLS, WRITES } from "../tools"
 import { strangers } from "../web"
 
@@ -154,17 +155,17 @@ test("an old conversation without its skills: the first call gets the text", asy
   expect([posted(), chat.get().messages.findLast((m) => m.role === "tool")!.meta]).toEqual([[], { skills: ["notes"] }])
 })
 
-test("a load uses up no round; loading what is there does", async () => {
+test("a load is no call that repeats; loading what is there is", async () => {
   engine([tools(["load_skill", { names: ["notes"] }]), tools(["note_read", { id: "a#1" }])], () => json({}, 404))
   const chat = createChat()
   await chat.send("x")
-  expect([llm().length, chat.get().notice!.text]).toEqual([MAX_ROUNDS + 1, `Stopped after ${MAX_ROUNDS} rounds of tool calls. Send a message to go on.`])
+  expect([llm().length, chat.get().notice!.text]).toEqual([1 + REPEAT.end, `Stopped: the same call came ${REPEAT.end} times in a row, each time with the same result.`])
   seen = []
   engine([tools(["load_skill", { names: ["notes"] }])])
   const loop = createChat()
   loop.newChat()
   await loop.send("x")
-  expect(llm().length).toBe(MAX_ROUNDS + 1)
+  expect(llm().length).toBe(1 + REPEAT.end)
 })
 
 test("what is open on the page brings its skill with the first question, not with the next", async () => {

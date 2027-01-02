@@ -36,7 +36,7 @@ import regex
 
 MAX_BODY = 98304            # characters of one call's body; a longer call is answered with an error
 MAX_CALL_TOKENS = 2048     # tokens of one call as the model writes it; past this (or into the answer's reserve) it is dropped
-MAX_BATCHES = 16            # batches per reply (python debug loops) unless the alias says otherwise (its `defaults.max_tool_calls`); later ones are answered with an error
+MAX_BATCHES = 16            # batches per reply (python debug loops) unless the alias says otherwise (its `defaults.max_tool_calls`); none for the console's chat (Service.run); later ones are answered with an error
 MOST_BATCHES = 256          # what an alias may ask for
 MAX_ITEMS = 8
 MOST_SAID = 640             # characters of what is said of a batch that cannot be read: it shows the place

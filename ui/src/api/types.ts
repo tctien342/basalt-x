@@ -238,6 +238,8 @@ export interface ModelEntry {
   working_folder?: boolean
   /** It does so for a request with `working_folder: true`, whatever the alias says. */
   working_folder_on_request?: boolean
+  /** The most calls of the server's own tools in one reply, when its alias has a number for it. */
+  max_tool_calls?: number
   [key: string]: unknown
 }
 
@@ -463,17 +465,17 @@ export interface MonitorRequestRecord {
 }
 
 /** A private batch: tools that the engine ran inside the thinking. `at_s` after the request began; `ms` null while it runs; `from`, `to`: where its text stands in the thinking. */
-export interface PrivateCall { tool: string; args: string; ok?: boolean; result?: string; cut?: number }
+export interface PrivateCall { tool: string; args: string; ok?: boolean; result?: string; cut?: number; /** No call: the reply waited here for the end of this job, which an earlier call began. */ job?: string }
 /** What the server did with the old part of a conversation for this reply (an alias with context size Infinity); tokens before and after. */
 export interface ContextFold { state: "plan" | "folding" | "ready" | "swapped" | "sync"; before?: number | null; after?: number | null; nodes?: number; levels?: number }
 /** Where the loop guard stepped in, for the console's chat: it closed the thinking there, ended the reply, or took back the last call, of which only parts had come. */
-export type LoopGuarded = "thinking" | "answer" | "call"
+export type LoopGuarded = "thinking" | "answer" | "repeat" | "call"
 export interface ContextLoad { pins: number; facts: number; flow: number; tail: number; out: number; total: number }
 /** A piece of older work: messages `lo` to `hi`, folded so many times. */
 export interface ContextNode { id: string | number; level: number; status: "verified" | "claimed" | "failed" | "open" | "paused"; title: string; tokens: number; lo: number; hi: number }
 /** GET /v1/context/<conversation>. */
 export interface ContextView { budget: ContextLoad; used: ContextLoad; nodes: ContextNode[]; archived: number }
-export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[]; /** No tool: here the user said this while the reply ran (features/chat/steer.ts). Only the chat has it. */ user?: string[] }
+export interface PrivateStep { at_s: number; ms: number | null; from: number | null; to: number | null; calls: PrivateCall[]; /** Behind its results the page's reminder stands (features/chat/todo.ts). Only the chat has it. */ reminded?: true; /** No tool: here the user said this while the reply ran (features/chat/steer.ts). Only the chat has it. */ user?: string[] }
 
 /** The client that sent a request (serve/clients.py): what its headers or its text say. `kind`: harness, web, sdk, console (this page), own (the server itself) or unknown. */
 export interface Who { id: string; name: string; kind: string; version?: string; /** In a list's `whos`: it is no known client and stands with the others of that kind. */ other?: boolean; /** It said only its library: "words", known by a request that only this client writes, or "hand", named by the owner. */ how?: "words" | "hand" }

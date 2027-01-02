@@ -7,6 +7,7 @@ import { renderHook } from "@testing-library/react"
 import { useOpenPage } from "@/features/script/open"
 import { chatStatus, orbState } from "../status"
 import { HEAD, skillText } from "../skills"
+import { TODO } from "../todo"
 import { createChat as plain, tidy, type Message } from "../store"
 import { changedSomething, toolLine } from "../words"
 import { createChat } from "./ready"
@@ -50,7 +51,7 @@ test("a tool turn: request shape, the served model, the result back to the engin
   await chat.send("how is it?")
   const first = llm()[0].body
   expect([first.model, first.reasoning_effort, first.temperature, first.tool_choice, llm()[0].auth]).toEqual(["q-base", "max", 0.7, "auto", "Bearer sekret"])
-  expect(first.tools.map((t: any) => t.function.name)).toEqual(HEAD.map((t) => t.function.name))
+  expect(first.tools.map((t: any) => t.function.name)).toEqual([...HEAD, TODO].map((t) => t.function.name))
   expect(llm()[1].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"])
   expect(llm()[1].body.messages.some((m: any) => "meta" in m)).toBe(false)
   expect(answered().status).toBe("ok")
@@ -157,13 +158,13 @@ test("aliases: create validates first, delete waits for the user, test_alias is 
   expect(answered()).toEqual({ alias: "pol", text: "yo", finish_reason: "stop" })
 })
 
-test("twelve rounds at most, every call answered", async () => {
+test("no limit of rounds, and every call is answered", async () => {
   let n = 0
-  engine([() => tool("list_adapters", {}, `c${n++}`)])
+  engine([...Array.from({ length: 12 }, () => () => tool("list_adapters", { n }, `c${n++}`)), () => text("done")])
   const chat = createChat()
   await chat.send("loop")
-  expect([llm().length, chat.get().messages.filter((m) => m.role === "tool").length]).toEqual([12, 12])
-  expect(chat.get().notice!.text).toContain("Stopped after 12 rounds")
+  expect([llm().length, chat.get().messages.filter((m) => m.role === "tool").length]).toEqual([13, 12])
+  expect(chat.get().notice).toBeNull()
 })
 
 test("streaming leaves the finished messages alone; Stop keeps what arrived and is not a failure", async () => {

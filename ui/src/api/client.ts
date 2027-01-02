@@ -344,7 +344,7 @@ export interface Api {
     /** Tried before it is kept; {endpoint: null} forgets it. */
     setStorage(body: Record<string, unknown>): Promise<unknown>
     testStorage(): Promise<unknown>
-    /** The bytes of a file in the storage, by the link a reply has; of no other address. */
+    /** The bytes of a file in the storage, by the link a reply has, or in the sandbox folder of a chat (`linkTo`, features/chat/folder.ts); of no other address. */
     storedFile(link: string, signal?: AbortSignal): Promise<Response>
     /** A page of a stored PDF as a picture (a data: address), from 1. */
     storedPage(link: string, page: number, signal?: AbortSignal): Promise<{ pages: number; image: string }>
@@ -353,6 +353,14 @@ export interface Api {
     /** Runs code that need not be saved; an abort ends the run too. */
     try(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
     runs(query?: { name?: string; limit?: number }): Promise<unknown>
+  }
+
+  /** The sandbox folder of a chat (serve/api/folder.py); the shapes are in features/chat/folder.ts. Its files are read by `tools.storedFile` and its like. */
+  folder: {
+    state(chat: string, model: string): Promise<unknown>
+    list(chat: string, path: string): Promise<unknown>
+    /** Nothing is written over: a name that is taken gets a number. */
+    upload(chat: string, path: string, file: File): Promise<{ path: string; name: string; size: number }>
   }
 
   /** The Chat templates view of Prompting; the shapes are in features/templates/domain.ts. */
@@ -563,6 +571,12 @@ export function createApi(options: ApiClientOptions = {}): Api {
     }
     if (!response.ok) throw new ApiError(response.status, errorMessage(data, response.status), data)
     return data as T
+  }
+
+  /** The request for a stored file: it lies in the storage, or in the folder of a chat. */
+  const stored = (as: "file" | "page" | "text", link: string, more: object, signal?: AbortSignal): [string, Init] => {
+    const [, chat, path] = /^folder:([^:]+):(.*)$/s.exec(link) ?? []
+    return [chat ? url.folder.of(chat, as) : url.tools.stored(as), { method: "POST", body: { ...(chat ? { path } : { link }), ...more }, signal }]
   }
 
   async function events(path: string, signal?: AbortSignal): Promise<ChatStream> {
@@ -778,16 +792,22 @@ export function createApi(options: ApiClientOptions = {}): Api {
       storage: () => get(url.tools.storage()),
       setStorage: (body) => post(url.tools.storage(), body),
       storedFile: async (link, signal) => {
-        const response = await send(url.tools.stored("file"), { method: "POST", body: { link }, signal })
+        const response = await send(...stored("file", link, {}, signal))
         if (!response.ok) throw new ApiError(response.status, errorMessage(await response.json().catch(() => null), response.status))
         return response
       },
-      storedPage: (link, page, signal) => request(url.tools.stored("page"), { method: "POST", body: { link, page }, signal }),
-      storedText: (link, signal) => request(url.tools.stored("text"), { method: "POST", body: { link }, signal }),
+      storedPage: (link, page, signal) => request(...stored("page", link, { page }, signal)),
+      storedText: (link, signal) => request(...stored("text", link, {}, signal)),
       testStorage: () => post(url.tools.testStorage(), {}),
       dropEnv: (name) => request(url.tools.env(), { method: "DELETE", body: { name } }),
       try: (body, signal) => request(url.tools.try(), { method: "POST", body, signal }),
       runs: (query) => get(url.tools.runs(query)),
+    },
+
+    folder: {
+      state: (chat, model) => get(url.folder.state(chat, model)),
+      list: (chat, path) => get(url.folder.list(chat, path)),
+      upload: (chat, path, file) => request(url.folder.upload(chat, path, file.name), { method: "POST", file }),
     },
 
     thinking: {

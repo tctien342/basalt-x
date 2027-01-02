@@ -9,6 +9,8 @@ import { duration, gib, int } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { Sketch } from "@/scene/sketch-view"
 import type { Phase } from "./status"
+import { useFolder } from "./folder"
+import { Sandbox, Todos, Trace } from "./panels"
 import { useChat } from "./threads"
 import { spent } from "./way"
 
@@ -24,17 +26,39 @@ const Bar = ({ part, className }: { part: number; className: string }) => (
   <div aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-raised"><div className={cn("h-full origin-left rounded-full", className)} style={{ transform: `scaleX(${Math.min(1, part)})` }} /></div>
 )
 
-/** The way of the reply through its parts, with the time each took. `strip`: in one row over the message field. */
-export function Way({ strip = false }: { strip?: boolean }) {
+/** In one bar two parts that stand side by side need colours of their own. */
+const SHARE: Partial<Record<Phase, string>> = { tool: "bg-fg-3" }
+
+/** The reply as one bar, each part as long as it took. It moves once a second and by itself, without a transition. */
+export function WayBar() {
+  const way = useChat((s) => s.way), at = way?.at, now = useNow(at ? 1 : 3600) * 1000
+  if (!way) return null
+  const parts = PARTS.map((p) => ({ ...p, on: at === p.phase, s: spent(way, p.phase, now), color: SHARE[p.phase] ?? p.bar })).filter((p) => p.s > 0 || p.on)
+  return (
+    <>
+      <div aria-hidden="true" className="flex h-2 gap-0.5 overflow-hidden rounded-full bg-raised">{parts.map((p) => <i key={p.phase} data-part={p.phase} className={cn("min-w-1.5", p.color)} style={{ flex: `${Math.max(p.s, 0.01)} 1 0` }} />)}</div>
+      <ol aria-label="Way of the reply" className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+        {parts.map((p) => (
+          <li key={p.phase} aria-current={p.on ? "step" : undefined} className="flex min-w-0 items-baseline gap-2">
+            <i aria-hidden="true" className={cn("size-2 shrink-0 self-center rounded-full", p.color)} /><span className={cn(p.on ? cn("font-medium", p.text) : "text-fg-2")}>{p.on ? p.now : p.name}</span><span className="num ml-auto whitespace-nowrap text-fg-3">{duration(p.s)}</span>
+          </li>
+        ))}
+      </ol>
+    </>
+  )
+}
+
+/** The way of the reply through its parts, with the time each took, in one row over the message field of a narrow window. */
+export function Way() {
   const way = useChat((s) => s.way), at = way?.at, now = useNow(at ? 1 : 3600) * 1000      // no part runs: nothing to move
   if (!way) return null
   return (
-    <ol aria-label="Way of the reply" className={cn("grid", strip ? "grid-cols-4 gap-x-1.5" : "gap-y-3")}>
+    <ol aria-label="Way of the reply" className="grid grid-cols-4 gap-x-1.5">
       {PARTS.map((p) => {
         const on = at === p.phase, s = spent(way, p.phase, now), was = s > 0
         return (
-          <li key={p.phase} aria-current={on ? "step" : undefined} className={cn("min-w-0", !strip && "grid gap-1.5")}>
-            <p className={cn("flex justify-between gap-x-2 text-sm", strip ? "mb-1.5 flex-col" : "items-baseline")}>
+          <li key={p.phase} aria-current={on ? "step" : undefined} className="min-w-0">
+            <p className="mb-1.5 flex flex-col justify-between gap-x-2 text-sm">
               <span className={cn("font-medium", on ? p.text : was ? "text-fg-2" : "text-fg-3")}>{was && !on ? p.name : p.now}</span>
               <span className="num min-h-5 text-fg-3">{was || on ? duration(s) : ""}</span>
             </p>
@@ -46,20 +70,21 @@ export function Way({ strip = false }: { strip?: boolean }) {
   )
 }
 
-const LOAD = ["bg-gpu0", "bg-gpu1"]
-
 /** Beside the conversation on a wide window. */
 export function Side() {
-  const engine = useEngine(), { frame, status } = engine, way = useChat((s) => s.way), busy = useChat((s) => s.busy)
+  const engine = useEngine(), { frame, status } = engine, way = useChat((s) => s.way), busy = useChat((s) => s.busy), { folder, jobs, refresh } = useFolder()
   if (!frame) return null
   const [writes, reads] = readings(frame), hw = frame.hardware, d = status !== "offline" && status !== "locked" ? doing(frame) : engineState(engine)
   const loads = [
-    ...(hw?.gpus ?? []).map((g, i) => ({ name: `Card ${g.index ?? i}`, load: g.util ?? 0, note: `${gib(g.mem_used ?? 0)} of ${gib(g.mem_total ?? 0)} GiB`, color: LOAD[i % 2] })),
-    { name: "CPU", load: hw?.cpu ?? 0, note: `${gib(hw?.ram_used ?? 0, 0)} of ${gib(hw?.ram_total ?? 0, 0)} GiB`, color: "bg-ram" },
+    ...(hw?.gpus ?? []).map((g, i) => ({ name: `Card ${g.index ?? i}`, load: g.util ?? 0, used: gib(g.mem_used ?? 0), of: gib(g.mem_total ?? 0) })),
+    { name: "CPU", load: hw?.cpu ?? 0, used: gib(hw?.ram_used ?? 0, 0), of: gib(hw?.ram_total ?? 0, 0) },
   ]
   return (
-    <aside aria-label="Engine now" className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto">
-      {way ? <Panel title={busy ? "This reply" : "Last reply"} className="shrink-0 animate-none!"><Way /></Panel> : null}
+    <aside aria-label="This chat and the engine" className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto">
+      <Todos />
+      {way ? <Panel title={busy ? "This reply" : "Last reply"} className="shrink-0 animate-none!"><WayBar /></Panel> : null}
+      <Trace jobs={jobs} />
+      <Sandbox folder={folder} refresh={refresh} />
       <Panel title="Engine" className="shrink-0" actions={<Status tone={d.tone} live={d.busy} className="text-sm">{d.word}</Status>}>
         <Sketch className="-mx-4 mb-1 block h-38 w-[calc(100%+2rem)]" />
         <p className="num mb-4 min-h-5 text-sm text-pretty text-fg-3">{d.detail}</p>
@@ -71,11 +96,12 @@ export function Side() {
             </div>
           ))}
         </dl>
-        <ul className="mt-4 grid gap-3">
+        <ul className="mt-4 flex justify-between gap-x-2">
           {loads.map((l) => (
-            <li key={l.name}>
-              <p className="flex items-baseline gap-2 text-sm"><span className="font-medium">{l.name}</span><span className="num text-fg-3">{l.note}</span><span className="num ml-auto">{int(l.load)}%<span className="sr-only"> load</span></span></p>
-              <div className="mt-1.5"><Bar part={l.load / 100} className={l.color} /></div>
+            <li key={l.name} className="min-w-0">
+              <p className="text-sm text-fg-2">{l.name}</p>
+              <p className="num font-medium">{int(l.load)}%<span className="sr-only"> load</span></p>
+              <p className="num text-xs whitespace-nowrap text-fg-3">{l.used}/{l.of} GiB<span className="sr-only"> of memory used</span></p>
             </li>
           ))}
         </ul>
