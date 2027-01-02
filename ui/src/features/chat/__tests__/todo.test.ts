@@ -149,7 +149,7 @@ test("only the list was behind: it is written, and no second answer comes", asyn
 })
 
 test("waiting, unsure, busy, broken or switched off: the chat is left alone", async () => {
-  const cases: Verdict[] = [[1, 0, 0], [0.05, 0.5, 0.45], [0.15, 0, 0.85], () => json({ error: "busy" }, 503), () => json({}), () => Promise.reject(new TypeError("network"))]
+  const cases: Verdict[] = [[1, 0, 0], [0.3, 0.4, 0.3], [0.25, 0, 0.75], () => json({ error: "busy" }, 503), () => json({}), () => Promise.reject(new TypeError("network"))]
   for (const v of cases) {
     bodies = []
     engine([calls(todo("in_progress")), text("Which one do you want?"), text("never")], v)
@@ -161,9 +161,10 @@ test("waiting, unsure, busy, broken or switched off: the chat is left alone", as
   engine([calls(todo("in_progress")), text("x")])
   localStorage.clear()
   const off = createChat()
+  off.setGoOn(false)
   await off.send("go")
   expect(asked.length).toBe(0)
-  expect(endOf({ answers: { end: { probabilities: { waits: 0.05, forgot: 0.1, unfinished: 0.85 } } } })).toBe("unfinished")
+  expect(endOf({ answers: { end: { probabilities: { waits: 0.05, forgot: 0.1, unfinished: 0.85 } } } }, { sure: 0.8, waits: 0.1 })).toBe("unfinished")
   expect([endOf(null), endOf({ answers: {} })]).toEqual([null, null])
 })
 
