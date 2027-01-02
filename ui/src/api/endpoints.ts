@@ -76,7 +76,7 @@ export const url = {
   },
 
   lora: {
-    list: () => "/v1/lora",
+    list: (model?: string) => withQuery("/v1/lora", { model }),
     check: () => "/v1/lora/check",
     add: () => "/v1/lora/add",
     /** POST per adapter op: `/v1/lora/<id>/(update|load|unload|set|remove)` (serve/api/lora.py ADAPTER). */
@@ -88,6 +88,8 @@ export const url = {
     /** POST to create (no name) or update: `/v1/lora/aliases[/<name>]`. */
     alias: (name?: string) => (name === undefined ? "/v1/lora/aliases" : `/v1/lora/aliases/${encodeURIComponent(name)}`),
     aliasDelete: (name: string) => `/v1/lora/aliases/${encodeURIComponent(name)}/delete`,
+    /** POST {model}: an alias of that model is served by the one in use too, or no longer. */
+    aliasActive: (name: string, on: boolean) => `/v1/lora/aliases/${encodeURIComponent(name)}/${on ? "activate" : "deactivate"}`,
     /** POST {id?}: the base model writes about texts from model cards. */
     describe: () => "/v1/lora/describe",
     /** GET the "Auto generate" job; POST {description} starts one. */

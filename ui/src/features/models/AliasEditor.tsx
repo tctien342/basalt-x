@@ -37,9 +37,10 @@ import { ChatTemplate } from "./ChatTemplate"
 import { Closeness } from "./Closeness"
 import { contextOf, ownContext, sizeName, withContext } from "./context"
 import { ContextSize } from "./ContextSize"
+import { Shut, WhichModels } from "./OtherModels"
 import {
-  aliasLooks, changedSections, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, LOOP_GUARD, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
-  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, withDraft, type Adapter, type AliasesData, type AliasRow, type Draft, type LoopGuardMode, type MissedQ2, type Prior, type Section, type Skill,
+  aliasLooks, awayData, changedSections, engineSettings, findAlias, inWords, modelTitle, modeRow, copyOf, defaultStrengths, draftBody, draftOf, draftWith, errorText, inUse, localChecks, LOOP_GUARD, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MODEL_DEFAULTS, TOOL_CALLS, protectedSentence,
+  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, withDraft, type Adapter, type AliasesData, type AliasRow, type AdaptersData, type Draft, type OtherModel, type LoopGuardMode, type MissedQ2, type Prior, type Section, type Skill,
 } from "./domain"
 import { AdaptiveK, ExpertMode, ExpertPrior, LayerRuns, MissedExperts, PromptMode, countRange, expertCount, modeFigure } from "./ExpertMode"
 import { PromptBlocks } from "./PromptBlocks"
@@ -69,22 +70,26 @@ const heading = (name: string) => <span className="flex items-center gap-3"><Cop
 
 export function AliasEditor({ name, data, adapters, skills, tools: all, onSaved, canGenerate }: EditorProps) {
   const isNew = name === "new", [params] = useSearchParams(), location = useLocation(), tools = all && all.filter((t) => !isByKnowledge(t))
-  const polled = data.aliases.find((a) => a.name === name)
+  // The model it belongs to stays the one it was when the page was opened, also when another model is started meanwhile: what is saved goes there.
+  const [home] = useState(() => { const asked = params.get("model") ?? undefined, at = isNew ? {} : findAlias(data, name, asked); return at.row?.home ?? at.away?.id ?? asked ?? data.model?.id })
+  const { row: polled, away } = findAlias(data, name, home)
+  const theirs = usePoll(`models-adapters ${away?.id ?? ""}`, async () => (await api.lora.list(away!.id)) as unknown as AdaptersData, { intervalMs: 30_000, active: !!away }).data?.adapters
   // What a save answered, until the next poll has it too.
   const [just, setJust] = useState<{ row: AliasRow; before: string } | null>(null), stamp = JSON.stringify(polled)
   const row = (just && just.before === stamp ? just.row : polled) ?? (location.state as { row?: AliasRow } | null)?.row
   if (isNew) {
     const from = data.aliases.find((a) => a.name === params.get("from")), adapter = params.get("adapter")
-    return <Form key={`new ${from?.name} ${adapter}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : adapter ? draftWith(adapter, data, adapters) : draftOf()} isNew canGenerate={canGenerate} data={data} adapters={adapters} skills={skills} tools={tools} onSaved={onSaved} />
+    return <Form key={`new ${from?.name} ${adapter}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : adapter ? draftWith(adapter, data, adapters) : draftOf()} isNew canGenerate={canGenerate} data={data} home={home} adapters={adapters} skills={skills} tools={tools} onSaved={onSaved} />
   }
   if (!row) {
     return <Page title={name} note={toList}><Panel><Empty title="There is no alias with this name" action={<Link to="/models" className="underline underline-offset-3">Back to the list</Link>}><OrTheList />It may have been deleted or renamed.</Empty></Panel></Page>
   }
-  if (row.protected) return <ReadOnly row={row} data={data} tools={tools} />
-  return <Form key={name} row={row} saved={draftOf(row)} data={data} adapters={adapters} skills={skills} tools={tools} onSaved={(saved) => { if (saved) setJust({ row: saved, before: stamp }); onSaved() }} />
+  const seen = away ? awayData(data, away) : data, models = <WhichModels row={row} home={home} away={!!away} data={data} onChange={onSaved} />
+  if (row.protected) return <ReadOnly row={row} data={seen} away={away} models={models} tools={tools} />
+  return <Form key={name} row={row} saved={draftOf(row)} data={seen} home={home} away={away} models={models} adapters={away ? theirs : adapters} skills={skills} tools={tools} onSaved={(saved) => { if (saved) setJust({ row: saved, before: stamp }); onSaved() }} />
 }
 
-const tryDisabled = (row: AliasRow) => (row.served ? undefined : `The engine does not serve this alias (${row.status}), so it cannot be tried.`)
+const tryDisabled = (row: AliasRow, away?: OtherModel) => (away ? `It can be tried while ${away.title} is in use${row.protected ? "" : ", or once it is active for this model"}.` : row.served ? undefined : `The engine does not serve this alias (${row.status}), so it cannot be tried.`)
 
 /** The two columns: settings, and the test beside them. */
 function Columns({ children, side }: { children: ReactNode; side: ReactNode }) {
@@ -97,7 +102,7 @@ function Columns({ children, side }: { children: ReactNode; side: ReactNode }) {
 }
 const toTry = <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Try it</Button>
 
-function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tools?: Tool[] | null }) {
+function ReadOnly({ row, data, away, models, tools }: { row: AliasRow; data: AliasesData; away?: OtherModel; models: ReactNode; tools?: Tool[] | null }) {
   const lead = row.defaults?.thinking_template as string | string[] | undefined, own = settingsOf(row.defaults ?? {}, []), facts: [string, ReactNode][] = [
     ["Display name", row.display], ["Purpose", row.purpose], ["About", row.about],
     ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => { const w = shownWeight(row, id); return <Badge key={id}>{id}{w !== undefined ? ` ×${weightText(w)}` : ""}</Badge> })}</span> : "None: the base model"],
@@ -117,16 +122,17 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Also served as", row.looped ? <><code className="font-mono text-sm">{row.name}:looped</code>{typeof row.looped === "number" ? `, ${row.looped} passes` : ""}</> : ""],
   ]
   return (
-    <Page mark={<Avatar look={lookOf(aliasLooks(data), row.name)} size={32} />} title={row.name} note={heading(row.name)} actions={<>{toTry}<Link to={`/models/aliases/new?from=${encodeURIComponent(row.name)}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 font-medium hover:bg-hover"><IconCopyPlus className="size-4" />Duplicate</Link></>}>
-      <Columns side={<><TryIt key={row.name} name={row.name} base={data.base} disabled={tryDisabled(row)} />{row.served ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} /> : null}</>}>
+    <Page mark={<Avatar look={lookOf(aliasLooks(data), row.name)} size={32} />} title={row.name} note={heading(row.name)} actions={<>{toTry}{away ? null : <Link to={`/models/aliases/new?from=${encodeURIComponent(row.name)}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 font-medium hover:bg-hover"><IconCopyPlus className="size-4" />Duplicate</Link>}</>}>
+      <Columns side={<><TryIt key={row.name} name={row.name} base={data.base} disabled={tryDisabled(row, away)} />{row.served && !away ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} /> : null}</>}>
+        <div className="grid gap-4">{models}
         <Panel title="Settings" note="Read only">
-          <p className="mb-3 text-pretty text-fg-2">{protectedSentence(row.protected!)} Duplicate it to make your own version.</p>
+          <p className="mb-3 text-pretty text-fg-2">{protectedSentence(row.protected!)}{away ? "" : " Duplicate it to make your own version."}</p>
           <dl className="divide-y divide-line border-t border-line">
             {facts.filter(([, v]) => v).map(([k, v]) => (
               <div key={k} className="grid gap-x-4 gap-y-0.5 py-2.5 sm:grid-cols-[9rem_minmax(0,1fr)]"><dt className="text-fg-3">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>
             ))}
           </dl>
-        </Panel>
+        </Panel></div>
       </Columns>
     </Page>
   )
@@ -137,14 +143,14 @@ type PartId = Exclude<Section, "other">
 interface Check { key: string; errors: string[]; warnings: string[]; packed?: [string, number]; cap?: number }
 
 /** The server's opinion of the draft, asked 300 ms after the last change. */
-function useValidation(body: ReturnType<typeof draftBody>, isNew: boolean): Check | null {
+function useValidation(body: ReturnType<typeof draftBody>, isNew: boolean, model: string | undefined): Check | null {
   const key = JSON.stringify(body)
   const [check, setCheck] = useState<Check | null>(null)
   useEffect(() => {
     let gone = false
     const timer = setTimeout(async () => {
       try {
-        const got = (await api.lora.validate({ ...JSON.parse(key), creating: isNew })) as { errors?: string[]; warnings?: string[]; packed_rank?: Record<string, number>; r_cap?: number }
+        const got = (await api.lora.validate({ ...JSON.parse(key), creating: isNew, model })) as { errors?: string[]; warnings?: string[]; packed_rank?: Record<string, number>; r_cap?: number }
         const packed = Object.entries(got.packed_rank ?? {}).sort((a, b) => b[1] - a[1])[0]
         if (!gone) setCheck({ key, errors: got.errors ?? [], warnings: got.warnings ?? [], packed, cap: got.r_cap })
       } catch (e) {
@@ -152,7 +158,7 @@ function useValidation(body: ReturnType<typeof draftBody>, isNew: boolean): Chec
       }
     }, 300)
     return () => { gone = true; clearTimeout(timer) }
-  }, [key, isNew])
+  }, [key, isNew, model])
   return check
 }
 
@@ -162,18 +168,19 @@ function Messages({ errors, warnings, section }: { errors: string[]; warnings: s
   return <ul role="status" className="arrive mt-3 flex flex-col gap-1 text-sm">{list.map(([m, color]) => <li key={m} className={cn("[overflow-wrap:anywhere]", color)}>{m.charAt(0).toUpperCase() + m.slice(1)}</li>)}</ul>
 }
 
-function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, skills, tools, onSaved }: {
-  row?: AliasRow; saved: Draft; isNew?: boolean; canGenerate?: boolean; data: AliasesData; adapters: Adapter[] | undefined; skills: Skill[] | undefined; tools?: Tool[] | null; onSaved(row?: AliasRow): void
+function Form({ row, saved, isNew = false, canGenerate = false, data, home, away, models, adapters, skills, tools, onSaved }: {
+  row?: AliasRow; saved: Draft; isNew?: boolean; canGenerate?: boolean; data: AliasesData; /** The model it belongs to. */ home: string | undefined; /** The same when it is not in use: what depends on its engine is then shut. */ away?: OtherModel; /** The panel that says which models it is of. */ models?: ReactNode; adapters: Adapter[] | undefined; skills: Skill[] | undefined; tools?: Tool[] | null; onSaved(row?: AliasRow): void
 }) {
   const navigate = useNavigate()
-  const defaults = defaultStrengths(adapters)
-  const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, typed = !!edited && !sameDraft(edited, saved, defaults)
+  // a strength that is the adapter's default is not sent; for several models it is, as the adapter may have another default there
+  const defaults = defaultStrengths(adapters), implied = row?.models ? {} : defaults
+  const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, typed = !!edited && !sameDraft(edited, saved, implied)
   // the packs of an alias are kept by the engine, not in the alias: they are saved after it
   const [packs, setPacks] = useState<PackEdits>({}), dirty = typed || Object.keys(packs).length > 0
   const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
   const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [noAuto, setNoAuto] = useState(false), [generate, setGenerate] = useState(false)
   // What it said of an earlier draft is not said of this one.
-  const last = useValidation(draftBody(draft, defaults), isNew), check = last?.key === JSON.stringify(draftBody(draft, defaults)) ? last : null, local = localChecks(draft, isNew)
+  const last = useValidation(draftBody(draft, implied), isNew, home), check = last?.key === JSON.stringify(draftBody(draft, implied)) ? last : null, local = localChecks(draft, isNew)
   // A new form says nothing about its empty name until the person has been at it.
   const unnamed = isNew && !draft.name.trim()
   const errors = [...local, ...(check?.errors ?? []).filter((m) => !(m.startsWith("name") && (unnamed || local.length)))], warnings = check?.warnings ?? []
@@ -190,6 +197,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   /** Why not, or "". The changes are made to the packs it has at that moment. */
   const savePacks = async (alias: string): Promise<string> => {
     if (!Object.keys(packs).length) return ""
+    if (away) return `they can be changed while ${away.title} is in use`
     try { await api.packs.setAlias(alias, withEdits((await api.packs.list()) as PacksData, alias, packs)); setPacks({}); return "" } catch (x) { return errorText(x) }
   }
   const canSave = !busy && !unnamed && errors.length === 0 && (isNew || dirty)
@@ -198,8 +206,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     if (!canSave) return
     setBusy(true); setDone(false); setFailed("")
     try {
-      const body = draftBody(draft, defaults)
-      const got = isNew ? await api.lora.createAlias(body) : typed ? await api.lora.updateAlias(row!.name, body) : {}
+      const body = draftBody(draft, implied)
+      const got = isNew ? await api.lora.createAlias({ ...body, model: home }) : typed ? await api.lora.updateAlias(row!.name, { ...body, model: home }) : {}
       const next = got.alias as AliasRow | undefined, refused = await savePacks(body.name)
       if (refused) toast(`The packs of ${body.name} are not saved: ${refused}`, { tone: "err" })
       else toast(isNew ? `Created ${body.name}` : `Saved ${body.name}`)
@@ -219,7 +227,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const measured = (what: Optimisation | "") => (what ? <p className="text-sm text-pretty text-fg-3">{measuredLine(what, pack)}</p> : null)
   const makeLive = async () => {
     try {
-      const got = await api.lora.updateAlias(row!.name, { status: "live" })
+      const got = await api.lora.updateAlias(row!.name, { status: "live", model: home })
       toast(`${row!.name} is live`)
       onSaved(got.alias as AliasRow | undefined)
       setEdited(null)
@@ -228,9 +236,14 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
     }
   }
   const [params] = useSearchParams(), knows = data.aliases.some((a) => a.knowledge !== undefined), [chosen, setPart] = useState<PartId>(params.get("part") === "knowledge" ? "knowledge" : "basics"), part = chosen === "knowledge" && !knows ? "basics" : chosen
-  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, defaults), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = expertCount(draft.defaults.adaptive_k), [fewest, most] = countRange(adaptiveK)
+  const changed = isNew ? new Set<Section>() : changedSections(draft, saved, implied), expert = String(draft.defaults.expert_mode ?? "full"), list = modeRow(data.expert_modes, expert), readsAll = draft.defaults.expert_reads === "full" && expert !== "full" && !expert.startsWith("auto-"), adaptiveK = expertCount(draft.defaults.adaptive_k), [fewest, most] = countRange(adaptiveK)
   const context = contextOf(draft.defaults), missed = String(draft.defaults.missed_q2 ?? "off") as MissedQ2, prior = String(draft.defaults.expert_prior ?? "off") as Prior, runs = Math.min(Number(draft.defaults.layer_runs ?? data.layer_runs ?? 1), data.layer_runs ?? 1)
   const count = (n: number) => (n ? int(n) : undefined)
+  // what the engine in use does not have of an alias of several models: it stays in the alias, and its control gives way to one line
+  const here = data.model?.title, lacks = new Set(away ? [] : row?.lacks), noLoop = !away && !!row?.models && !data.loop
+  const shut = away ? engineSettings(draft.defaults, draft.looped) : engineSettings(draft.defaults, noLoop && draft.looped, [...lacks].filter((k) => k !== "context"))
+  const keptFor = (what: string) => `Not on ${here}: it runs the alias without ${what}, which ${what === "this size" ? "stays" : "stay"} in the alias for ${inWords((row?.models ?? []).filter((m) => m !== data.model?.id).map((m) => modelTitle(data, m))) || "the other models"}.`
+  const others = (row?.models ?? []).filter((m) => m !== home).map((m) => modelTitle(data, m)), foreign = !!row && !away && !!data.model && home !== data.model.id
   // in the head and in the form: the saved one, or the one just picked
   const named = withDraft(data, draft), look = lookOf(looksOf(named), draft.name.trim())
   const parts = ([
@@ -252,14 +265,16 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
       {toTry}
       {isNew && canGenerate ? <Button onClick={() => setGenerate(true)}><IconSparkles />Auto generate</Button> : null}
       {row ? <>
-        <Button onClick={() => void navigate(`/models/aliases/new?from=${encodeURIComponent(row.name)}`)}><IconCopyPlus />Duplicate</Button>
-        <Button variant="danger" onClick={() => setRemove(true)}><IconTrash />Delete alias</Button>
+        {away ? null : <Button onClick={() => void navigate(`/models/aliases/new?from=${encodeURIComponent(row.name)}`)}><IconCopyPlus />Duplicate</Button>}
+        {/* it is deleted at its own model; the panel over the form turns it off here */}
+        {foreign ? null : <Button variant="danger" onClick={() => setRemove(true)}><IconTrash />Delete alias</Button>}
       </> : null}
     </>}>
       <Columns side={<><TryIt key={row?.name ?? "new"} name={row?.name ?? ""} base={data.base}
-        disabled={!row ? "Create the alias first, then try it here." : tryDisabled(row)} note={dirty ? "This talks to the saved alias. Save to try your changes." : undefined} />
-        {row?.served ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} skills={skills} /> : null}</>}>
+        disabled={!row ? "Create the alias first, then try it here." : tryDisabled(row, away)} note={dirty ? "This talks to the saved alias. Save to try your changes." : undefined} />
+        {row?.served && !away ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} skills={skills} /> : null}</>}>
         <form noValidate onSubmit={(e) => void save(e)} className="flex flex-col gap-4">
+          {models}
           {row?.generated ? (
             <Panel title="Auto generated" actions={row.status === "testing" ? <Button size="sm" disabled={dirty} title={dirty ? "Save or discard your changes first" : undefined} onClick={() => void makeLive()}>Make live</Button> : undefined}>
               <p className="text-pretty text-fg-2 [overflow-wrap:anywhere]">{row.generated.why}</p>
@@ -300,7 +315,9 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
 
           {part === "model" ? <Panel title="Model" note="How it thinks, and how fast">
             <div className="divide-y divide-line *:py-5 *:first:pt-0 *:last:pb-0">
-              {data.expert_modes?.length ? (
+              {away ? <Shut why={`Experts, 2-bit copies, loops and the context size depend on the engine. They can be changed, and compared with the full model, while ${away.title} is in use.`} rows={shut} />
+                : shut.length ? <Shut why={keptFor("these settings")} rows={shut} /> : null}
+              {data.expert_modes?.length && !lacks.has("expert_mode") ? (
                 <div className="grid gap-3">
                   <Explained art={<ExpertsArt share={list ? list.kept / list.of : 1} auto={expert.startsWith("auto-") || readsAll} />}>
                     {expert.startsWith("auto-") ? "Your message is read with every expert. The ones it calls for then write the answer." : list && readsAll ? "Your message is read with every expert. Each word of the answer then picks among the lit ones only." : list ? "Each word picks its few experts among the lit ones only." : "Each word picks its few experts among all of them."} At max thinking it picks more, still among the same ones.
@@ -316,7 +333,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 </div>
               ) : null}
               {/* needs no list of experts, so it is there for a model that has none too */}
-              {data.modes || data.expert_modes?.length ? (
+              {(data.modes || data.expert_modes?.length) && !lacks.has("adaptive_k") ? (
                 <div className="grid gap-3">
                   <Explained art={<SpreadArt fewest={fewest} most={most} />}>
                     {!adaptiveK ? "Every word uses ten experts in each layer, however sure it is." : `A sure word stops at ${fewest === 1 ? "one expert" : `${fewest} experts`}. One that spreads over many goes up to ${most}${most > 10 ? " in the last layers" : ""}.`}
@@ -328,7 +345,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   {measured(!adaptiveK ? "" : typeof adaptiveK === "string" ? adaptiveK : "needed")}
                 </div>
               ) : null}
-              {data.expert_modes?.length ? (
+              {data.expert_modes?.length && !lacks.has("missed_q2") ? (
                 <div className="grid gap-3">
                   <Explained art={<MissedArt use={data.missed_q2 ? missed : "off"} />}>
                     The CPU computes the experts that no graphics card holds. From a thin 2-bit copy that is less work and slightly less exact. This only helps where the CPU holds the cards up, say a 5090 beside a slower CPU. On this machine writing was not found to be faster; only prompts of about 150 tokens were read in about 13% less time. They act when several chats write at once, at max thinking too, but not in JSON and forced tool calls. Beside Faster they have next to nothing to do while writing. The copies have two switches, for writing here and for reading a prompt below: only with both off does the alias use none.
@@ -340,7 +357,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   {measured(missed === "off" ? "" : `copies-${missed}`)}
                 </div>
               ) : null}
-              {data.expert_modes?.length ? (
+              {data.expert_modes?.length && !lacks.has("prompt_mode") ? (
                 <div className="grid gap-3">
                   <Explained art={<MissedArt use={data.missed_q2 && draft.defaults.prompt_mode === "performance" ? "all" : "off"} />}>
                     The second switch of the 2-bit copies: they also serve while a short prompt is read. What is read less exactly stays in that conversation and moves every word after it.
@@ -352,12 +369,12 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   {measured(draft.defaults.prompt_mode === "performance" ? "copies-prompt" : "")}
                 </div>
               ) : null}
-              <ThinkingModes defaults={draft.defaults} base={data.base} switchable={!!data.thinking_switch} onChange={(defaults) => set({ defaults })} />
+              <ThinkingModes defaults={draft.defaults} base={data.base} away={!!away} switchable={!!data.thinking_switch} onChange={(defaults) => set({ defaults })} />
               <ThinkingTemplate value={namesOf(draft.defaults.thinking_template)} onChange={(names) => {
                 const { thinking_template: _, ...rest } = draft.defaults, value = valueOf(names)
                 set({ defaults: value ? { ...rest, thinking_template: value } : rest })
               }} />
-              <ChatTemplate value={draft.defaults.chat_template as string | undefined} problem={row?.defaults?.chat_template === draft.defaults.chat_template ? row?.chat_template_problem : null} onChange={(id) => {
+              <ChatTemplate away={!!away} value={draft.defaults.chat_template as string | undefined} problem={row?.defaults?.chat_template === draft.defaults.chat_template ? row?.chat_template_problem : null} onChange={(id) => {
                 const { chat_template: _, ...rest } = draft.defaults
                 set({ defaults: id ? { ...rest, chat_template: id } : rest })
               }} />
@@ -412,8 +429,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 const { loop_guard: _, ...rest } = draft.defaults
                 set({ defaults: mode ? { ...rest, loop_guard: mode } : rest })
               }} /> : null}
-              <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
-              {data.layer_runs ? (
+              {away ? null : <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />}
+              {data.layer_runs && !lacks.has("layer_runs") ? (
                 <div className="grid gap-3">
                   <Explained art={<LoopArt on={runs > 1} />}>This model loops by itself: every word goes through a block of its middle layers {data.layer_runs} times, with the same weights. Fewer passes mean less work for each word, and answers further from the model as it was made.</Explained>
                   <LayerRuns value={runs} made={data.layer_runs} onChange={(n) => {
@@ -425,7 +442,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 </div>
               ) : null}
               {/* only for a model with a loop file; an alias that was saved with one can still turn it off */}
-              {data.loop || saved.looped ? <div className="grid gap-3">
+              {data.loop || (saved.looped && !away && !noLoop) ? <div className="grid gap-3">
                 <Explained art={<LoopArt on={draft.status === "live" && !!draft.looped} />}>For harder questions: in the looped form a reply that thinks goes through the middle layers more than once for each word, which is slower. Of the speed settings above only the list of experts acts there: experts for each word, 2-bit copies, Performance and experts on the cards do nothing in a looped reply. When it loops and how often is set on the Engine page.</Explained>
               <div className="grid justify-items-start gap-1.5">
                 <span>Also serve a looped form</span>
@@ -447,14 +464,15 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
           </Panel> : null}
 
           {part === "context" && data.context_choices ? <Panel title="Context size" note="How much of a conversation it reads at once">
-            <ContextSize model={draft.name.trim()} value={context} can={data.context_choices} onChange={(c) => set({ defaults: withContext(draft.defaults, c) })} />
+            {lacks.has("context") ? <Shut why={keptFor("this size")} rows={engineSettings(draft.defaults, false, ["context"])} />
+              : <ContextSize model={draft.name.trim()} value={context} can={data.context_choices} onChange={(c) => set({ defaults: withContext(draft.defaults, c) })} />}
             <Messages {...messages} section="context" />
           </Panel> : null}
 
           {part === "adapters" ? <Panel title="Adapters" note="Applied in this order">
-            <div className="mb-4"><Explained art={<AdaptersArt key={draft.adapters.length} strengths={draft.adapters.map((id) => draft.weights[id] ?? defaults[id] ?? 1)} />}>Each adapter lies on the model like a thin layer: a style, a language or a skill it was trained for. A stronger one shows more.</Explained></div>
-            <Stack draft={draft} adapters={adapters} set={set} />
-            {draft.status === "live" ? <StillTesting ids={testingAmong(draft.adapters, adapters)} aliases={data.aliases} adapters={adapters} onChange={() => onSaved()} className="mt-3" /> : null}
+            <div className="mb-4"><Explained art={<AdaptersArt key={draft.adapters.length} strengths={draft.adapters.filter((id) => !row?.kept?.adapters.includes(id)).map((id) => draft.weights[id] ?? defaults[id] ?? 1)} />}>Each adapter lies on the model like a thin layer: a style, a language or a skill it was trained for. A stronger one shows more.</Explained></div>
+            <Stack draft={draft} adapters={adapters} kept={row?.kept?.adapters ?? []} on={away?.title ?? here} set={set} />
+            {draft.status === "live" && !away ? <StillTesting ids={testingAmong(draft.adapters, adapters)} aliases={data.aliases} adapters={adapters} onChange={() => onSaved()} className="mt-3" /> : null}
             <Messages {...messages} section="adapters" />
             {data.r_cap && check?.packed ? <Meter className="mt-4 h-1" total={data.r_cap} label={`This stack needs rank ${int(check.packed[1])} of ${int(data.r_cap)}`} parts={[{ label: "This stack", value: Math.min(check.packed[1], data.r_cap), className: check.packed[1] > data.r_cap ? "bg-err" : "bg-ok" }]} /> : null}
             {data.r_cap ? <p className="num mt-2 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
@@ -472,7 +490,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
             <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
           </> : null}
 
-          {part === "knowledge" ? <AliasKnowledge alias={row?.name ?? ""} look={draft.knowledge ?? []} setLook={(knowledge) => set({ knowledge })} edits={packs} setEdits={setPacks}><Messages {...messages} section="knowledge" /></AliasKnowledge> : null}
+          {part === "knowledge" ? <AliasKnowledge alias={row?.name ?? ""} noPacks={away ? `Its packs can be changed while ${away.title} is in use.` : undefined} look={draft.knowledge ?? []} setLook={(knowledge) => set({ knowledge })} edits={packs} setEdits={setPacks}>{!away && row?.kept?.packs?.length ? <div className="mt-3"><Shut why={keptFor("the packs")} rows={row.kept.packs.map((id) => ({ label: id, value: "On" }))} /></div> : null}<Messages {...messages} section="knowledge" /></AliasKnowledge> : null}
 
           {part === "notes" ? <Panel title="Notes" note="What it remembers between chats">
             <div className="mb-5"><Explained art={<NotesArt on={draft.notes} own={!!draft.note_space?.trim()} />}>{!draft.notes ? "It remembers nothing between chats." : draft.note_space?.trim() ? "It reads and writes notes of its own, which other aliases do not see." : "It reads and writes the notes that all aliases share."}</Explained></div>
@@ -517,15 +535,15 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
       {generate ? <AutoDialog onClose={() => setGenerate(false)} onStarted={() => { leaving.current = true; onSaved(); void navigate("/models") }} /> : null}
       <Confirm open={noAuto} onOpenChange={setNoAuto} title="Turn Auto off too?" danger={false} action="Turn both off" description="Auto needs this switch: it tells the model its mode inside a running chat. The alias then thinks in its fixed mode."
         onConfirm={() => set({ defaults: { ...withSettings(draft.defaults, [], "", { by: "" }), thinking_switch: "off" } })} />
-      {row ? <Confirm open={remove} onOpenChange={setRemove} title={`Delete ${row.name}?`} description="Requests that name it stop working until the client picks another model." action="Delete alias"
-        onConfirm={async () => { await api.lora.deleteAlias(row.name); leaving.current = true; toast(`Deleted ${row.name}`); onSaved(); void navigate("/models", { replace: true }) }} /> : null}
+      {row ? <Confirm open={remove} onOpenChange={setRemove} title={`Delete ${row.name}?`} description={`${others.length ? `It is one alias for ${inWords([modelTitle(data, home), ...others])}, and is deleted for ${others.length > 1 ? "all of them" : "both"}. ` : ""}Requests that name it stop working until the client picks another model.`} action="Delete alias"
+        onConfirm={async () => { await api.lora.deleteAlias(row.name, home); leaving.current = true; toast(`Deleted ${row.name}`); onSaved(); void navigate("/models", { replace: true }) }} /> : null}
       <Confirm open={blocker.state === "blocked"} onOpenChange={(o) => { if (!o) blocker.reset?.() }} title="Leave without saving?" description="Your changes to this alias will be lost." action="Discard changes"
         onConfirm={() => { leaving.current = true; blocker.proceed?.() }} />
     </Page>
   )
 }
 
-function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | undefined; set(patch: Partial<Draft>): void }) {
+function Stack({ draft, adapters, kept, on, set }: { draft: Draft; adapters: Adapter[] | undefined; /** Those of the alias that the model `on` does not have: they stay in it, unused. */ kept: readonly string[]; on: string | undefined; set(patch: Partial<Draft>): void }) {
   const ids = draft.adapters, rest = (adapters ?? []).filter((a) => inUse(a) && !ids.includes(a.id))
   const move = (i: number, by: number) => { const next = [...ids]; [next[i], next[i + by]] = [next[i + by], next[i]]; set({ adapters: next }) }
   const weigh = (id: string, w: number) => set({ weights: { ...draft.weights, [id]: w } })
@@ -534,18 +552,18 @@ function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | u
       {ids.length === 0 ? <p className="text-sm text-fg-3">No adapters: the alias answers like the base model, apart from instructions and skills.</p> : (
         <Rows as="ol" className="divide-y divide-line border-b border-line">
           {ids.map((id, i) => {
-            const a = adapters?.find((x) => x.id === id), usual = a?.strength ?? 1, w = draft.weights[id] ?? usual
-            const facts = a ? [a.status === "testing" && a.kind === "lora" ? "testing" : "", a.rank ? `rank ${a.rank}` : "", targetsSummary(a.targets), tableBytes(a) ? bytes(tableBytes(a)) : "", a.revision ? shortRev(a.revision) : ""].filter(Boolean).join(", ") : adapters ? "Not in the library" : "Reading the library…"
+            const a = adapters?.find((x) => x.id === id), off = !a && kept.includes(id), usual = a?.strength ?? 1, w = draft.weights[id] ?? usual
+            const facts = off ? `Not on ${on}. It stays in the alias, unused there.` : a ? [a.status === "testing" && a.kind === "lora" ? "testing" : "", a.rank ? `rank ${a.rank}` : "", targetsSummary(a.targets), tableBytes(a) ? bytes(tableBytes(a)) : "", a.revision ? shortRev(a.revision) : ""].filter(Boolean).join(", ") : adapters ? "Not in the library" : "Reading the library…"
             return (
               <li key={id} className="py-2.5 first:pt-0">
                 <div className="flex items-start gap-2">
                   <span className="num w-5 shrink-0 text-fg-3">{i + 1}.</span>
-                  <span className="min-w-0 flex-1"><span className="font-medium [overflow-wrap:anywhere]">{id}</span><span className="num block text-sm text-fg-3" title={a?.targets}>{facts}</span></span>
+                  <span className="min-w-0 flex-1"><span className={cn("font-medium [overflow-wrap:anywhere]", off && "text-fg-3")}>{id}</span><span className="num block text-sm text-fg-3" title={a?.targets}>{facts}</span></span>
                   <IconButton label={`Move ${id} up`} size="sm" disabled={i === 0} onClick={() => move(i, -1)}><IconArrowUp /></IconButton>
                   <IconButton label={`Move ${id} down`} size="sm" disabled={i === ids.length - 1} onClick={() => move(i, 1)}><IconArrowDown /></IconButton>
-                  <IconButton label={`Remove ${id}`} size="sm" onClick={() => set({ adapters: ids.filter((x) => x !== id) })}><IconX /></IconButton>
+                  <IconButton label={`Remove ${id}`} size="sm" disabled={off} onClick={() => set({ adapters: ids.filter((x) => x !== id) })}><IconX /></IconButton>
                 </div>
-                {a?.kind === "ucen" ? <p className="mt-1 pl-7 text-sm text-fg-3">No strength setting.</p> : <Strength id={id} value={w} usual={usual} onChange={(v) => weigh(id, v)} className="mt-1.5 pl-7" />}
+                {off ? null : a?.kind === "ucen" ? <p className="mt-1 pl-7 text-sm text-fg-3">No strength setting.</p> : <Strength id={id} value={w} usual={usual} onChange={(v) => weigh(id, v)} className="mt-1.5 pl-7" />}
               </li>
             )
           })}
