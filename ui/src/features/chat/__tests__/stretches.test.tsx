@@ -103,6 +103,24 @@ test("the page draws it in its order, says where it works, and keeps it", async 
   await act(async () => { await next })
 })
 
+test("the time of a tool and the reading of its result are no thinking", async () => {
+  const net = engine(), c = createChat(), sent = c.send("look"), phases: unknown[] = []
+  const gives = async (...list: object[]) => { net.give(list); await new Promise((r) => setTimeout(r, 60)); phases.push(c.get().way?.at) }
+  await new Promise((r) => setTimeout(r, 30))
+  await gives(d({ reasoning_content: "I look." }))
+  await gives(own(step(null, null), 0))
+  await gives(d({ reasoning_content: "AAAA" }))             // the record of the tool, which comes as thinking
+  await gives(own(step(7, 11), 0))
+  await gives(d({ reasoning_content: "I see." }))
+  await gives(d({ content: "Done." }))
+  expect(phases).toEqual(["thinking", "tool", "tool", "reading", "thinking", "writing"])
+  net.give([d({}, "stop")])
+  net.end()
+  await sent
+  const { spent } = c.get().way!
+  expect([spent.thinking! < 0.17, spent.tool! > 0.1, spent.reading! > 0.05]).toEqual([true, true, true])
+})
+
 test("a reply of one stretch keeps no order", async () => {
   const net = engine(), c = createChat()
   const sent = c.send("hello")

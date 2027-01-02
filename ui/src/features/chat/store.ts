@@ -10,6 +10,7 @@ import { int } from "@/lib/format"
 import { paced } from "@/lib/paced"
 import { toast } from "@/components/ui/toast"
 import { chatStatus, type Phase, type Status } from "./status"
+import { perToken, resultsIn } from "./context"
 import { give, Given, HEAD, openSkill, skillText, SKILL_LINES } from "./skills"
 import { NUDGES, GO_ON, endOf, endState, nudge, QUESTION as END, WAIT_MS as END_WAIT_MS } from "./unfinished"
 import { named as openNamed, openOf, REMIND, reminder, REPEAT, REPEATED, TODO, TODO_TOOL, todosOf, writeTodos } from "./todo"
@@ -60,16 +61,16 @@ export const SYSTEM =
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
 /** `meta` is for the console only and is not sent to the engine. */
-export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** The user's next message broke this reply off. */ cut?: true; /** It waited while the reply before it ran (steer.ts), so the page does not jump to it. */ waited?: true; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Where the loop guard stepped in. */ guard?: Guarded[]; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[]; /** How long the call took, without the time it waited for a yes. */ ms?: number; /** What the page says to the model behind this message, which nobody in the chat wrote: a system turn of its own. `n`: so many steps are open. */ told?: Told; /** Files that the user put into the chat's folder before this question. */ placed?: string[] }
+export type Meta = { thought?: number; tokens?: number; speed?: number; /** Tokens of its context at its end: the prompt, and what was written. */ context?: number; partial?: boolean; undone?: string; /** The user's next message broke this reply off. */ cut?: true; /** It waited while the reply before it ran (steer.ts), so the page does not jump to it. */ waited?: true; /** The change ran without a question to the user, in this mode. */ by?: Permit; /** What the engine found in a text from outside, in Auto (screen.ts). */ screened?: Screened; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string; /** What the engine ran itself for this reply (engine-tools.tsx). */ steps?: PrivateStep[]; /** Where thinking and tools went on behind text of the reply (stretches.ts). */ order?: Stretch[]; /** The server folded the old part of the conversation for it (context-fold.tsx). */ fold?: ContextFold; /** Where the loop guard stepped in. */ guard?: Guarded[]; /** Skills of the agent whose text goes with this question, or came with this result; none: it only said that they are there (skills.ts). */ skills?: string[]; /** How long the call took, without the time it waited for a yes. */ ms?: number; /** What the page says to the model behind this message, which nobody in the chat wrote: a system turn of its own. `n`: so many steps are open. */ told?: Told; /** Files that the user put into the chat's folder before this question. */ placed?: string[] }
 export interface Told { why: "remind" | "repeat" | "open"; text: string; n?: number; /** Only the list was behind: what follows brings it up to date and is no new answer. */ quiet?: true }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta; /** What goes with a question. */ files?: Attachment[] }
 /** What the loop guard did to a reply, and how much of its text stood there then. */
 export type Guarded = { did: Exclude<LoopGuarded, "call">; text: number }
 /** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
 export type Live = { /** When it was asked for, or the call began. */ began?: number; /** What the page does, when it waits for neither. */ note?: string; content: string; reasoning: string; thought?: number; steps?: PrivateStep[]; order?: Stretch[]; fold?: ContextFold; guard?: Guarded[]; tool?: ToolCall; nth?: number; of?: number }
-export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean; /** It does so when a request asks for it. */ lends?: boolean; /** The most tool calls in one reply that its alias allows. */ calls?: number }
+export type Model = { id: string; efforts?: string[]; /** The alias has thinking modes of its own: `efforts` are all of them. */ own?: boolean; usual?: string; endless?: boolean; /** Tokens that one request may hold. */ room?: number; /** An alias, not a model of its own. */ alias?: boolean; avatar?: string; /** It edits files on the server and sends them (fix.ts). */ folder?: boolean; /** It does so when a request asks for it. */ lends?: boolean; /** The most tool calls in one reply that its alias allows. */ calls?: number }
 /** A row of the models list as the pickers need it. */
-export const modelOf = (m: ModelEntry): Model => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true, lends: m.working_folder_on_request === true, calls: m.max_tool_calls })
+export const modelOf = (m: ModelEntry): Model => ({ id: m.id, efforts: m.reasoning?.supported_efforts, own: m.reasoning?.own_modes, usual: m.reasoning?.default_effort ?? undefined, endless: (m.context_length ?? 0) >= ENDLESS, room: m.meta?.n_ctx, alias: !!m.adapters, avatar: m.avatar, folder: m.working_folder === true, lends: m.working_folder_on_request === true, calls: m.max_tool_calls })
 /** This chat asks for the working folder, which its alias has not by itself: a question in it names a file to change, or came with files in the folder. From then on every request does, as the tools stand at the head of the prompt. */
 export const lent = (s: Pick<State, "messages" | "models" | "model">): boolean => { const m = s.models.find((x) => x.id === s.model); return !m?.folder && !!m?.lends && s.messages.some((x) => x.meta?.placed?.length || x.files?.some((f) => f.edit)) }
 /** The answer to the last question, null without one. When only its list was behind, that was set right after it. */
@@ -382,7 +383,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     const started = Date.now(), since = () => (Date.now() - started) / 1000, name = `page-${newName()}`
     let order = noted(since), steps = new Map<number, number>(), before = 0        // places of the engine's steps in `draft`; so much thinking went to messages that this request has finished
     const insert: { step: PrivateStep | null } = { step: null }       // the next piece of thinking is what the engine wrote around the user's words
-    let finish = "", tokens = 0, ms = 0, began = 0, now: Phase = "reading"
+    let finish = "", tokens = 0, context = 0, ms = 0, began = 0, now: Phase = "reading"
     const show = () => {
       set({ live: { ...draft, ...(quiet ? { content: "" } : {}) } })
       at(now)
@@ -390,6 +391,8 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
       if (write?.function.name === "tool_write") openPage()?.tool?.arriving?.(write.function.arguments)
     }
     const drawn = paced(show, RENDER_MS)
+    /** At once, not with the next drawing: each part is timed. While a tool of the engine works, all that comes is its record, and the model waits. */
+    const goes = (to: Phase) => { now = draft.steps?.some((s) => s?.ms === null) ? "tool" : to; at(now) }
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     // without engine work no `tool_choice`: "none" would also take from the alias its own tools, skills and notes, which the server runs
     // `console`: pictures come as links into the file storage, and the engine says which of its own tools it runs
@@ -431,10 +434,11 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
       }, signal, name)
       opened()
       for await (const event of stream.read()) {
-        let j: { basalt_steer?: SteerEvent; private_step?: PrivateStep & { index: number }; context_fold?: ContextFold; loop_guard?: LoopGuarded; error?: unknown; usage?: { completion_tokens?: number }; timings?: { predicted_ms?: number }; choices?: { finish_reason?: string; delta?: Obj }[] }
+        let j: { basalt_steer?: SteerEvent; private_step?: PrivateStep & { index: number }; context_fold?: ContextFold; loop_guard?: LoopGuarded; error?: unknown; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_ms?: number }; choices?: { finish_reason?: string; delta?: Obj }[] }
         try { j = JSON.parse(event.data) } catch { continue }
         if (j.error) throw new Error(errText(j) || "The engine reported an error while writing.")
         tokens += j.usage?.completion_tokens ?? 0
+        if (j.usage?.prompt_tokens) context = j.usage.prompt_tokens + (j.usage.completion_tokens ?? 0)
         ms += j.timings?.predicted_ms ?? 0
         if (j.basalt_steer?.state === "returned") {
           const back = named(state.waiting, j.basalt_steer).filter((w) => w.state !== "leaving")
@@ -450,10 +454,11 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
           if (step.from !== null) step.from -= before
           if (step.to !== null) step.to -= before
           if (remind && step.ms !== null && nth + 1 >= remind.after && (nth + 1 - remind.after) % remind.every === 0) step.reminded = true
-          if (fresh) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
+          if (fresh) order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0)
           draft.order = order.all()
           draft.steps = [...(draft.steps ?? [])]
           draft.steps[index] = step
+          goes("reading")        // the tool is done: the engine reads what it gave, until the next word comes
         }
         if (j.context_fold) draft.fold = j.context_fold
         if (j.loop_guard === "call") calls.pop()        // parts of it came already; the engine writes it again
@@ -464,12 +469,12 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
         const parts = (delta.tool_calls ?? []) as { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
         if (reasoning) {
           began ||= Date.now()
-          if (reasoning.trim()) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); now = "thinking" }
+          if (reasoning.trim()) { order.work(draft.content, draft.reasoning, draft.steps?.length ?? 0); goes("thinking") }
           draft.reasoning += reasoning
           if (insert.step) { insert.step.to = draft.reasoning.length; insert.step = null; draft.steps = [...draft.steps!] }
         }
         if (content || parts.length) thought()
-        if (content.trim() || parts.length) { order.said(); now = "writing" }
+        if (content.trim() || parts.length) { order.said(); goes("writing") }
         draft.order = order.all()
         draft.content += content
         for (const p of parts) {
@@ -490,7 +495,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
       closed()
     }
     if (!finish && !signal.aborted) throw new Error("The connection closed before the reply was finished.")
-    return { calls: finish === "tool_calls" ? calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) : [], tokens, ms, finish, own: steps.size }
+    return { calls: finish === "tool_calls" ? calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) : [], tokens, context: context && Math.round(context + resultsIn(draft.steps) / perToken(state.messages)), ms, finish, own: steps.size }
   }
 
   const reply = (draft: Live, extra: Partial<Message> = {}): Message => ({
@@ -544,7 +549,7 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
         tokens += got.tokens
         ms += got.ms
         if (!draft.content && !draft.reasoning && !draft.steps && !got.calls.length) { notice = { text: "The engine sent an empty reply.", failed: true }; break }
-        pushReply(reply(draft, got.calls.length ? { tool_calls: got.calls } : {}))
+        pushReply(reply(draft, { ...(got.calls.length ? { tool_calls: got.calls } : {}), ...(got.context ? { meta: { context: got.context } } : {}) }))
         draft = null
         if (!got.calls.length) {
           if (tokens) patch(state.messages.length - 1, { tokens, ...(ms > 0 ? { speed: tokens / (ms / 1000) } : {}) })
@@ -761,6 +766,8 @@ export function createChat({ start = kept(), before = null, id, save: keep = set
     /** Files of a message that was taken back into the field. */
     addFiles(files: Attachment[]) { set({ files: [...state.files, ...files] }) },
     /** Kept once all of the chat is here. */
+    /** Characters of what this page puts before the first message: its words and its tools. */
+    head: () => (state.work ? SYSTEM + PERMIT_NOTES[state.permit] + JSON.stringify([...HEAD, TODO, ...web]) : SHOWS + JSON.stringify([TODO])).length,
     whole,
     /** The rest of a chat that was opened with its end only. */
     fill(k: Partial<Kept>) { set({ ...k, waiting: k.waiting ?? [], before: null }); filled() },

@@ -33,7 +33,7 @@ export function FoldLine({ fold }: { fold: ContextFold }) {
   )
 }
 
-function Contents() {
+export function Contents() {
   const id = useThreads((s) => s.current), feed = usePoll(`context-${id}`, () => api.context(id))
   if (feed.error instanceof ApiError && feed.error.status === 404) return <Empty title="Nothing is folded in this chat now">The server keeps folded chats for a limited time. It is folded anew when the chat has grown long.</Empty>
   if (feed.data) return <ContextLanes view={feed.data} />

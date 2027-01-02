@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { act, cleanup, render } from "@testing-library/react"
 
 import { createApi } from "@/api/client"
-import { WayBar } from "../cockpit"
+import { WayBar } from "../way-bar"
 import { linkTo } from "../folder"
 import { threads, chat } from "../threads"
 import { Todos } from "../panels"

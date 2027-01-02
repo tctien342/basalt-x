@@ -11,6 +11,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { lookOf } from "@/lib/avatar"
 import { aliasName } from "@/lib/format"
 import { Tip } from "@/components/ui/tooltip"
+import { ContextRing } from "./context-ring"
 import { FIELD } from "./edit"
 import { Attach, Files } from "./files"
 import { Limits } from "./limits"
@@ -100,12 +101,15 @@ export function Composer({ bare = false }: { bare?: boolean }) {
         <Settings short={bare} />
         <Work short={bare} />
         {work ? <Permission short={bare} /> : null}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <ContextRing />
         {busy
-          ? <div className="ml-auto flex shrink-0 gap-1">
+          ? <>
               <Button size="sm" aria-label="Stop" onClick={() => chat().stop()}><IconPlayerStopFilled /><span className={cn("max-sm:hidden", bare && "hidden")}>Stop</span></Button>
               <SendWhile variant="primary" label="Send next" off={empty || reading > 0} files={files.length > 0} note={`${empty || reading > 0 ? "Write a message first. " : ""}Alt Enter makes a new line.`} onSend={(mode) => submit(undefined, mode)}><IconArrowUp /></SendWhile>
-            </div>
-          : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={empty || reading > 0 || due} aria-label="Send"><IconArrowUp /><span className={cn(!due && "max-sm:hidden")}>{due ? "Loading the chat…" : "Send"}</span></Button>}
+            </>
+          : <Button size="sm" type="submit" variant="primary" disabled={empty || reading > 0 || due} aria-label="Send"><IconArrowUp /><span className={cn(!due && "max-sm:hidden")}>{due ? "Loading the chat…" : "Send"}</span></Button>}
+        </div>
       </div>
     </form>
   )

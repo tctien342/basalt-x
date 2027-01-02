@@ -1,0 +1,68 @@
+// The way of the reply through its parts, drawn: in the ring's window (context-ring.tsx), and over the message field of a narrow window.
+import { cn } from "cn"
+
+import { duration } from "@/lib/format"
+import { useNow } from "@/lib/useNow"
+import type { Phase } from "./status"
+import { useChat } from "./threads"
+import { spent } from "./way"
+
+const PARTS: { phase: Phase; name: string; now: string; bar: string; text: string }[] = [
+  { phase: "reading", name: "Read", now: "Reading", bar: "bg-read", text: "text-read" },
+  { phase: "thinking", name: "Thought", now: "Thinking", bar: "bg-ember/60", text: "text-ember" },
+  { phase: "tool", name: "Tools", now: "Tools", bar: "bg-ember", text: "text-ember" },
+  { phase: "writing", name: "Wrote", now: "Writing", bar: "bg-ember", text: "text-ember" },
+]
+
+/** Stands still between two readings: a part that moves all the time here costs a streamed answer more than all else on the page. */
+const Bar = ({ part, className }: { part: number; className: string }) => (
+  <div aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-raised"><div className={cn("h-full origin-left rounded-full", className)} style={{ transform: `scaleX(${Math.min(1, part)})` }} /></div>
+)
+
+/** In one bar two parts that stand side by side need colours of their own. */
+const SHARE: Partial<Record<Phase, string>> = { thinking: "bg-ember", tool: "bg-fg-3", writing: "bg-fg" }
+
+/** How long the reply took so far, as one bar, each part as long as it took, and a line for each. It moves once a second and by itself, without a transition. */
+export function WayBar() {
+  const way = useChat((s) => s.way), at = way?.at, now = useNow(at ? 1 : 3600) * 1000
+  if (!way) return null
+  const parts = PARTS.map((p) => ({ ...p, on: at === p.phase, s: spent(way, p.phase, now), color: SHARE[p.phase] ?? p.bar })).filter((p) => p.s > 0 || p.on)
+  return (
+    <>
+      <p className="num text-xl font-semibold tracking-tight">{duration(parts.reduce((sum, p) => sum + p.s, 0))}<span className="sr-only"> in all</span></p>
+      <div aria-hidden="true" className="mt-2 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-raised">{parts.map((p) => <i key={p.phase} data-part={p.phase} className={cn("min-w-1.5", p.color)} style={{ flex: `${Math.max(p.s, 0.01)} 1 0` }} />)}</div>
+      <ol aria-label="Way of the reply" className="mt-3 grid gap-1 text-sm">
+        {parts.map((p) => (
+          <li key={p.phase} aria-current={p.on ? "step" : undefined} className="flex items-center gap-2">
+            <i aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", p.color)} /><span className={cn(p.on ? "font-medium text-fg" : "text-fg-2")}>{p.on ? p.now : p.name}</span><span className={cn("num ml-auto whitespace-nowrap", p.on ? "text-fg" : "text-fg-3")}>{duration(p.s)}</span>
+          </li>
+        ))}
+      </ol>
+    </>
+  )
+}
+
+/** The way of the reply through its parts, with the time each took, in one row over the message field of a narrow window. */
+export function Way() {
+  const way = useChat((s) => s.way), at = way?.at, now = useNow(at ? 1 : 3600) * 1000      // no part runs: nothing to move
+  if (!way) return null
+  return (
+    <ol aria-label="Way of the reply" className="grid grid-cols-4 gap-x-1.5">
+      {PARTS.map((p) => {
+        const on = at === p.phase, s = spent(way, p.phase, now), was = s > 0
+        return (
+          <li key={p.phase} aria-current={on ? "step" : undefined} className="min-w-0">
+            <p className="mb-1.5 flex flex-col justify-between gap-x-2 text-sm">
+              <span className={cn("font-medium", on ? p.text : was ? "text-fg-2" : "text-fg-3")}>{was && !on ? p.name : p.now}</span>
+              <span className="num min-h-5 text-fg-3">{was || on ? duration(s) : ""}</span>
+            </p>
+            <Bar part={on || was ? 1 : 0} className={p.bar} />
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** What it does now, in a word. */
+export const wayWord = (at: Phase | null): string => PARTS.find((p) => p.phase === at)?.now ?? "Waiting"
