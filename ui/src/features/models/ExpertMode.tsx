@@ -1,6 +1,7 @@
 import { cn } from "cn"
 
 import { Field, Switch } from "@/components/ui/fields"
+import { Segmented } from "@/components/ui/segmented"
 import { Select } from "@/components/ui/select"
 import { COUNT_COLUMNS, COUNT_FIGURES, COUNT_NOTES, ofPack, withShort } from "./measured"
 import { keepBounds, modeRow, type ExpertModeRow, type MissedQ2, type Prior } from "./domain"
@@ -137,15 +138,14 @@ export function ExpertPrior({ value, pack, onChange }: { value: Prior; pack?: st
 }
 
 /** How often the layers run that the model's file holds `made` times (`layer_runs`). All of them is not stored. */
-export function LayerRuns({ value, made, pack, onChange }: { value: number; made: number; pack?: string; onChange(runs: number): void }) {
-  const runs = Math.min(value, made)
+export function LayerRuns({ value, made, onChange }: { value: number; made: number; onChange(runs: number): void }) {
   return (
-    <Field label="Passes of the repeated layers" hint="For prompt and reply, and for requests that do not say. A running chat is read again once after a change.">
-      {(c) => <Select {...c} className="w-full" value={String(runs)} onChange={(v) => onChange(Number(v))} options={Array.from({ length: made }, (_, i) => made - i).map((n) => ({
-        value: String(n), title: n === made ? `${n}, as the model was made` : n === 1 ? "1 pass" : `${n} passes`,
-        about: n === made ? "Every layer of the file runs." : withShort(n === 1 ? "runs-1" : "runs-2", pack, `Leaves out ${made - n} of the ${made} passes.`),
-      }))} />}
-    </Field>
+    <div className="grid justify-items-start gap-1.5">
+      <span>Passes of the model's loop</span>
+      <Segmented label="Passes of the model's loop" value={String(Math.min(value, made))} onChange={(v) => onChange(Number(v))}
+        options={Array.from({ length: made }, (_, i) => ({ value: String(i + 1), label: i ? `${i + 1} passes` : "1 pass" }))} />
+      <span className="text-sm text-pretty text-fg-3">The model was made with {made}, the most it can do. For prompt and reply, and for requests that do not say. A running chat is read again once after a change.</span>
+    </div>
   )
 }
 

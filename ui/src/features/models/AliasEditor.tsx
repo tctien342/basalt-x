@@ -110,6 +110,7 @@ function ReadOnly({ row, data, tools }: { row: AliasRow; data: AliasesData; tool
     ["Auto thinking", own.auto ? `${BY[own.auto.by].title}, ${own.auto.by === "model" ? "beginning with" : "else"} ${titleOf(own.auto.start)}` : ""],
     ["Context size", ownContext(row.defaults)],
     ["Chat template", row.defaults?.chat_template as string | undefined],
+    ["Passes of the model's loop", data.layer_runs ? `${Math.min(Number(row.defaults?.layer_runs ?? data.layer_runs), data.layer_runs)} of ${data.layer_runs}` : ""],
     ["Loop guard", LOOP_GUARD[row.defaults?.loop_guard as LoopGuardMode]],
     ["Tools", changedTools(tools, row.tools)],
     ["Most tool calls in one reply", row.defaults?.max_tool_calls as number | undefined],
@@ -406,10 +407,15 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   {measured(prior === "off" ? "" : `prior-${prior}`)}
                 </div>
               ) : null}
+              {data.loop_guard ? <LoopGuard value={draft.defaults.loop_guard as LoopGuardMode | undefined} engine={data.loop_guard} onChange={(mode) => {
+                const { loop_guard: _, ...rest } = draft.defaults
+                set({ defaults: mode ? { ...rest, loop_guard: mode } : rest })
+              }} /> : null}
+              <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
               {data.layer_runs ? (
                 <div className="grid gap-3">
-                  <Explained art={<LoopArt on={runs > 1} />}>This model's file holds a block of its middle layers {data.layer_runs} times, one after the other with the same weights, and every word goes through all of them. Here the alias can go through the block fewer times.</Explained>
-                  <LayerRuns value={runs} made={data.layer_runs} pack={pack} onChange={(n) => {
+                  <Explained art={<LoopArt on={runs > 1} />}>This model loops by itself: every word goes through a block of its middle layers {data.layer_runs} times, with the same weights. Fewer passes are quicker and further from the model as it was made.</Explained>
+                  <LayerRuns value={runs} made={data.layer_runs} onChange={(n) => {
                     const { layer_runs: _, ...rest } = draft.defaults
                     set({ defaults: n === data.layer_runs ? rest : { ...rest, layer_runs: n } })
                   }} />
@@ -417,12 +423,8 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                   {measured("runs-shared")}
                 </div>
               ) : null}
-              {data.loop_guard ? <LoopGuard value={draft.defaults.loop_guard as LoopGuardMode | undefined} engine={data.loop_guard} onChange={(mode) => {
-                const { loop_guard: _, ...rest } = draft.defaults
-                set({ defaults: mode ? { ...rest, loop_guard: mode } : rest })
-              }} /> : null}
-              <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
-              <div className="grid gap-3">
+              {/* only for a model with a loop file; an alias that was saved with one can still turn it off */}
+              {data.loop || saved.looped ? <div className="grid gap-3">
                 <Explained art={<LoopArt on={draft.status === "live" && !!draft.looped} />}>For harder questions: in the looped form a reply that thinks goes through the middle layers more than once for each word, which is slower. Of the speed settings above only the list of experts acts there: experts for each word, 2-bit copies, Performance and experts on the cards do nothing in a looped reply. When it loops and how often is set on the Engine page.</Explained>
               <div className="grid justify-items-start gap-1.5">
                 <span>Also serve a looped form</span>
@@ -435,7 +437,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
                 <span className="text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list. A looped reply is slower with each pass. 3 passes also take more graphics memory from the experts, for the whole engine, from its next start. Quality: not measured.</> : "Only a live alias can have one."}</span>
               </div>
               {measured(draft.status === "live" ? "looped" : "")}
-              </div>
+              </div> : null}
             </div>
             {Object.keys(row?.defaults ?? {}).some((k) => !MODEL_DEFAULTS.includes(k)) ? (
               <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row!.defaults!).filter(([k]) => !MODEL_DEFAULTS.includes(k)).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>

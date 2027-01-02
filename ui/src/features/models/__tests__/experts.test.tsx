@@ -97,13 +97,10 @@ test("experts on the cards: four strengths", () => {
   expect(set).toHaveBeenCalledWith("medium")
 })
 
-test("the repeated layers: as the model was made, and a number over that is that", () => {
-  const { rerender } = render(<LayerRuns value={3} made={3} onChange={() => {}} />)
-  const field = () => screen.getByLabelText("Passes of the repeated layers").textContent
-  expect(field()).toContain("3, as the model was made")
-  rerender(<LayerRuns value={4} made={3} onChange={() => {}} />)
-  expect(field()).toContain("3, as the model was made")
+test("the model's own loop: a number over what the file holds is that", () => {
+  const { rerender } = render(<LayerRuns value={4} made={3} onChange={() => {}} />)
+  const on = () => screen.getByRole("group").querySelector("[aria-pressed=true]")!.textContent
+  expect(on()).toBe("3 passes")
   rerender(<LayerRuns value={1} made={3} onChange={() => {}} />)
-  expect(field()).toContain("1 pass")
-  expect(field()).not.toContain("made")
+  expect(on()).toBe("1 pass")
 })

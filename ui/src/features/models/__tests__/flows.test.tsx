@@ -101,6 +101,21 @@ describe("the looped form of an alias", () => {
     expect(on()).toBe("2 passes")
     expect(screen.queryByRole("button", { name: "3 passes" })).toBeNull()
   })
+  it("is the model's own loop where it has one: shows its passes and saves another number", async () => {
+    const own = ALIASES as { layer_runs?: number }
+    own.layer_runs = 3
+    try {
+      open("/models/aliases/m-mix"); await part("Model")
+      const set = () => screen.getByRole("group", { name: "Passes of the model's loop" }).querySelector("[aria-pressed=true]")!.textContent
+      expect(set()).toBe("3 passes")
+      expect(screen.queryByText("Also serve a looped form")).toBeNull()
+      await click(button("2 passes"))
+      await click(button("Save alias"))
+      expect(writes[0].body.defaults).toEqual({ layer_runs: 2 })
+      await click(button("3 passes"))
+      expect(set()).toBe("3 passes")
+    } finally { delete own.layer_runs }
+  })
 })
 
 describe("the loop guard of an alias", () => {
