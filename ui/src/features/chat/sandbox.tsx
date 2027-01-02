@@ -59,6 +59,12 @@ export function Sandbox({ folder: f, line, refresh, onSeen }: { folder: Folder |
             <Gauge on={false} name="CPU" figure={duration(last.cpu)} note="last run" line={line} of="cores" />
             <Gauge on={false} name="Memory" figure={sizeWords(last.peak)} note="peak" line={line} of="memory" />
           </dl>
+        ) : f.exists ? (
+          // at rest nothing runs in it, so nothing is used; while a run has not been read yet its use is not known
+          <dl title={f.running ? undefined : "Nothing runs in it now. Runs under a second leave no figures."} className="grid grid-cols-2 gap-x-4">
+            <Gauge on={false} name="CPU" figure={f.running ? "–" : "0"} unit="cores" of="cores" />
+            <Gauge on={false} name="Memory" figure={f.running ? "–" : "0"} unit="MB" of="memory" />
+          </dl>
         ) : null}
         <div>
           <div className="flex items-center justify-between gap-2">
