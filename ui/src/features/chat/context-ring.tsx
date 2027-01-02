@@ -24,8 +24,8 @@ function Ring({ share, endless }: { share: number; endless: boolean }) {
   const upTo = `conic-gradient(#000 ${share * 100}%, transparent 0)`, fill = endless ? MANY : share >= 0.95 ? "var(--err)" : share >= 0.8 ? "var(--warn)" : "var(--fg)"
   return (
     <span aria-hidden="true" data-endless={endless || undefined} className="relative block size-5">
-      <i className={cn("absolute inset-0 rounded-full", endless && "opacity-35")} style={{ background: endless ? MANY : "var(--line-strong)", mask: RING }} />
-      <i className="absolute inset-0 rounded-full" style={{ background: fill, mask: `${RING}, ${upTo}`, maskComposite: "intersect" }} />
+      <i className={cn("absolute inset-0 rounded-full", endless && "opacity-35")} style={{ background: endless ? MANY : "var(--line-strong)", maskImage: RING }} />
+      <i className="absolute inset-0 rounded-full" style={{ background: fill, maskImage: `${RING}, ${upTo}`, maskComposite: "intersect" }} />
     </span>
   )
 }
@@ -36,26 +36,40 @@ export function ContextRing() {
   const id = useThreads((t) => t.current), messages = useChat((s) => s.messages), work = useChat((s) => s.work), busy = useChat((s) => s.busy), at = useChat((s) => s.way?.at ?? null), way = useChat((s) => !!s.way)
   const model = useChat((s) => s.models.find((m) => m.id === s.model) ?? s.models[0]), endless = !!model?.endless, room = model?.room ?? 0
   const grows = useChat((s) => Math.floor(liveChars(s.live) / 1500))           // a reply on its way moves it in steps, not with each word
-  const [open, setOpen] = useState<"over" | "pinned" | null>(null), [kept, setKept] = useState(false), button = useRef<HTMLButtonElement>(null), timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const [open, setOpen] = useState<"over" | "pinned" | null>(null), [kept, setKept] = useState(false), button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const counted = messages.some((m) => m.meta?.context)
   const head = usePoll(`prompt-${model?.id ?? ""}`, () => api.lora.prompt(model!.id), { intervalMs: 60_000, active: !!model && (!!open || !counted) }).data?.blocks
   const folded = usePoll(`context-${id}`, () => api.context(id), { intervalMs: 10_000, active: !!open && endless }).data
   const page = useMemo(() => Math.round(chat().head() / 3.6), [id, work]), before = page + (head ?? []).reduce((n, b) => n + b.tokens, 0)
   const used = useMemo(() => usedOf(messages, grows * 1500, before), [messages, grows, before])
   useEffect(() => () => clearTimeout(timer.current), [])
+  // Only a pointer that moves away closes it: when the reply ends, the Stop button goes and the ring slides from under a pointer that stands still.
+  useEffect(() => {
+    if (open !== "over") return
+    const away = () => { timer.current ??= setTimeout(() => { timer.current = undefined; setOpen((o) => (o === "pinned" ? o : null)) }, CLOSE_MS) }
+    const moved = (e: PointerEvent) => {
+      if (!button.current?.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) return away()
+      clearTimeout(timer.current); timer.current = undefined
+    }
+    window.addEventListener("pointermove", moved); document.documentElement.addEventListener("pointerleave", away)
+    return () => { window.removeEventListener("pointermove", moved); document.documentElement.removeEventListener("pointerleave", away); clearTimeout(timer.current); timer.current = undefined }
+  }, [open])
   if (!room) return null
   const share = Math.min(1, used / room), percent = share > 0 && share < 0.01 ? "under 1%" : `${Math.round(share * 100)}%`
-  const soon = (to: "over" | null, ms: number) => { clearTimeout(timer.current); timer.current = setTimeout(() => setOpen((o) => (o === "pinned" ? o : to)), ms) }
-  const over = { onPointerEnter: (e: React.PointerEvent) => { if (e.pointerType === "mouse") soon("over", open ? 0 : OPEN_MS) }, onPointerLeave: (e: React.PointerEvent) => { if (e.pointerType === "mouse") soon(null, CLOSE_MS) } }
+  const stop = () => { clearTimeout(timer.current); timer.current = undefined }
+  const over = {
+    onPointerEnter: (e: React.PointerEvent) => { if (e.pointerType === "mouse" && !open) { stop(); timer.current = setTimeout(() => { timer.current = undefined; setOpen((o) => o ?? "over") }, OPEN_MS) } },
+    onPointerLeave: () => { if (!open) stop() },
+  }
   return (
     <>
       <Popover.Root open={!!open} onOpenChange={(o) => { if (!o) setOpen(null) }}>
         <Popover.Anchor asChild>
           <Button ref={button} type="button" size="sm" variant="ghost" aria-haspopup="dialog" aria-expanded={!!open} aria-label={`Context: ${percent} of ${cellsName(room)} used${endless ? ", Infinity" : ""}`} className="px-1.5" {...over}
-            onClick={() => { clearTimeout(timer.current); setOpen((o) => (o === "pinned" ? null : "pinned")) }}><Ring share={share} endless={endless} /></Button>
+            onClick={() => { stop(); setOpen((o) => (o === "pinned" ? null : "pinned")) }}><Ring share={share} endless={endless} /></Button>
         </Popover.Anchor>
         <Popover.Portal>
-          <Popover.Content side="top" align="end" sideOffset={8} collisionPadding={8} aria-label="Context of this chat" {...over}
+          <Popover.Content ref={panel} side="top" align="end" sideOffset={8} collisionPadding={8} aria-label="Context of this chat"
             // the pointer only looks: what is being typed keeps the keyboard
             onOpenAutoFocus={(e) => { if (open !== "pinned") e.preventDefault() }} onCloseAutoFocus={(e) => e.preventDefault()}
             onInteractOutside={(e) => { if (button.current?.contains(e.target as Node)) e.preventDefault() }}
@@ -102,7 +116,7 @@ function Breakdown({ total, room, page, blocks, view }: { total: number; room: n
       <div aria-hidden="true" className="mt-2 flex h-1.5 gap-px overflow-hidden rounded-full bg-raised">{parts.map((p) => <i key={p.id} className="min-w-0.5" style={{ width: `${Math.min(100, (p.tokens / room) * 100)}%`, background: p.color }} />)}</div>
       <ul aria-label="What fills the context" className="mt-3 grid gap-1 text-sm">
         {parts.map((p) => <li key={p.id} className="flex items-center gap-2"><i aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: p.color }} /><span className="text-fg-2">{p.name}</span><span className="num ml-auto text-fg-3">{tokens(p.tokens)}</span></li>)}
-        <li className="flex items-center gap-2"><i aria-hidden="true" className="size-2 shrink-0 rounded-full border border-line-strong" /><span className="text-fg-2">Free</span><span className="num ml-auto text-fg-3">{tokens(Math.max(0, room - total))}</span></li>
+        <li className="flex items-center gap-2"><i aria-hidden="true" className="size-2 shrink-0 rounded-full border border-line-strong" /><span className="text-fg-2">Free</span><span className="num ml-auto text-fg-3">{Math.round(Math.max(0, 1 - total / room) * 100)}%</span></li>
       </ul>
       <p className="mt-2 text-xs text-fg-3">The parts are estimates. The total is counted by the engine after each reply.</p>
     </>
