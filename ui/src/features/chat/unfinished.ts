@@ -2,10 +2,10 @@
 // clear leaves the chat alone, as a model that goes on by itself when the user was asked something is worse than a list that is behind. No page here: ui/dev/end-check.ts measures it.
 export type End = "waits" | "forgot" | "unfinished"
 
-/** Off until it was measured on the models in use (ui/dev/end-check.ts); the chat's settings have the switch. */
-export const GO_ON = false
+/** On since it was measured (ui/dev/end-check.ts, 2 January 2027): of 40 endings that want a nudge Agnes finds 36 and Flash-Next 29, and none of 20 that wait is nudged. The chat's settings have the switch. */
+export const GO_ON = true
 /** The likeliest answer must have `sure`, and that the user is waited for at most `waits`. */
-export const SURE = { sure: 0.8, waits: 0.1 }
+export const SURE = { sure: 0.9, waits: 0.1 }
 /** So often for one question of the user, and not again when it brought nothing. */
 export const NUDGES = 2
 export const WAIT_MS = 2000
