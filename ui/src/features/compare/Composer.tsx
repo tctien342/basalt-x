@@ -1,9 +1,11 @@
 // What is asked, and whom: the prompt, the kind, the aliases with their thinking, and how it is run.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
-import { IconAdjustmentsHorizontal, IconCopyPlus, IconPaperclip, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlayerStopFilled, IconPlaylistAdd, IconPlus, IconReload, IconX } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconCopyPlus, IconPaperclip, IconPlayerPauseFilled, IconPlayerPlayFilled, IconPlayerStopFilled, IconPlaylistAdd, IconPlus, IconReload, IconTags, IconX } from "@tabler/icons-react"
+import { HoverCard } from "radix-ui"
 import { cn } from "cn"
 
 import { Avatar } from "@/components/avatar"
+import { Comes } from "@/components/motion/comes"
 import { Button } from "@/components/ui/button"
 import { tried } from "@/components/ui/failure"
 import { Input, Textarea } from "@/components/ui/fields"
@@ -37,6 +39,7 @@ export function Strip({ run, onOpen, onRepeat }: { run: Run; onOpen(): void; onR
         {run.hidden ? null : <span className="flex shrink-0 -space-x-1.5 pr-1 max-sm:hidden">{run.order.map((i) => run.columns[i]).map((c, i) => <Avatar key={i} look={c.avatar || lookOf(looks, c.model)} size={22} />)}</span>}
         {run.times > 1 ? <span className="num shrink-0 pr-1 text-sm text-fg-3">{run.times}x</span> : null}
       </button>
+      {run.keywords ? <Keywords all={run.keywords} /> : null}
       {run.files.length ? <With run={run} /> : null}
       <AddAlias run={run} trigger={<Button size="sm" variant="primary"><IconPlus />Add alias</Button>} />
       {open ? (
@@ -51,6 +54,23 @@ export function Strip({ run, onOpen, onRepeat }: { run: Run; onOpen(): void; onR
         </>
       )}
     </div>
+  )
+}
+/** What the engine put behind the prompt: under the pointer, or pressed. */
+function Keywords({ all }: { all: string[][] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <HoverCard.Root open={open} onOpenChange={setOpen} openDelay={120} closeDelay={220}>
+      <HoverCard.Trigger asChild><Button size="sm" variant="ghost" aria-label="Test keywords" aria-haspopup="dialog" aria-expanded={open} className="px-2" onClick={() => setOpen(true)}><IconTags /></Button></HoverCard.Trigger>
+      <HoverCard.Portal>
+        <HoverCard.Content role="dialog" aria-label="Test keywords" side="bottom" align="end" sideOffset={8} collisionPadding={8} className="z-50 w-88 max-w-[calc(100vw-1rem)] origin-(--radix-hover-card-content-transform-origin) hud hud-solid p-4 shadow-float">
+          <Comes kind="menu" />
+          <h3 className="font-semibold">Test keywords</h3>
+          <dl className="mt-2 grid gap-2.5 text-sm">{all.map((words, r) => <div key={r}>{all.length > 1 ? <dt className="text-fg-3">Answer {r + 1}</dt> : null}<dd className="text-pretty text-fg">{words.join(", ")}</dd></div>)}</dl>
+          <p className="mt-3 border-t border-line pt-3 text-sm text-pretty text-fg-3">The engine found them from your prompt and put them at its end. {all.length > 1 ? "Every alias gets the same five for the same answer, and each answer has its own, so that none comes out twice, at temperature 0 too." : "Every alias gets the same five. Another run gets others."}</p>
+        </HoverCard.Content>
+      </HoverCard.Portal>
+    </HoverCard.Root>
   )
 }
 /** The files that went with the prompt; read when one asks for them. */

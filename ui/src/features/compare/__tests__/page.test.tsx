@@ -260,6 +260,15 @@ test("temperature: each alias its own, 0, or a number for all; one set by hand i
   await shows("Runs")
   within(screen.getByRole("dialog", { name: "Queue and history" })).getByText("Temperature 0")
 })
+test("the test keywords stand behind a button beside the prompt", async () => {
+  await open({ names: ["m-base", "m-coder"], times: 2 })
+  await ask()
+  expect(document.body.textContent).not.toContain("word 1")
+  fireEvent.click(screen.getByRole("button", { name: "Test keywords" }))
+  const shown = within(await screen.findByRole("dialog", { name: "Test keywords" }))
+  shown.getByText("word 1, word 2, word 3, word 4, word 5"); shown.getByText("Answer 2"); shown.getByText("word 6, word 7, word 8, word 9, word 10")
+  fireEvent.keyDown(document.body, { key: "Escape" })
+})
 test("what the check saw but does not count as a fault can be read, beside a sound answer and under the errors of a faulty one", async () => {
   const { s, id } = await open({ kind: "html", names: ["m-base", "m-coder", "m-writer"] }), html = "<!doctype html><html><body><p>a</p></body></html>", font = "asks for a font from the internet; without it another one is shown"
   now.choose({ retries: 0 })

@@ -118,7 +118,6 @@ function Results({ run, onSetting }: { run: Run; onSetting(): void }) {
         <Button size="sm" className="ml-auto" aria-pressed={run.hidden} onClick={() => compare.hide(!run.hidden)}>{run.hidden ? <><IconEye />Show names</> : <><IconEyeOff />Hide names</>}</Button>
         {over ? <Button size="sm" onClick={() => setShares(run)}><IconPhotoShare />Share your comparison</Button> : null}
       </div>
-      {run.keywords ? <dl aria-label="Test keywords" className="flex shrink-0 flex-wrap gap-x-5 gap-y-0.5 text-sm">{run.keywords.map((words, r) => (round === "all" || round === r ? <div key={r} className="flex min-w-0 gap-1.5"><dt className="shrink-0 text-fg-3">{times > 1 ? `Test keywords ${r + 1}:` : "Test keywords:"}</dt><dd className="text-fg-2">{words.join(", ")}</dd></div> : null))}</dl> : null}
       <Together value={scrolls}>
       <Covered value={!!large || !!shares}>
       <div className="flex min-h-0 flex-1 gap-3">
