@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { Button, IconButton } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/segmented"
 import { AskToEdit } from "./ask-to-edit"
+import { PageView } from "./page-view"
 import { copy, download } from "./copy"
 import { fixOf, isAsked, patches, pathOf, type Broken, type Kind } from "./fix"
 import { createCode, inTurn, languages } from "./highlight"
@@ -16,7 +17,6 @@ import { chat, useChat } from "./threads"
 
 const Diagram = lazy(() => import("./diagram"))
 const PlotView = lazy(() => import("./plot-view"))
-const PageView = lazy(() => import("./page-view"))
 const Written = lazy(() => import("./file-view").then((m) => ({ default: m.Written })))
 
 type View = "shown" | "table" | "code"
@@ -126,7 +126,7 @@ export const Block = memo(function Block({ lang: called, text, settled, drawn, f
       {view === "code" ? <Code lang={lang} text={text} settled={settled} /> : (
         <Suspense fallback={<Wait>Loading…</Wait>}>
           {kind === "diagram" ? <Diagram source={text} full={full} onFail={fail} /> : kind === "chart" ? <PlotView source={text} table={view === "table"} full={full} onFail={fail} />
-            : written ? <Written text={text} ext={written} /> : <PageView key={runs} source={text} narrow={narrow} full={full} onFail={fail} />}
+            : written ? <Written text={text} ext={written} /> : <PageView run={runs} source={text} narrow={narrow} full={full} onFail={fail} />}
         </Suspense>
       )}
       {kind && (broken || (why && view === "shown")) ? <Problem of={{ kind, lang, text, why, path }} file={file} mend={mend} onAsked={onAsked} /> : null}
