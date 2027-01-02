@@ -4,7 +4,8 @@ that of the conversation it left, as in its replies.
 
     GET  /v1/folder/<chat>?model=      {available, exists, running: a tool works in it now, files, bytes, more: there are more files than were counted, at: last use,
                                        until: when it is cleared if nothing uses it, network: whether the sandboxed tools of that alias reach one (null: it has none),
-                                       jobs: [{id, tool, state: running | done | failed | stopped, seconds}], room: bytes of one upload, newest: [{path, size, at}], the NEWEST last written,
+                                       jobs: [{id, tool, state: running | done | failed | stopped, seconds}], room: bytes of one upload,
+                                       cleared: {at, why: idle | room | large | lost} of the folder it had, until it has a new one, or null, newest: [{path, size, at}], the NEWEST last written,
                                        disk: {used: bytes, hidden files too as of the last run, most}, usage: what its runs use (serve/usage.py), or null:
                                          {now: {at, began: seconds of a clock, cpu: seconds used since `began`, memory: bytes, processes, cpus, room: the limits, or null} or null,
                                           last: {cpu, peak, seconds} of the last work that took a second or more, or null}}
@@ -36,7 +37,7 @@ ONE = re.compile(rf"/v1/folder/({CHAT_ID.pattern})(?:/(list|upload|file|page|tex
 UPLOAD_MAX = 12 << 20                               # bytes of one file, as of an attachment (ui/src/features/chat/attach.ts)
 LISTED, COUNTED, NEWEST = 500, 20_000, 2            # entries of one folder that are listed, entries of all that are counted, and files that are named with the count
 AGAIN_S = 3.0                                       # while a tool runs the page asks every second: what was counted holds so long
-NONE = "this conversation has no folder now: it is cleared when nothing used it for a while, and when the server starts"
+NONE = "this conversation has no folder now: one is cleared when nothing used it for 7 days, when others need the room, and when it holds too much"
 OFF = "this server keeps no folder for a conversation"
 
 
@@ -116,6 +117,14 @@ def _network(svc, model: str | None) -> bool | None:
     return None
 
 
+def _cleared(svc, chat: str) -> dict | None:
+    """As `_held`: a fork that has not been answered yet had the folder of the conversation it left."""
+    store = _store(svc)
+    if f"chat:{chat}" not in store.keys and f"chat:{chat}" not in store.cleared and (main := svc.chats.main(chat) if getattr(svc, "chats", None) is not None else None):
+        chat = main
+    return store.cleared.get(f"chat:{chat}")
+
+
 def _state(svc, chat: str, model: str | None) -> dict:
     store = _store(svc)
     if store is None:
@@ -123,7 +132,7 @@ def _state(svc, chat: str, model: str | None) -> dict:
     held = _held(svc, chat)
     out = {"available": True, "exists": held is not None, "network": _network(svc, model), "room": UPLOAD_MAX, "jobs": []}
     if held is None:
-        return out
+        return {**out, "cleared": _cleared(svc, chat)}
     ident, root, entry = held
     files, size, more, newest = _count(root, again=not entry["busy"])
     own = _store(svc).of_chat(chat, USER) is not None       # not what another chat runs there, which this one was only forked from

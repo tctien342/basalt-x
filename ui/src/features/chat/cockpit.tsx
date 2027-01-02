@@ -9,7 +9,7 @@ import { duration, gib, int } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { Sketch } from "@/scene/sketch-view"
 import type { Phase } from "./status"
-import { useFolder } from "./folder"
+import type { Seen } from "./folder"
 import { Todos, Trace } from "./panels"
 import { Sandbox } from "./sandbox"
 import { useChat } from "./threads"
@@ -72,8 +72,8 @@ export function Way() {
 }
 
 /** Beside the conversation on a wide window. */
-export function Side() {
-  const engine = useEngine(), { frame, status } = engine, way = useChat((s) => s.way), busy = useChat((s) => s.busy), { folder, line, jobs, refresh, onSeen } = useFolder()
+export function Side({ sandbox: { folder, line, jobs, refresh, onSeen } }: { sandbox: Seen }) {
+  const engine = useEngine(), { frame, status } = engine, way = useChat((s) => s.way), busy = useChat((s) => s.busy)
   if (!frame) return null
   const [writes, reads] = readings(frame), hw = frame.hardware, d = status !== "offline" && status !== "locked" ? doing(frame) : engineState(engine)
   const loads = [

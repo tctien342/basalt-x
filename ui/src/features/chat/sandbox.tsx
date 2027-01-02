@@ -6,7 +6,7 @@ import { cn } from "cn"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Panel } from "@/components/ui/panel"
-import { duration, fixed, int } from "@/lib/format"
+import { ago, duration, fixed, int } from "@/lib/format"
 import { useNow } from "@/lib/useNow"
 import { sizeWords } from "./attach"
 import { canEdit } from "./edit"
@@ -17,7 +17,7 @@ import { drawn, type Line } from "./usage"
 const FolderFiles = lazy(() => import("./folder-files"))
 const W = 120, H = 28
 
-const left = (s: number) => (s <= 0 ? "soon" : s < 3600 ? `in ${Math.max(1, Math.round(s / 60))} min` : `in ${Math.round(s / 3600)} h`)
+const left = (s: number) => (s <= 0 ? "soon" : s < 3600 ? `in ${Math.max(1, Math.round(s / 60))} min` : s < 172_800 ? `in ${Math.round(s / 3600)} h` : `in ${Math.round(s / 86_400)} days`)
 
 /** One figure over its last minute. `note` stands beside the name, and is read behind the figure. */
 function Gauge({ name, figure, unit, note, line, of, on }: { name: string; figure: string; unit?: string; note?: string; line?: Line; of: "cores" | "memory"; on: boolean }) {
@@ -36,7 +36,7 @@ function Gauge({ name, figure, unit, note, line, of, on }: { name: string; figur
 }
 
 export function Sandbox({ folder: f, line, refresh, onSeen }: { folder: Folder | undefined; line: Line | undefined; refresh(): void; onSeen(seen: boolean): void }) {
-  const can = useChat(canEdit), chat = useThreads((t) => t.current), clock = useNow(10), [open, setOpen] = useState<{ file?: Newest } | null>(null), box = useRef<HTMLDivElement>(null), shown = !!f && (f.exists || can)
+  const can = useChat(canEdit), chat = useThreads((t) => t.current), clock = useNow(10), [open, setOpen] = useState<{ file?: Newest } | null>(null), box = useRef<HTMLDivElement>(null), shown = !!f && (f.exists || can || !!f.cleared)
   useEffect(() => {
     if (!shown || typeof IntersectionObserver === "undefined") return
     const eye = new IntersectionObserver((all) => onSeen(all.at(-1)!.isIntersecting))
@@ -45,9 +45,9 @@ export function Sandbox({ folder: f, line, refresh, onSeen }: { folder: Folder |
   }, [shown, onSeen])
   if (!f || !shown) return null
   const runs = f.jobs.filter((j) => j.state === "running").length, now = f.usage?.now, last = f.usage?.last, cores = line?.points.at(-1)?.cores ?? 0, disk = f.disk, newest = f.newest?.slice(0, now || last ? 1 : 2)       // the column is short
-  const quiet = [now ? `${int(now.processes)} ${now.processes === 1 ? "process" : "processes"}` : "", typeof f.network === "boolean" ? `Network ${f.network ? "on" : "off"}` : "", f.exists && !f.running ? `Cleared ${left((f.until ?? clock) - clock)}` : ""].filter(Boolean)
+  const quiet = [now ? `${int(now.processes)} ${now.processes === 1 ? "process" : "processes"}` : "", typeof f.network === "boolean" ? `Network ${f.network ? "on" : "off"}` : "", f.exists && !f.running ? `Cleared ${left((f.until ?? clock) - clock)}` : !f.exists && f.cleared ? `Cleared ${ago(f.cleared.at, clock)}` : ""].filter(Boolean)
   return (
-    <Panel title="Sandbox" className="shrink-0 animate-none!" actions={<Status tone={f.running ? "ember" : f.exists ? "ok" : "neutral"} live={f.running} className="text-sm">{f.running ? (runs > 1 ? `${runs} running` : "Running") : f.exists ? "Idle" : "Not started"}</Status>}>
+    <Panel title="Sandbox" className="shrink-0 animate-none!" actions={<Status tone={f.running ? "ember" : f.exists ? "ok" : f.cleared ? "warn" : "neutral"} live={f.running} className="text-sm">{f.running ? (runs > 1 ? `${runs} running` : "Running") : f.exists ? "Idle" : f.cleared ? "Cleared" : "Not started"}</Status>}>
       <div ref={box} className="grid gap-2.5">
         {now ? (
           <dl className="grid grid-cols-2 gap-x-4">

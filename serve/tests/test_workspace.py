@@ -170,7 +170,7 @@ class Replies(Base):
         svc.dialect = Qwen()
         svc.template = svc.dialect.template(svc.template.source)            # as serve/server.py does it: the template says whether it takes system turns inside
         svc.mini_sandbox = Sandbox()
-        svc.system_tools = Tools(scratch=scratch.Scratch(str(self.home / "s")), net=NetSandbox())
+        svc.system_tools = Tools(scratch=scratch.Scratch(tempfile.mkdtemp(dir=self.home)), net=NetSandbox())
         svc.system_tools.save("workspace", {"default": True})
         return Client(svc), engine
 

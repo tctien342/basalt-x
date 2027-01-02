@@ -619,14 +619,14 @@ def _python_row(sandbox, code, deadline, tools=None) -> dict:
     except Exception:       # a sandbox fault answers the item, never the reply
         raise ValueError("the python sandbox failed; compute it another way") from None
     secs = f"{(res.get('ms') or 0) / 1000:.2f} s"
-    row = {"stdout": res.get("stdout") or "", "exit": res.get("exit"), "ms": res.get("ms") or 0, "code": code}
+    row = {"stdout": res.get("stdout") or "", "exit": res.get("exit"), "ms": res.get("ms") or 0, "code": code, **({"note": res["note"]} if res.get("note") else {})}
     if repaired:
         row["repaired"] = "; ".join(str(x) for x in repaired)
     if res.get("truncated"):
         row["truncated"] = True
     if res.get("ok"):
         row["head"] = f"ok · {secs}"
-        if not row["stdout"].strip():
+        if not row["stdout"].strip() and "note" not in row:
             row["note"] = "no output; print() the values you need"
         return row
     row["error"] = error = _python_error(res)
