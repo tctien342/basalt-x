@@ -168,7 +168,7 @@ def helper(tools: ToolSet, python: bool, notes: bool, ctx: int | None = None, sk
         more += _JOB % ", ".join(extra[JOB]["of"])
         fields["job"] = text_
     if workspace.BASH in extra:
-        more += _WORK % (_WITH_NET if "net" in extra[workspace.BASH]["kinds"] else "without a network")
+        more += _WORK % (_WITH_NET if "net" in extra[workspace.BASH]["kinds"] else "without a network: python, rg, jq")
         fields.update({k: text_ for k in ("command", "path", "text", "old", "new")}, offset={"type": "integer"}, timeout_s={"type": "integer"})
     elif jailed(tools):
         more += _TMP % ("The tools and skills that run in the sandbox" + (", internal_python too," if python else ""))
