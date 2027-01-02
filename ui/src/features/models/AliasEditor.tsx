@@ -414,7 +414,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               <Closeness name={row?.name ?? ""} defaults={draft.defaults} disabled={!row ? "Create the alias first, then test it here." : tryDisabled(row)} />
               {data.layer_runs ? (
                 <div className="grid gap-3">
-                  <Explained art={<LoopArt on={runs > 1} />}>This model loops by itself: every word goes through a block of its middle layers {data.layer_runs} times, with the same weights. Fewer passes are quicker and further from the model as it was made.</Explained>
+                  <Explained art={<LoopArt on={runs > 1} />}>This model loops by itself: every word goes through a block of its middle layers {data.layer_runs} times, with the same weights. Fewer passes mean less work for each word, and answers further from the model as it was made.</Explained>
                   <LayerRuns value={runs} made={data.layer_runs} onChange={(n) => {
                     const { layer_runs: _, ...rest } = draft.defaults
                     set({ defaults: n === data.layer_runs ? rest : { ...rest, layer_runs: n } })
