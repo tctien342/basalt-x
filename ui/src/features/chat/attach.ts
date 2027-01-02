@@ -94,4 +94,4 @@ export const editWords = (path: string): string =>
   "One that is no text (PDF, Word, Excel, PowerPoint, a picture) you change with internal_bash: what it was made from, if that is still in the folder, else the file itself. " +
   "Then give it to the user with internal_send_file, under the same path. Do not write all of it out again. If you have no internal_ tools in this reply, send the whole file, changed, in a block of code.]"
 
-export const sizeWords = (n: number): string => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`)
+export const sizeWords = (n: number): string => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(n < 1e8 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`)

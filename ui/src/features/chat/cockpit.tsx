@@ -10,7 +10,8 @@ import { useNow } from "@/lib/useNow"
 import { Sketch } from "@/scene/sketch-view"
 import type { Phase } from "./status"
 import { useFolder } from "./folder"
-import { Sandbox, Todos, Trace } from "./panels"
+import { Todos, Trace } from "./panels"
+import { Sandbox } from "./sandbox"
 import { useChat } from "./threads"
 import { spent } from "./way"
 
@@ -72,7 +73,7 @@ export function Way() {
 
 /** Beside the conversation on a wide window. */
 export function Side() {
-  const engine = useEngine(), { frame, status } = engine, way = useChat((s) => s.way), busy = useChat((s) => s.busy), { folder, jobs, refresh } = useFolder()
+  const engine = useEngine(), { frame, status } = engine, way = useChat((s) => s.way), busy = useChat((s) => s.busy), { folder, line, jobs, refresh, onSeen } = useFolder()
   if (!frame) return null
   const [writes, reads] = readings(frame), hw = frame.hardware, d = status !== "offline" && status !== "locked" ? doing(frame) : engineState(engine)
   const loads = [
@@ -84,7 +85,7 @@ export function Side() {
       <Todos />
       {way ? <Panel title={busy ? "This reply" : "Last reply"} className="shrink-0 animate-none!"><WayBar /></Panel> : null}
       <Trace jobs={jobs} />
-      <Sandbox folder={folder} refresh={refresh} />
+      <Sandbox folder={folder} line={line} refresh={refresh} onSeen={onSeen} />
       <Panel title="Engine" className="shrink-0" actions={<Status tone={d.tone} live={d.busy} className="text-sm">{d.word}</Status>}>
         <Sketch className="-mx-4 mb-1 block h-38 w-[calc(100%+2rem)]" />
         <p className="num mb-4 min-h-5 text-sm text-pretty text-fg-3">{d.detail}</p>

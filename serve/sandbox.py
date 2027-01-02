@@ -17,6 +17,8 @@ import subprocess
 import threading
 import time
 
+from serve import usage
+
 USER = "basalt-sbx"
 SCRIPT = "/opt/main.py"                     # not in /tmp, which may be a folder with a main.py of the model's own
 KIT = "/opt/basalt-tools"    # node, bun, uv, python with packages, fetch: serve/tools_kit.sh
@@ -267,10 +269,13 @@ class Sandbox:
                    threading.Thread(target=_drain, args=(proc.stderr.fileno(), err), daemon=True)]
         for t in readers:
             t.start()
+        used = usage.begin(tmp, proc.pid) if tmp and self.confinement == "systemd-run" else None
         wall_hit, deadline = False, start + wall
         for t in readers:                      # EOF on both pipes = the whole pid namespace is gone (no polling delay)
             while t.is_alive() and time.monotonic() < deadline and not (stop is not None and stop.is_set()):
                 t.join(max(0.0, min(deadline - time.monotonic(), 0.25)))
+                if used:            # also at the very end: the scope goes with its last process
+                    used.look()
         stopped = stop is not None and stop.is_set()
         try:
             proc.wait(timeout=0.01 if stopped else min(max(0.01, deadline - time.monotonic()), threading.TIMEOUT_MAX))
@@ -284,6 +289,8 @@ class Sandbox:
             for t in readers:
                 t.join(2)
         elapsed = time.monotonic() - start
+        if used:
+            used.end()
         proc.stdout.close()
         proc.stderr.close()
         return self._result(proc.returncode, out, err, wall_hit, elapsed)

@@ -4,7 +4,10 @@ that of the conversation it left, as in its replies.
 
     GET  /v1/folder/<chat>?model=      {available, exists, running: a tool works in it now, files, bytes, more: there are more files than were counted, at: last use,
                                        until: when it is cleared if nothing uses it, network: whether the sandboxed tools of that alias reach one (null: it has none),
-                                       jobs: [{id, tool, state: running | done | failed | stopped, seconds}], room: bytes of one upload}
+                                       jobs: [{id, tool, state: running | done | failed | stopped, seconds}], room: bytes of one upload, newest: [{path, size, at}], the NEWEST last written,
+                                       disk: {used: bytes, hidden files too as of the last run, most}, usage: what its runs use (serve/usage.py), or null:
+                                         {now: {at, began: seconds of a clock, cpu: seconds used since `began`, memory: bytes, processes, cpus, room: the limits, or null} or null,
+                                          last: {cpu, peak, seconds} of the last work that took a second or more, or null}}
     GET  /v1/folder/<chat>/list?path=  {folder, entries: [{name, dir, size, at}], left_out: hidden names, links and those over LISTED}, the folders first
     POST /v1/folder/<chat>/upload?path=&name=   the file as the raw body -> {path, name, size}; a name that is taken gets a number, nothing is written over
     POST /v1/folder/<chat>/file        {path} -> its bytes, to be saved or shown by the page that asked
@@ -14,12 +17,14 @@ To look does not make the folder live longer; an upload does, and makes the fold
 from __future__ import annotations
 
 import contextlib
+import heapq
 import os
 import re
 import secrets
 import stat
+import time
 
-from serve import file_store, file_view, scratch, uploads, workspace
+from serve import file_store, file_view, scratch, uploads, usage, workspace
 from serve.api.train import _call, _error
 from serve.chats import CHAT_ID
 from serve.sandbox import USER
@@ -29,7 +34,8 @@ PREFIX = "/v1/folder/"
 OWN_WHAT = "the files of a conversation's sandbox can be read and added to"
 ONE = re.compile(rf"/v1/folder/({CHAT_ID.pattern})(?:/(list|upload|file|page|text))?")
 UPLOAD_MAX = 12 << 20                               # bytes of one file, as of an attachment (ui/src/features/chat/attach.ts)
-LISTED, COUNTED = 500, 20_000                       # entries of one folder that are listed, and entries of all that are counted
+LISTED, COUNTED, NEWEST = 500, 20_000, 2            # entries of one folder that are listed, entries of all that are counted, and files that are named with the count
+AGAIN_S = 3.0                                       # while a tool runs the page asks every second: what was counted holds so long
 NONE = "this conversation has no folder now: it is cleared when nothing used it for a while, and when the server starts"
 OFF = "this server keeps no folder for a conversation"
 
@@ -62,26 +68,42 @@ def _root(svc, chat: str) -> str:
     return held[1]
 
 
-def _count(root: str) -> tuple[int, int, bool]:
-    """(files, their bytes, whether COUNTED was reached). What is hidden and what is a link does not count."""
-    files = size = seen = 0
+_counted: tuple = ("", 0.0, None)                    # (folder, until, what): the one that was asked for last
+
+
+def _count(root: str, again: bool = True) -> tuple[int, int, bool, list]:
+    """(files, their bytes, whether COUNTED was reached, the newest). What is hidden and what is a link does not count. `again`: False takes what was counted a moment ago."""
+    global _counted
+    began, (of, until, got) = time.monotonic(), _counted
+    if again or of != root or began > until:
+        got = _walked(root)
+        _counted = root, (now := time.monotonic()) + max(AGAIN_S, 20 * (now - began)), got
+    return got
+
+
+def _walked(root: str) -> tuple[int, int, bool, list]:
+    files, size, seen, newest = 0, 0, 0, []
+
+    def all_of(more: bool) -> tuple[int, int, bool, list]:
+        return files, size, more, [{"path": p.encode("utf-8", "replace").decode(), "size": n, "at": at} for at, p, n in sorted(newest, reverse=True)]
     with contextlib.suppress(OSError):
-        for _, folders, names, fd in os.fwalk(root, follow_symlinks=False):
+        for where, folders, names, fd in os.fwalk(root, follow_symlinks=False):
             folders[:] = [n for n in folders if n[0] != "."]
             seen += len(folders)
             if seen > COUNTED:
-                return files, size, True
+                return all_of(True)
             for name in names:
                 seen += 1
                 if seen > COUNTED:
-                    return files, size, True
+                    return all_of(True)
                 if name[0] == ".":
                     continue
                 with contextlib.suppress(OSError):
                     at = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if stat.S_ISREG(at.st_mode):
                         files, size = files + 1, size + at.st_size
-    return files, size, False
+                        (heapq.heappush if len(newest) < NEWEST else heapq.heappushpop)(newest, (at.st_mtime, f"/tmp{where[len(root):]}/{name}", at.st_size))
+    return all_of(False)
 
 
 def _network(svc, model: str | None) -> bool | None:
@@ -103,8 +125,10 @@ def _state(svc, chat: str, model: str | None) -> dict:
     if held is None:
         return out
     ident, root, entry = held
-    files, size, more = _count(root)
-    return {**out, "running": entry["busy"] > 0, "files": files, "bytes": size, "more": more, "at": entry["at"], "until": entry["at"] + scratch.IDLE_S, "jobs": svc.system_tools.jobs.states(ident)}
+    files, size, more, newest = _count(root, again=not entry["busy"])
+    own = _store(svc).of_chat(chat, USER) is not None       # not what another chat runs there, which this one was only forked from
+    return {**out, "newest": newest, "disk": {"used": max(size, entry["bytes"]), "most": scratch.EACH}, "usage": usage.of(root) if own else None,
+            "running": entry["busy"] > 0, "files": files, "bytes": size, "more": more, "at": entry["at"], "until": entry["at"] + scratch.IDLE_S, "jobs": svc.system_tools.jobs.states(ident)}
 
 
 def _list(root: str, path: str) -> dict:

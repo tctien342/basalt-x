@@ -91,6 +91,26 @@ class Whose(Base):
         self.assertEqual((self.state()["exists"], self.list()[0]), (False, 404))
 
 
+    def test_what_its_runs_use_is_told_to_this_chat_alone(self):
+        self.put("a.txt")
+        self.put("b.txt", chat=B)
+        root, used = self.root_of(), {"now": None, "last": {"cpu": 1.0, "peak": 5, "seconds": 2.0}}
+        with mock.patch.object(api.usage, "of", lambda folder: used if folder == root else None):
+            self.assertEqual((self.state()["usage"], self.state(B)["usage"]), (used, None))
+            with mock.patch.object(self.svc.chats, "main", lambda chat: A if chat == FORK else None):
+                fork = self.state(FORK)
+                self.assertEqual((fork["files"], fork["usage"]), (1, None))
+
+    def test_the_newest_files_and_the_disk(self):
+        for i, name in enumerate(("old.txt", "new.txt", "older.txt")):
+            self.put(name, b"x" * (i + 1))
+            os.utime(f"{self.root_of()}/{name}", (0, (50, 90, 10)[i]))
+        got = self.state()
+        self.assertEqual([(n["path"], n["size"]) for n in got["newest"]], [("/tmp/new.txt", 2), ("/tmp/old.txt", 1)])
+        self.assertEqual(got["disk"]["most"], scratch.EACH)
+        self.assertGreaterEqual(got["disk"]["used"], 6)
+
+
 class Paths(Base):
     def test_no_name_leads_out(self):
         self.put("a.txt")
